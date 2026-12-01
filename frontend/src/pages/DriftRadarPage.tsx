@@ -15,6 +15,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import {
+  DepartmentTreeSelect,
   EmptyState,
   Pagination,
   StatusTag,
@@ -425,19 +426,15 @@ export const DriftRadarPage: React.FC = () => {
           aria-label="搜索漂移文档"
         />
 
-        <select
-          className="code-select code-archdoc-drift-select"
-          value={filterState.departmentId}
-          onChange={(e) => updateFilter({ departmentId: e.target.value })}
-          aria-label="按部门筛选"
-        >
-          <option value="">全部部门</option>
-          {departments.map((d) => (
-            <option key={d.id} value={String(d.id)}>
-              {d.name}
-            </option>
-          ))}
-        </select>
+        <DepartmentTreeSelect
+          departments={departments}
+          value={filterState.departmentId === '' ? null : Number(filterState.departmentId)}
+          onChange={(val) => updateFilter({ departmentId: val === null ? '' : String(val) })}
+          includeUnassigned
+          unassignedLabel="未分配部门"
+          placeholder="全部部门"
+          style={{ minWidth: 200 }}
+        />
 
         <select
           className="code-select code-archdoc-drift-select"

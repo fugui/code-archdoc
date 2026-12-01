@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	depttree "code-common/backend/depttree"
 	commonModels "code-common/backend/models"
 
 	"gorm.io/gorm"
@@ -137,10 +138,27 @@ func NewSharedMasterStore(db *gorm.DB) *SharedMasterStore {
 
 func (s *SharedMasterStore) ListDepartments(ctx context.Context) ([]commonModels.Department, error) {
 	var depts []commonModels.Department
-	if err := s.db.WithContext(ctx).Order("id ASC").Find(&depts).Error; err != nil {
+	if err := s.db.WithContext(ctx).Order("level ASC, id ASC").Find(&depts).Error; err != nil {
 		return nil, err
 	}
 	return depts, nil
+}
+
+func applyDepartmentSubtreeScope(db *gorm.DB, q *gorm.DB, colName string, departmentID *uint) (*gorm.DB, error) {
+	if departmentID == nil {
+		return q, nil
+	}
+	if *departmentID == 0 {
+		return q.Where(colName + " IS NULL"), nil
+	}
+	subtreeIDs, err := depttree.ResolveSubtreeIDs(db, *departmentID)
+	if err != nil {
+		return nil, err
+	}
+	if len(subtreeIDs) == 0 {
+		return q.Where(colName+" = ?", *departmentID), nil
+	}
+	return q.Where(colName+" IN ?", subtreeIDs), nil
 }
 
 func (s *SharedMasterStore) GetRepository(ctx context.Context, repoID uint) (*commonModels.Repository, error) {
@@ -160,8 +178,9 @@ func (s *SharedMasterStore) GetRepository(ctx context.Context, repoID uint) (*co
 
 func (s *SharedMasterStore) ListActiveRepositories(ctx context.Context, filter RepoQueryFilter) ([]commonModels.Repository, int64, error) {
 	q := s.db.WithContext(ctx).Model(&commonModels.Repository{}).Where("is_active = ?", true)
-	if filter.DepartmentID != nil && *filter.DepartmentID > 0 {
-		q = q.Where("department_id = ?", *filter.DepartmentID)
+	var err error
+	if q, err = applyDepartmentSubtreeScope(s.db.WithContext(ctx), q, "department_id", filter.DepartmentID); err != nil {
+		return nil, 0, err
 	}
 	if filter.Search != "" {
 		like := "%" + filter.Search + "%"
@@ -186,8 +205,9 @@ func (s *SharedMasterStore) ListActiveRepositories(ctx context.Context, filter R
 
 func (s *SharedMasterStore) ListAllActiveRepositories(ctx context.Context, departmentID *uint) ([]commonModels.Repository, error) {
 	q := s.db.WithContext(ctx).Model(&commonModels.Repository{}).Where("is_active = ?", true)
-	if departmentID != nil && *departmentID > 0 {
-		q = q.Where("department_id = ?", *departmentID)
+	var err error
+	if q, err = applyDepartmentSubtreeScope(s.db.WithContext(ctx), q, "department_id", departmentID); err != nil {
+		return nil, err
 	}
 	var repos []commonModels.Repository
 	if err := q.Preload("Department").Preload("Owner").Order("id ASC").Find(&repos).Error; err != nil {
@@ -2048,8 +2068,11 @@ func (s *DriftStore) ListDriftedDocuments(ctx context.Context, filter DriftQuery
 		Joins("JOIN repositories r ON r.id = d.repo_id").
 		Where("d.status = ? AND r.is_active = ?", DocStatusApproved, true)
 
-	if filter.DepartmentID != nil && *filter.DepartmentID > 0 {
-		base = base.Where("r.department_id = ?", *filter.DepartmentID)
+	if filter.DepartmentID != nil {
+		var deptErr error
+		if base, deptErr = applyDepartmentSubtreeScope(s.db.WithContext(ctx), base, "r.department_id", filter.DepartmentID); deptErr != nil {
+			return nil, 0, deptErr
+		}
 	}
 	if filter.DocTypeSlug != "" {
 		base = base.Where("d.doc_type_slug = ?", filter.DocTypeSlug)

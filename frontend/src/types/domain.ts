@@ -130,6 +130,10 @@ export interface CurrentUserProfile {
 export interface DepartmentVO {
   id: number;
   name: string;
+  parent_id?: number | null;
+  level?: number;
+  id_path?: string;
+  dept_path?: string;
   leader_id: number | null;
 }
 
@@ -259,6 +263,7 @@ export interface RepoScopeCoverageVO {
   repo_name: string;
   department_id: number;
   department_name: string;
+  dept_path?: string;
   subdirectory: string;
   scope_type: ScopeType;
   scope_status?: ScopeStatus;

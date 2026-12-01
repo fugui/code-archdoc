@@ -40,7 +40,7 @@ func parseRepoCoverageFilter(c *gin.Context, withPagination, allowUnboundRepo bo
 	var deptIDPtr *uint
 	if deptStr := strings.TrimSpace(c.Query("department_id")); deptStr != "" {
 		parsed, err := strconv.ParseUint(deptStr, 10, 64)
-		if err != nil || parsed == 0 {
+		if err != nil {
 			WriteError(c, http.StatusBadRequest, ErrCodeInvalidParam, "department_id 参数格式非法", nil)
 			return services.RepoCoverageFilter{}, false
 		}

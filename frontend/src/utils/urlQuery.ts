@@ -119,7 +119,7 @@ export function parseRepoFilterParams(params: URLSearchParams): RepoFilterState 
   const search = (params.get('search') ?? '').trim();
 
   const rawDept = (params.get('department_id') ?? '').trim();
-  const departmentId = /^\d+$/.test(rawDept) && Number.parseInt(rawDept, 10) > 0 ? rawDept : '';
+  const departmentId = /^\d+$/.test(rawDept) && Number.parseInt(rawDept, 10) >= 0 ? rawDept : '';
 
   const docType = (params.get('doc_type') ?? '').trim();
 
@@ -317,7 +317,7 @@ export function parseDriftFilterParams(params: URLSearchParams): DriftFilterStat
   const search = (params.get('search') ?? '').trim();
 
   const rawDept = (params.get('department_id') ?? '').trim();
-  const departmentId = /^\d+$/.test(rawDept) && Number.parseInt(rawDept, 10) > 0 ? rawDept : '';
+  const departmentId = /^\d+$/.test(rawDept) && Number.parseInt(rawDept, 10) >= 0 ? rawDept : '';
 
   const docType = (params.get('doc_type') ?? '').trim();
 

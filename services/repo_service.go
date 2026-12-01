@@ -7,6 +7,7 @@ import (
 
 	"code-archdoc/models"
 	"code-archdoc/pkg/sandbox"
+	depttree "code-common/backend/depttree"
 	commonModels "code-common/backend/models"
 )
 
@@ -15,6 +16,10 @@ import (
 type DepartmentVO struct {
 	ID       uint   `json:"id"`
 	Name     string `json:"name"`
+	ParentID *uint  `json:"parent_id,omitempty"`
+	Level    int    `json:"level"`
+	IDPath   string `json:"id_path,omitempty"`
+	DeptPath string `json:"dept_path,omitempty"`
 	LeaderID *uint  `json:"leader_id"`
 }
 
@@ -36,6 +41,7 @@ type RepoScopeCoverageVO struct {
 	RepoName           string                        `json:"repo_name"`
 	DepartmentID       uint                          `json:"department_id"`
 	DepartmentName     string                        `json:"department_name"`
+	DeptPath           string                        `json:"dept_path,omitempty"`
 	Subdirectory       string                        `json:"subdirectory"`
 	ScopeType          string                        `json:"scope_type"`   // "repo" | "subdir"
 	ScopeStatus        string                        `json:"scope_status"` // "active" | "missing" | "orphan"
@@ -184,6 +190,7 @@ type RepoScopesDetailResponse struct {
 	RepoName           string                `json:"repo_name"`
 	DepartmentID       uint                  `json:"department_id"`
 	DepartmentName     string                `json:"department_name"`
+	DeptPath           string                `json:"dept_path,omitempty"`
 	Branch             string                `json:"branch"`
 	DefaultBranch      string                `json:"default_branch"`
 	IsBranchOverridden bool                  `json:"is_branch_overridden"`
@@ -272,6 +279,10 @@ func (s *RepoService) ListDepartments(ctx context.Context) ([]DepartmentVO, erro
 		items = append(items, DepartmentVO{
 			ID:       d.ID,
 			Name:     d.Name,
+			ParentID: d.ParentID,
+			Level:    d.Level,
+			IDPath:   d.IDPath,
+			DeptPath: d.DeptPath,
 			LeaderID: d.LeaderID,
 		})
 	}
@@ -442,11 +453,28 @@ func (s *RepoService) GetArchTree(ctx context.Context, user *commonModels.User, 
 		(archBindingFilter != "" && archBindingFilter != "all")
 	hasAnyFilter := hasNonSearchRestriction || searchLower != "" || filter.ProductID != nil || filter.SubsystemID != nil
 
+	var allowedDeptIDs map[uint]bool
+	if filter.DepartmentID != nil {
+		allowedDeptIDs = make(map[uint]bool)
+		if *filter.DepartmentID == 0 {
+			allowedDeptIDs[0] = true
+		} else {
+			depts, dErr := s.masterRepo.ListDepartments(ctx)
+			if dErr != nil {
+				return nil, dErr
+			}
+			for _, id := range depttree.ResolveSubtreeIDsFromDepts(depts, *filter.DepartmentID) {
+				allowedDeptIDs[id] = true
+			}
+			allowedDeptIDs[*filter.DepartmentID] = true
+		}
+	}
+
 	// 先筛选剪枝，后向上聚合统计（保证可见模块与父节点 stats、顶部 summary 100% 一致）
 	if hasAnyFilter {
 		pruned := make([]*ArchTreeNodeVO, 0, len(roots))
 		for _, root := range roots {
-			if kept := pruneArchTreeNode(root, filter, searchLower, hasNonSearchRestriction, false, false, false); kept != nil {
+			if kept := pruneArchTreeNode(root, filter, allowedDeptIDs, searchLower, hasNonSearchRestriction, false, false, false); kept != nil {
 				pruned = append(pruned, kept)
 			}
 		}
@@ -657,8 +685,13 @@ func (s *RepoService) GetRepoScopes(ctx context.Context, user *commonModels.User
 		deptID = *repo.DepartmentID
 	}
 	var deptName string
+	var deptPath string
 	if repo.Department != nil {
 		deptName = repo.Department.Name
+		deptPath = repo.Department.DeptPath
+		if deptPath == "" {
+			deptPath = deptName
+		}
 	}
 
 	return &RepoScopesDetailResponse{
@@ -666,6 +699,7 @@ func (s *RepoService) GetRepoScopes(ctx context.Context, user *commonModels.User
 		RepoName:           repo.Name,
 		DepartmentID:       deptID,
 		DepartmentName:     deptName,
+		DeptPath:           deptPath,
 		Branch:             branch,
 		DefaultBranch:      defaultBranch,
 		IsBranchOverridden: isOverridden,
@@ -1010,6 +1044,7 @@ func archNodeMatchesSearch(node *ArchTreeNodeVO, searchLower string) bool {
 func pruneArchTreeNode(
 	node *ArchTreeNodeVO,
 	filter RepoCoverageFilter,
+	allowedDeptIDs map[uint]bool,
 	searchLower string,
 	hasNonSearchRestriction bool,
 	ancestorSearchMatched bool,
@@ -1043,7 +1078,7 @@ func pruneArchTreeNode(
 			}
 		}
 		if filter.DepartmentID != nil {
-			if node.Scope == nil || node.Scope.DepartmentID != *filter.DepartmentID {
+			if node.Scope == nil || !allowedDeptIDs[node.Scope.DepartmentID] {
 				return nil
 			}
 		}
@@ -1068,7 +1103,7 @@ func pruneArchTreeNode(
 
 	keptChildren := make([]*ArchTreeNodeVO, 0, len(node.Children))
 	for _, child := range node.Children {
-		if kept := pruneArchTreeNode(child, filter, searchLower, hasNonSearchRestriction, nextSearchMatched, effectiveInProduct, effectiveInSubsys); kept != nil {
+		if kept := pruneArchTreeNode(child, filter, allowedDeptIDs, searchLower, hasNonSearchRestriction, nextSearchMatched, effectiveInProduct, effectiveInSubsys); kept != nil {
 			keptChildren = append(keptChildren, kept)
 		}
 	}
@@ -1801,8 +1836,13 @@ func buildSingleScopeRow(
 		deptID = *repo.DepartmentID
 	}
 	var deptName string
+	var deptPath string
 	if repo.Department != nil {
 		deptName = repo.Department.Name
+		deptPath = repo.Department.DeptPath
+		if deptPath == "" {
+			deptPath = deptName
+		}
 	}
 
 	return RepoScopeCoverageVO{
@@ -1810,6 +1850,7 @@ func buildSingleScopeRow(
 		RepoName:        repo.Name,
 		DepartmentID:    deptID,
 		DepartmentName:  deptName,
+		DeptPath:        deptPath,
 		Subdirectory:    subdir,
 		ScopeType:       scopeType,
 		ArchElementID:   archElemID,

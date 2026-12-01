@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  DepartmentTreeSelect,
   EmptyState,
   Pagination,
   useDebounce,
@@ -573,19 +574,15 @@ export const RepoCoveragePage: React.FC = () => {
             aria-label="仓库关键词搜索"
           />
 
-          <select
-            className="code-select code-archdoc-coverage-select"
-            value={filterState.departmentId}
-            onChange={(e) => updateFilter({ departmentId: e.target.value })}
-            aria-label="按所属部门筛选"
-          >
-            <option value="">全部部门</option>
-            {departments.map((d) => (
-              <option key={d.id} value={String(d.id)}>
-                {d.name}
-              </option>
-            ))}
-          </select>
+          <DepartmentTreeSelect
+            departments={departments}
+            value={filterState.departmentId === '' ? null : Number(filterState.departmentId)}
+            onChange={(val) => updateFilter({ departmentId: val === null ? '' : String(val) })}
+            includeUnassigned
+            unassignedLabel="未分配部门"
+            placeholder="全部部门"
+            style={{ minWidth: 200 }}
+          />
 
           <select
             className="code-select code-archdoc-coverage-select"

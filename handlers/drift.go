@@ -59,7 +59,7 @@ func (h *AppHandlers) ListDriftedDocuments(c *gin.Context) {
 	}
 	if deptStr := strings.TrimSpace(c.Query("department_id")); deptStr != "" {
 		v, pErr := strconv.ParseUint(deptStr, 10, 64)
-		if pErr != nil || v == 0 {
+		if pErr != nil {
 			WriteError(c, http.StatusBadRequest, ErrCodeInvalidParam, "department_id 参数非法", nil)
 			return
 		}
