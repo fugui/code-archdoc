@@ -301,7 +301,7 @@ func TestE2EAllP0Scenarios(t *testing.T) {
 		URL:          bareCppDir,
 		Branch:       "master",
 		OwnerID:      repoOwner.ID,
-		DepartmentID: dept.ID,
+		DepartmentID: &dept.ID,
 		IsActive:     true,
 	}
 	monoRepo := models.Repository{
@@ -309,7 +309,7 @@ func TestE2EAllP0Scenarios(t *testing.T) {
 		URL:          bareMonoDir,
 		Branch:       "master",
 		OwnerID:      repoOwner.ID,
-		DepartmentID: dept.ID,
+		DepartmentID: &dept.ID,
 		IsActive:     true,
 	}
 	if err := db.Create(&cppRepo).Error; err != nil {
@@ -1254,7 +1254,7 @@ func TestCodeBenchPortalGatewayAndSymlinkIntegration(t *testing.T) {
 	ownerTok := issueTestToken(t, owner)
 	readerTok := issueTestToken(t, reader)
 
-	repo := models.Repository{Name: "portal-demo-repo", URL: bareDir, Branch: "master", OwnerID: owner.ID, DepartmentID: dept.ID, IsActive: true}
+	repo := models.Repository{Name: "portal-demo-repo", URL: bareDir, Branch: "master", OwnerID: owner.ID, DepartmentID: &dept.ID, IsActive: true}
 	if err := db.Create(&repo).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -1478,7 +1478,7 @@ func TestGracefulShutdownCancelsRunningGitProcessGroupAndFlushesAudit(t *testing
 	}
 	owner := createTestUser(t, db, "shutdown_owner", "停机测试人", []string{"user"}, &dept.ID)
 	ownerTok := issueTestToken(t, owner)
-	repo := models.Repository{Name: "slow-git-repo", URL: "git@git.internal:core/slow.git", Branch: "master", OwnerID: owner.ID, DepartmentID: dept.ID, IsActive: true}
+	repo := models.Repository{Name: "slow-git-repo", URL: "git@git.internal:core/slow.git", Branch: "master", OwnerID: owner.ID, DepartmentID: &dept.ID, IsActive: true}
 	if err := db.Create(&repo).Error; err != nil {
 		t.Fatal(err)
 	}

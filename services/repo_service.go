@@ -652,11 +652,20 @@ func (s *RepoService) GetRepoScopes(ctx context.Context, user *commonModels.User
 	isOverridden := targetBranch != "" && targetBranch != defaultBranch
 	canSwitch := IsRepoLevelWriter(user, repo)
 
+	var deptID uint
+	if repo.DepartmentID != nil {
+		deptID = *repo.DepartmentID
+	}
+	var deptName string
+	if repo.Department != nil {
+		deptName = repo.Department.Name
+	}
+
 	return &RepoScopesDetailResponse{
 		RepoID:             repo.ID,
 		RepoName:           repo.Name,
-		DepartmentID:       repo.DepartmentID,
-		DepartmentName:     repo.Department.Name,
+		DepartmentID:       deptID,
+		DepartmentName:     deptName,
 		Branch:             branch,
 		DefaultBranch:      defaultBranch,
 		IsBranchOverridden: isOverridden,
@@ -1787,11 +1796,20 @@ func buildSingleScopeRow(
 		activeTaskPtr = &id
 	}
 
+	var deptID uint
+	if repo.DepartmentID != nil {
+		deptID = *repo.DepartmentID
+	}
+	var deptName string
+	if repo.Department != nil {
+		deptName = repo.Department.Name
+	}
+
 	return RepoScopeCoverageVO{
 		RepoID:          repo.ID,
 		RepoName:        repo.Name,
-		DepartmentID:    repo.DepartmentID,
-		DepartmentName:  repo.Department.Name,
+		DepartmentID:    deptID,
+		DepartmentName:  deptName,
 		Subdirectory:    subdir,
 		ScopeType:       scopeType,
 		ArchElementID:   archElemID,

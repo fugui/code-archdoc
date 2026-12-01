@@ -142,7 +142,7 @@ func setupM3TestEnv(t *testing.T) *m3TestEnv {
 		Name:         "order-service",
 		URL:          "https://git.internal.local/team/order-service.git",
 		Branch:       "master",
-		DepartmentID: dept.ID,
+		DepartmentID: &dept.ID,
 		OwnerID:      owner.ID,
 		IsActive:     true,
 	}

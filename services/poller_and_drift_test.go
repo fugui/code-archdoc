@@ -144,10 +144,10 @@ int Pay(int oid, int amt) {
 
 	// 提前同步健康仓至 sandboxDir，模拟发布后本地沙箱存在
 	sandboxDir := filepath.Join(t.TempDir(), "sandbox_dir")
-	repoBad := commonModels.Repository{Name: "bad-repo", URL: "/nonexistent/invalid-bare-repo.git", Branch: "master", DepartmentID: dept.ID, OwnerID: owner.ID, IsActive: true}
-	repoH1 := commonModels.Repository{Name: "healthy-repo-1", URL: bare1, Branch: "master", DepartmentID: dept.ID, OwnerID: owner.ID, IsActive: true}
-	repoH2 := commonModels.Repository{Name: "healthy-repo-2", URL: bare2, Branch: "master", DepartmentID: dept.ID, OwnerID: owner.ID, IsActive: true}
-	repoDraft := commonModels.Repository{Name: "draft-only-repo", URL: bareDraftOnly, Branch: "master", DepartmentID: dept.ID, OwnerID: owner.ID, IsActive: true}
+	repoBad := commonModels.Repository{Name: "bad-repo", URL: "/nonexistent/invalid-bare-repo.git", Branch: "master", DepartmentID: &dept.ID, OwnerID: owner.ID, IsActive: true}
+	repoH1 := commonModels.Repository{Name: "healthy-repo-1", URL: bare1, Branch: "master", DepartmentID: &dept.ID, OwnerID: owner.ID, IsActive: true}
+	repoH2 := commonModels.Repository{Name: "healthy-repo-2", URL: bare2, Branch: "master", DepartmentID: &dept.ID, OwnerID: owner.ID, IsActive: true}
+	repoDraft := commonModels.Repository{Name: "draft-only-repo", URL: bareDraftOnly, Branch: "master", DepartmentID: &dept.ID, OwnerID: owner.ID, IsActive: true}
 	for _, r := range []*commonModels.Repository{&repoBad, &repoH1, &repoH2, &repoDraft} {
 		if err := db.Create(r).Error; err != nil {
 			t.Fatal(err)
@@ -371,7 +371,7 @@ func TestIncrementalRefreshOnlyRegeneratesAffectedNonLockedSlots(t *testing.T) {
 	bareURL, _, commitSHA := createBareGitFixture(t, "inc-refresh-repo", map[string]string{
 		"src/order.cpp": `namespace order { int Pay(int a) { return a + 42; } }`,
 	})
-	repo := commonModels.Repository{Name: "inc-refresh-repo", URL: bareURL, Branch: "master", DepartmentID: dept.ID, OwnerID: owner.ID, IsActive: true}
+	repo := commonModels.Repository{Name: "inc-refresh-repo", URL: bareURL, Branch: "master", DepartmentID: &dept.ID, OwnerID: owner.ID, IsActive: true}
 	if err := db.Create(&repo).Error; err != nil {
 		t.Fatal(err)
 	}

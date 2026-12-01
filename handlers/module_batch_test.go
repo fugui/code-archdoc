@@ -206,7 +206,7 @@ func setupM8TestEnv(t *testing.T) *m8TestEnv {
 	other := createTestUser(t, db, "other_user_m8", "普通旁观者", []string{"user"}, &dept.ID)
 
 	repo := models.Repository{
-		DepartmentID: dept.ID,
+		DepartmentID: &dept.ID,
 		Name:         "trade_monorepo",
 		URL:          "git@git.internal:trade/trade_monorepo.git",
 		OwnerID:      owner.ID,

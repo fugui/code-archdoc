@@ -182,7 +182,7 @@ func TestSubdirOwnerRBACIsolation(t *testing.T) {
 	uAdmin := createTestUser(t, db, "u_archdoc_admin", "模块管理员", []string{"user", config.AdminRole}, &dept.ID)
 
 	repo := models.Repository{
-		DepartmentID: dept.ID,
+		DepartmentID: &dept.ID,
 		Name:         "order-monorepo",
 		URL:          "git@git.internal:core/order-monorepo.git",
 		OwnerID:      u1.ID,
@@ -276,7 +276,7 @@ func TestRepoCoveragePaginationAndDraftHiding(t *testing.T) {
 			dID = deptA.ID
 		}
 		r := models.Repository{
-			DepartmentID: dID,
+			DepartmentID: &dID,
 			Name:         fmt.Sprintf("svc-repo-%02d", i),
 			URL:          fmt.Sprintf("git@git.internal:org/svc-repo-%02d.git", i),
 			OwnerID:      owner.ID,

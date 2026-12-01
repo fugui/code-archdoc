@@ -83,7 +83,7 @@ func TestResourceReaperProtectsActiveLeasesAndEnforcesQuota(t *testing.T) {
 	if err := db.Create(&user).Error; err != nil {
 		t.Fatalf("创建用户失败: %v", err)
 	}
-	repo := commonModels.Repository{Name: "reaper-repo", URL: "ssh://git@example/reaper.git", Branch: "master", DepartmentID: dept.ID, OwnerID: user.ID, IsActive: true}
+	repo := commonModels.Repository{Name: "reaper-repo", URL: "ssh://git@example/reaper.git", Branch: "master", DepartmentID: &dept.ID, OwnerID: user.ID, IsActive: true}
 	if err := db.Create(&repo).Error; err != nil {
 		t.Fatalf("创建仓库失败: %v", err)
 	}

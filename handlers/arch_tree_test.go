@@ -113,7 +113,7 @@ func TestRepoCoverageArchAssociationAndArchTreeAPI(t *testing.T) {
 
 	// 仓库 A：通过 ServiceGroup 归属 core-platform，且有 1 个已绑定子目录 order 与 1 个自动发现未绑定子目录 gateway
 	repoA := models.Repository{
-		DepartmentID: dept.ID,
+		DepartmentID: &dept.ID,
 		Name:         "order-monorepo",
 		URL:          "git@git.internal:core/order-monorepo.git",
 		OwnerID:      owner.ID,
@@ -126,7 +126,7 @@ func TestRepoCoverageArchAssociationAndArchTreeAPI(t *testing.T) {
 	}
 	// 仓库 B：整仓直绑到 groupTrade 下的 module 节点（subdir=""）
 	repoB := models.Repository{
-		DepartmentID: dept.ID,
+		DepartmentID: &dept.ID,
 		Name:         "settlement-service",
 		URL:          "git@git.internal:core/settlement.git",
 		OwnerID:      owner.ID,
@@ -138,7 +138,7 @@ func TestRepoCoverageArchAssociationAndArchTreeAPI(t *testing.T) {
 	}
 	// 仓库 C：完全未关联任何架构元素
 	repoC := models.Repository{
-		DepartmentID: dept.ID,
+		DepartmentID: &dept.ID,
 		Name:         "standalone-tool",
 		URL:          "git@git.internal:tools/standalone-tool.git",
 		OwnerID:      owner.ID,
@@ -456,7 +456,7 @@ func TestArchTreeNonModuleZeroScopesAndAuxDirIsolation(t *testing.T) {
 	owner := createTestUser(t, db, "t01_owner", "负责人", []string{"user"}, &dept.ID)
 
 	repo := models.Repository{
-		DepartmentID: dept.ID,
+		DepartmentID: &dept.ID,
 		Name:         "code-bench",
 		URL:          "git@git.internal:infra/code-bench.git",
 		OwnerID:      owner.ID,
@@ -556,15 +556,15 @@ func TestArchTreeThreeBindingStatesAndFallbackScope(t *testing.T) {
 	otherUser := createTestUser(t, db, "t02_other", "路人", []string{"user"}, &dept.ID)
 
 	activeMono := models.Repository{
-		DepartmentID: dept.ID, Name: "mono-app", URL: "git@git.internal:p/mono.git",
+		DepartmentID: &dept.ID, Name: "mono-app", URL: "git@git.internal:p/mono.git",
 		OwnerID: repoOwner.ID, Branch: "main", IsActive: true,
 	}
 	activeWhole := models.Repository{
-		DepartmentID: dept.ID, Name: "whole-svc", URL: "git@git.internal:p/whole.git",
+		DepartmentID: &dept.ID, Name: "whole-svc", URL: "git@git.internal:p/whole.git",
 		OwnerID: repoOwner.ID, Branch: "master", IsActive: true,
 	}
 	inactiveRepo := models.Repository{
-		DepartmentID: dept.ID, Name: "legacy-repo", URL: "git@git.internal:p/legacy.git",
+		DepartmentID: &dept.ID, Name: "legacy-repo", URL: "git@git.internal:p/legacy.git",
 		OwnerID: repoOwner.ID, Branch: "master", IsActive: true,
 	}
 	for _, r := range []*models.Repository{&activeMono, &activeWhole, &inactiveRepo} {
@@ -727,9 +727,9 @@ func TestArchTreePruneBeforeAggregateAndCrossDept(t *testing.T) {
 	}
 	owner := createTestUser(t, db, "t03_owner", "负责人", []string{"user"}, &deptA.ID)
 
-	repoDeptA := models.Repository{DepartmentID: deptA.ID, Name: "svc-a", URL: "git@git.internal:a/svc-a.git", OwnerID: owner.ID, Branch: "main", IsActive: true}
-	repoDeptB := models.Repository{DepartmentID: deptB.ID, Name: "svc-b", URL: "git@git.internal:b/svc-b.git", OwnerID: owner.ID, Branch: "main", IsActive: true}
-	repoUnassignedDeptB := models.Repository{DepartmentID: deptB.ID, Name: "orphan-b", URL: "git@git.internal:b/orphan-b.git", OwnerID: owner.ID, Branch: "main", IsActive: true}
+	repoDeptA := models.Repository{DepartmentID: &deptA.ID, Name: "svc-a", URL: "git@git.internal:a/svc-a.git", OwnerID: owner.ID, Branch: "main", IsActive: true}
+	repoDeptB := models.Repository{DepartmentID: &deptB.ID, Name: "svc-b", URL: "git@git.internal:b/svc-b.git", OwnerID: owner.ID, Branch: "main", IsActive: true}
+	repoUnassignedDeptB := models.Repository{DepartmentID: &deptB.ID, Name: "orphan-b", URL: "git@git.internal:b/orphan-b.git", OwnerID: owner.ID, Branch: "main", IsActive: true}
 	for _, r := range []*models.Repository{&repoDeptA, &repoDeptB, &repoUnassignedDeptB} {
 		if err := db.Create(r).Error; err != nil {
 			t.Fatal(err)
@@ -823,7 +823,7 @@ func TestArchTreeViewerDraftIsolationIncludingFallback(t *testing.T) {
 	owner := createTestUser(t, db, "t04_owner", "仓主", []string{"user"}, &dept.ID)
 	viewer := createTestUser(t, db, "t04_viewer", "普通用户", []string{"user"}, &dept.ID)
 
-	repo := models.Repository{DepartmentID: dept.ID, Name: "risk-repo", URL: "git@git.internal:r/risk.git", OwnerID: owner.ID, Branch: "main", IsActive: true}
+	repo := models.Repository{DepartmentID: &dept.ID, Name: "risk-repo", URL: "git@git.internal:r/risk.git", OwnerID: owner.ID, Branch: "main", IsActive: true}
 	if err := db.Create(&repo).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -901,8 +901,8 @@ func TestArchTreeBindingFilterNonLeafSearchAndInvalidParam(t *testing.T) {
 		t.Fatal(err)
 	}
 	owner := createTestUser(t, db, "t05_owner", "负责人", []string{"user"}, &dept.ID)
-	repo := models.Repository{DepartmentID: dept.ID, Name: "eff-repo", URL: "git@git.internal:e/eff.git", OwnerID: owner.ID, Branch: "main", IsActive: true}
-	inactive := models.Repository{DepartmentID: dept.ID, Name: "old-repo", URL: "git@git.internal:e/old.git", OwnerID: owner.ID, Branch: "main", IsActive: true}
+	repo := models.Repository{DepartmentID: &dept.ID, Name: "eff-repo", URL: "git@git.internal:e/eff.git", OwnerID: owner.ID, Branch: "main", IsActive: true}
+	inactive := models.Repository{DepartmentID: &dept.ID, Name: "old-repo", URL: "git@git.internal:e/old.git", OwnerID: owner.ID, Branch: "main", IsActive: true}
 	if err := db.Create(&repo).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -1006,11 +1006,11 @@ func TestReposUnboundRepoMECE(t *testing.T) {
 	owner := createTestUser(t, db, "t06_owner", "负责人", []string{"user"}, &deptA.ID)
 
 	// repoManaged: 有子目录模块绑在 deptB 的子系统，同时存在辅助目录 models/templates
-	repoManaged := models.Repository{DepartmentID: deptA.ID, Name: "managed-mono", URL: "git@git.internal:a/mono.git", OwnerID: owner.ID, Branch: "main", IsActive: true}
+	repoManaged := models.Repository{DepartmentID: &deptA.ID, Name: "managed-mono", URL: "git@git.internal:a/mono.git", OwnerID: owner.ID, Branch: "main", IsActive: true}
 	// repoGroupOnly: 仅设了 ServiceGroup 且被 group 节点引用整仓，但无任何 module 绑定 -> 必须进入 unbound_repo
-	repoGroupOnly := models.Repository{DepartmentID: deptA.ID, Name: "group-only-repo", URL: "git@git.internal:a/grp.git", OwnerID: owner.ID, Branch: "main", ServiceGroup: "SUB_B", IsActive: true}
+	repoGroupOnly := models.Repository{DepartmentID: &deptA.ID, Name: "group-only-repo", URL: "git@git.internal:a/grp.git", OwnerID: owner.ID, Branch: "main", ServiceGroup: "SUB_B", IsActive: true}
 	// repoPureUnbound: 完全未绑定（属于部门 B）
-	repoPureUnbound := models.Repository{DepartmentID: deptB.ID, Name: "pure-unbound", URL: "git@git.internal:b/pure.git", OwnerID: owner.ID, Branch: "main", IsActive: true}
+	repoPureUnbound := models.Repository{DepartmentID: &deptB.ID, Name: "pure-unbound", URL: "git@git.internal:b/pure.git", OwnerID: owner.ID, Branch: "main", IsActive: true}
 	for _, r := range []*models.Repository{&repoManaged, &repoGroupOnly, &repoPureUnbound} {
 		if err := db.Create(r).Error; err != nil {
 			t.Fatal(err)
@@ -1099,7 +1099,7 @@ func TestArchTreeArbitraryDepthAndDuplicateScopeModules(t *testing.T) {
 	owner := createTestUser(t, db, "t07_owner", "负责人", []string{"user"}, &dept.ID)
 	owner2 := createTestUser(t, db, "t07_owner2", "模块二主", []string{"user"}, &dept.ID)
 
-	repo := models.Repository{DepartmentID: dept.ID, Name: "mq-suite", URL: "git@git.internal:m/mq.git", OwnerID: owner.ID, Branch: "main", IsActive: true}
+	repo := models.Repository{DepartmentID: &dept.ID, Name: "mq-suite", URL: "git@git.internal:m/mq.git", OwnerID: owner.ID, Branch: "main", IsActive: true}
 	if err := db.Create(&repo).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -1200,8 +1200,8 @@ func TestFourTierProductSubsystemCascadeAndDisambiguation(t *testing.T) {
 	}
 
 	// 同名 ServiceGroup="gateway"，但 SubsystemID 分别绑定 subA 与 subB
-	repoA := models.Repository{DepartmentID: dept.ID, Name: "prodA-gateway-repo", URL: "git@git.internal:pa/gw.git", OwnerID: owner.ID, Branch: "master", SubsystemID: &subA.ID, ServiceGroup: "gateway", IsActive: true}
-	repoB := models.Repository{DepartmentID: dept.ID, Name: "prodB-gateway-repo", URL: "git@git.internal:pb/gw.git", OwnerID: owner.ID, Branch: "master", SubsystemID: &subB.ID, ServiceGroup: "gateway", IsActive: true}
+	repoA := models.Repository{DepartmentID: &dept.ID, Name: "prodA-gateway-repo", URL: "git@git.internal:pa/gw.git", OwnerID: owner.ID, Branch: "master", SubsystemID: &subA.ID, ServiceGroup: "gateway", IsActive: true}
+	repoB := models.Repository{DepartmentID: &dept.ID, Name: "prodB-gateway-repo", URL: "git@git.internal:pb/gw.git", OwnerID: owner.ID, Branch: "master", SubsystemID: &subB.ID, ServiceGroup: "gateway", IsActive: true}
 	if err := db.Create(&repoA).Error; err != nil {
 		t.Fatal(err)
 	}

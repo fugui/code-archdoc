@@ -72,7 +72,7 @@ func TestReviewCommentsCRUDMonotonicCommentNoAndRBAC(t *testing.T) {
 		Name:         "trade-monorepo",
 		URL:          "https://git.internal/trade/monorepo.git",
 		Branch:       "master",
-		DepartmentID: dept.ID,
+		DepartmentID: &dept.ID,
 		OwnerID:      repoOwner.ID,
 		IsActive:     true,
 	}

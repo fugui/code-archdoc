@@ -144,7 +144,7 @@ func TestW1ExitGateFullVerticalLoop(t *testing.T) {
 		URL:          originGitDir,
 		Branch:       "master",
 		OwnerID:      ownerUser.ID,
-		DepartmentID: dept.ID,
+		DepartmentID: &dept.ID,
 		IsActive:     true,
 	}
 	if err := db.Create(&repo).Error; err != nil {

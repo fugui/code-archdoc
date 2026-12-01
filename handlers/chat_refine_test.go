@@ -149,7 +149,7 @@ func setupChatTestEnv(t *testing.T, llmBaseURL string) *chatTestEnv {
 		Name:         "order-core",
 		URL:          "https://git.internal/order/core.git",
 		Branch:       "master",
-		DepartmentID: dept.ID,
+		DepartmentID: &dept.ID,
 		OwnerID:      owner.ID,
 		IsActive:     true,
 	}

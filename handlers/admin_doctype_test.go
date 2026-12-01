@@ -97,7 +97,7 @@ func setupAdminDocTypeEnv(t *testing.T) *adminDocTypeEnv {
 		Name:         "sec-target-repo",
 		URL:          "https://git.internal/sec/target.git",
 		Branch:       "master",
-		DepartmentID: dept.ID,
+		DepartmentID: &dept.ID,
 		OwnerID:      adminUser.ID,
 		IsActive:     true,
 	}

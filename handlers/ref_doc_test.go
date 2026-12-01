@@ -232,7 +232,7 @@ func TestRefDocInheritanceOverrideAndArchTreeCounts_T_ADR10_03_06(t *testing.T) 
 	modOwnerTok := issueTestToken(t, modOwner)
 
 	repo := models.Repository{
-		DepartmentID: dept.ID,
+		DepartmentID: &dept.ID,
 		Name:         "trade-monorepo",
 		URL:          "git@git.internal:core/trade.git",
 		OwnerID:      subsysOwner.ID,
@@ -570,7 +570,7 @@ func setupRefDocTaskEnv(t *testing.T, llmURL string) *refDocTaskEnv {
 	_ = db.Create(&dept).Error
 	owner := createTestUser(t, db, "ref_task_owner", "任务负责人", []string{"user"}, &dept.ID)
 	repo := models.Repository{
-		DepartmentID: dept.ID,
+		DepartmentID: &dept.ID,
 		Name:         "cpp_order_service",
 		URL:          "git@git.internal:core/cpp_order_service.git",
 		OwnerID:      owner.ID,
@@ -1131,7 +1131,7 @@ func TestRefDocRefreshSummaryAndOptimisticLock_T_ADR11_05(t *testing.T) {
 	owner := createTestUser(t, env.db, "sum_owner", "作者", []string{"user"}, &dept.ID)
 	ownerTok := issueTestToken(t, owner)
 
-	repo := models.Repository{DepartmentID: dept.ID, Name: "trade-doc-repo", URL: "git@git.internal:core/trade-doc.git", OwnerID: owner.ID, Branch: "master", IsActive: true}
+	repo := models.Repository{DepartmentID: &dept.ID, Name: "trade-doc-repo", URL: "git@git.internal:core/trade-doc.git", OwnerID: owner.ID, Branch: "master", IsActive: true}
 	_ = env.db.Create(&repo).Error
 	cw := doRefDocJSONReq(env.router, http.MethodPost, "/api/ref-docs", ownerTok, map[string]any{
 		"title":           "交易域规范",
@@ -1232,7 +1232,7 @@ func TestRefDocVersionsDiffAndRollForwardRestore_T_ADR11_06(t *testing.T) {
 	owner := createTestUser(t, env.db, "ver_owner", "作者", []string{"user"}, &dept.ID)
 	ownerTok := issueTestToken(t, owner)
 
-	repo := models.Repository{DepartmentID: dept.ID, Name: "ver-repo", URL: "git@git.internal:core/ver.git", OwnerID: owner.ID, Branch: "master", IsActive: true}
+	repo := models.Repository{DepartmentID: &dept.ID, Name: "ver-repo", URL: "git@git.internal:core/ver.git", OwnerID: owner.ID, Branch: "master", IsActive: true}
 	_ = env.db.Create(&repo).Error
 
 	v1MD := "# 架构基线\n第一版说明。\n保留公共段落。"
@@ -1360,7 +1360,7 @@ func TestProductScopeRefDocInheritanceAndRBAC(t *testing.T) {
 	if err := env.db.Create(&grp).Error; err != nil {
 		t.Fatal(err)
 	}
-	repo := models.Repository{DepartmentID: dept.ID, Name: "repo-prod-x", URL: "git@git.internal:px/app.git", OwnerID: prodOwner.ID, Branch: "master", IsActive: true}
+	repo := models.Repository{DepartmentID: &dept.ID, Name: "repo-prod-x", URL: "git@git.internal:px/app.git", OwnerID: prodOwner.ID, Branch: "master", IsActive: true}
 	if err := env.db.Create(&repo).Error; err != nil {
 		t.Fatal(err)
 	}

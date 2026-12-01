@@ -103,7 +103,7 @@ func TestSlotRetryVersionLockAndUnboundManualChatPreserve_T_ADR10_12(t *testing.
 		Name:         "retry-order-svc",
 		URL:          "git@git.internal:core/retry-order-svc.git",
 		Branch:       "master",
-		DepartmentID: dept.ID,
+		DepartmentID: &dept.ID,
 		OwnerID:      owner.ID,
 		IsActive:     true,
 	}

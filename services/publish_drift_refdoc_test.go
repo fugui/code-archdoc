@@ -54,7 +54,7 @@ func TestPublishSourcePreviewAndDriftZeroRefCitationPollution_T_ADR10_11(t *test
 		Name:         "ref-cite-service",
 		URL:          bareURL,
 		Branch:       "master",
-		DepartmentID: dept.ID,
+		DepartmentID: &dept.ID,
 		OwnerID:      owner.ID,
 		IsActive:     true,
 	}

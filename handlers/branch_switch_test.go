@@ -303,7 +303,7 @@ func setupBranchTestEnv(t *testing.T) *branchTestEnv {
 	admin := createTestUser(t, db, "branch_admin_m13", "系统管理员", []string{"archdoc_admin"}, &dept.ID)
 
 	repo := models.Repository{
-		DepartmentID: dept.ID,
+		DepartmentID: &dept.ID,
 		Name:         "arch_demo_app",
 		URL:          "file://" + bareDir,
 		OwnerID:      owner.ID,

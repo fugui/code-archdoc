@@ -168,7 +168,7 @@ func setupM2TestEnv(t *testing.T, maxLLMConcurrency int) *m2TestEnv {
 	owner := createTestUser(t, db, "order_owner", "订单负责人", []string{"user"}, &dept.ID)
 	other := createTestUser(t, db, "other_dev", "旁观研发", []string{"user"}, &dept.ID)
 	repo := models.Repository{
-		DepartmentID: dept.ID,
+		DepartmentID: &dept.ID,
 		Name:         "cpp_order_service",
 		URL:          "git@git.internal:core/cpp_order_service.git",
 		OwnerID:      owner.ID,

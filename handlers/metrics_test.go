@@ -59,7 +59,7 @@ func TestQualityMetricsCompareAcrossDocTypeRevisions(t *testing.T) {
 		Name:         "metrics-demo-repo",
 		URL:          "ssh://git@example.com/metrics-demo.git",
 		Branch:       "master",
-		DepartmentID: dept.ID,
+		DepartmentID: &dept.ID,
 		OwnerID:      adminUser.ID,
 		IsActive:     true,
 	}

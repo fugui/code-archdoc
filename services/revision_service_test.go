@@ -56,7 +56,7 @@ func setupRevisionTestFixture(t *testing.T) *revisionTestFixture {
 		Name:         "order-service",
 		URL:          "https://git.internal.local/team/order-service.git",
 		Branch:       "master",
-		DepartmentID: dept.ID,
+		DepartmentID: &dept.ID,
 		OwnerID:      user.ID,
 		IsActive:     true,
 	}
