@@ -48,6 +48,17 @@ func parseRepoCoverageFilter(c *gin.Context, withPagination, allowUnboundRepo bo
 		deptIDPtr = &v
 	}
 
+	var productIDPtr *uint
+	if prodStr := strings.TrimSpace(c.Query("product_id")); prodStr != "" {
+		parsed, err := strconv.ParseUint(prodStr, 10, 64)
+		if err != nil || parsed == 0 {
+			WriteError(c, http.StatusBadRequest, ErrCodeInvalidParam, "product_id 参数格式非法", nil)
+			return services.RepoCoverageFilter{}, false
+		}
+		v := uint(parsed)
+		productIDPtr = &v
+	}
+
 	var subsystemIDPtr *uint
 	if subsysStr := strings.TrimSpace(c.Query("subsystem_id")); subsysStr != "" {
 		parsed, err := strconv.ParseUint(subsysStr, 10, 64)
@@ -84,6 +95,7 @@ func parseRepoCoverageFilter(c *gin.Context, withPagination, allowUnboundRepo bo
 		DocType:      c.Query("doc_type"),
 		Status:       c.Query("status"),
 		ScopeType:    c.Query("scope_type"),
+		ProductID:    productIDPtr,
 		SubsystemID:  subsystemIDPtr,
 		ArchBinding:  archBinding,
 	}, true

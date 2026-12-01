@@ -152,6 +152,8 @@ export function summarizeScopeDocs(
  */
 export function formatArchElementTypeLabel(type?: string | null): string {
   switch ((type ?? '').trim()) {
+    case 'product':
+      return '产品/系统';
     case 'subsystem':
       return '子系统';
     case 'group':

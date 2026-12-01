@@ -1161,3 +1161,123 @@ func TestArchTreeArbitraryDepthAndDuplicateScopeModules(t *testing.T) {
 		t.Fatalf("同 Scope 双模块元数据发生互相污染: ch0=%+v ch1=%+v", ch0.Scope, ch1.Scope)
 	}
 }
+
+func TestFourTierProductSubsystemCascadeAndDisambiguation(t *testing.T) {
+	db, router := setupArchTreeTestEnv(t)
+
+	dept := models.Department{Name: "多产品平台部"}
+	if err := db.Create(&dept).Error; err != nil {
+		t.Fatal(err)
+	}
+	owner := createTestUser(t, db, "four_tier_owner", "平台负责人", []string{"user"}, &dept.ID)
+	tok := issueTestToken(t, owner)
+
+	prodA := models.ArchitectureElement{Identifier: "PRODUCT_A", NameCn: "产品 A", NameEn: "Product A", Type: "product", OwnerID: &owner.ID}
+	prodB := models.ArchitectureElement{Identifier: "PRODUCT_B", NameCn: "产品 B", NameEn: "Product B", Type: "product", OwnerID: &owner.ID}
+	if err := db.Create(&prodA).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&prodB).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	subA := models.ArchitectureElement{Identifier: "gateway", NameCn: "网关", NameEn: "Gateway", Type: "subsystem", ParentID: &prodA.ID, OwnerID: &owner.ID}
+	subB := models.ArchitectureElement{Identifier: "gateway", NameCn: "网关", NameEn: "Gateway", Type: "subsystem", ParentID: &prodB.ID, OwnerID: &owner.ID}
+	if err := db.Create(&subA).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&subB).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	grpA := models.ArchitectureElement{Identifier: "edge-a", NameCn: "A接入组", Type: "group", ParentID: &subA.ID, OwnerID: &owner.ID}
+	grpB := models.ArchitectureElement{Identifier: "edge-b", NameCn: "B接入组", Type: "group", ParentID: &subB.ID, OwnerID: &owner.ID}
+	if err := db.Create(&grpA).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&grpB).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 同名 ServiceGroup="gateway"，但 SubsystemID 分别绑定 subA 与 subB
+	repoA := models.Repository{DepartmentID: dept.ID, Name: "prodA-gateway-repo", URL: "git@git.internal:pa/gw.git", OwnerID: owner.ID, Branch: "master", SubsystemID: &subA.ID, ServiceGroup: "gateway", IsActive: true}
+	repoB := models.Repository{DepartmentID: dept.ID, Name: "prodB-gateway-repo", URL: "git@git.internal:pb/gw.git", OwnerID: owner.ID, Branch: "master", SubsystemID: &subB.ID, ServiceGroup: "gateway", IsActive: true}
+	if err := db.Create(&repoA).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&repoB).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	modA := models.ArchitectureElement{Identifier: "MOD_A", NameCn: "A网关模块", Type: "module", ParentID: &grpA.ID, OwnerID: &owner.ID, RepoID: &repoA.ID, BuildDir: "cmd/gw", Artifacts: "gw:SCH", FDCode: "FD0001"}
+	modB := models.ArchitectureElement{Identifier: "MOD_B", NameCn: "B网关模块", Type: "module", ParentID: &grpB.ID, OwnerID: &owner.ID, RepoID: &repoB.ID}
+	if err := db.Create(&modA).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&modB).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 全量 GET /api/arch-tree 返回 2 产品、2 子系统（带 product_id）
+	req := httptest.NewRequest(http.MethodGet, "/api/arch-tree", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/arch-tree 失败: %d %s", rec.Code, rec.Body.String())
+	}
+	var treeResp services.ArchTreeResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &treeResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(treeResp.Products) != 2 || len(treeResp.Subsystems) != 2 || len(treeResp.Nodes) != 2 {
+		t.Fatalf("期望 2 产品与 2 子系统根节点，实际 products=%d subsystems=%d nodes=%d", len(treeResp.Products), len(treeResp.Subsystems), len(treeResp.Nodes))
+	}
+	for _, sub := range treeResp.Subsystems {
+		if sub.ProductID == nil || sub.ProductName == "" {
+			t.Fatalf("子系统选项缺少 product_id / product_name: %+v", sub)
+		}
+	}
+
+	// 2. 按 product_id 过滤 arch-tree
+	reqProdA := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/arch-tree?product_id=%d", prodA.ID), nil)
+	reqProdA.Header.Set("Authorization", "Bearer "+tok)
+	recProdA := httptest.NewRecorder()
+	router.ServeHTTP(recProdA, reqProdA)
+	if recProdA.Code != http.StatusOK {
+		t.Fatalf("GET /api/arch-tree?product_id 失败: %d", recProdA.Code)
+	}
+	var respProdA services.ArchTreeResponse
+	if err := json.Unmarshal(recProdA.Body.Bytes(), &respProdA); err != nil {
+		t.Fatal(err)
+	}
+	if len(respProdA.Nodes) != 1 || respProdA.Nodes[0].ID != prodA.ID || respProdA.Summary.TotalModules != 1 {
+		t.Fatalf("按 product_id=%d 剪枝异常: %+v", prodA.ID, respProdA)
+	}
+
+	// 3. 按 subsystem_id 与 product_id 过滤 /api/repos，严格隔离跨产品同名子系统
+	reqReposB := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/repos?arch_binding=all&subsystem_id=%d", subB.ID), nil)
+	reqReposB.Header.Set("Authorization", "Bearer "+tok)
+	recReposB := httptest.NewRecorder()
+	router.ServeHTTP(recReposB, reqReposB)
+	if recReposB.Code != http.StatusOK {
+		t.Fatalf("GET /api/repos?subsystem_id 失败: %d", recReposB.Code)
+	}
+	var reposBResp services.RepoCoverageListResponse
+	if err := json.Unmarshal(recReposB.Body.Bytes(), &reposBResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(reposBResp.Items) != 1 || reposBResp.Items[0].RepoID != repoB.ID ||
+		reposBResp.Items[0].ProductID == nil || *reposBResp.Items[0].ProductID != prodB.ID {
+		t.Fatalf("按 subsystem_id=%d 筛选仓库覆盖应仅返回 repoB 且携带 ProductID=%d，实际 %+v", subB.ID, prodB.ID, reposBResp.Items)
+	}
+
+	// 4. 非法 product_id 返回 400
+	reqBad := httptest.NewRequest(http.MethodGet, "/api/repos?product_id=abc", nil)
+	reqBad.Header.Set("Authorization", "Bearer "+tok)
+	recBad := httptest.NewRecorder()
+	router.ServeHTTP(recBad, reqBad)
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("非法 product_id 期望 400，实际 %d", recBad.Code)
+	}
+}

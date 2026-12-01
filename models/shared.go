@@ -20,11 +20,14 @@ type ArchitectureElement struct {
 	Identifier   string    `gorm:"not null" json:"identifier"`
 	NameCn       string    `gorm:"not null" json:"name_cn"`
 	NameEn       string    `gorm:"not null" json:"name_en"`
-	Type         string    `gorm:"not null" json:"type"` // "subsystem" | "group" | "module"
+	Type         string    `gorm:"not null" json:"type"` // "product" | "subsystem" | "group" | "module"
 	ParentID     *uint     `json:"parent_id"`
 	OwnerID      *uint     `json:"owner_id"`
 	RepoID       *uint     `gorm:"index" json:"repo_id"`
 	Subdirectory string    `gorm:"default:''" json:"subdirectory"`
+	BuildDir     string    `gorm:"size:255;default:''" json:"build_dir"`
+	Artifacts    string    `gorm:"type:text;default:''" json:"artifacts"`
+	FDCode       string    `gorm:"column:fd_code;size:10;default:''" json:"fd_code"`
 	Description  string    `gorm:"default:''" json:"description"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`

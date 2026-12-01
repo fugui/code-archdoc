@@ -1333,3 +1333,120 @@ func TestRefDocVersionsDiffAndRollForwardRestore_T_ADR11_06(t *testing.T) {
 		t.Fatalf("前滚恢复不得覆盖历史版本磁盘文件 v1.md / v3.md")
 	}
 }
+
+func TestProductScopeRefDocInheritanceAndRBAC(t *testing.T) {
+	env := setupRefDocTestEnv(t)
+	dept := models.Department{Name: "产品架构部"}
+	if err := env.db.Create(&dept).Error; err != nil {
+		t.Fatal(err)
+	}
+	admin := createTestUser(t, env.db, "p_admin", "管理员", []string{config.AdminRole}, &dept.ID)
+	prodOwner := createTestUser(t, env.db, "p_owner", "产品架构师", []string{"user"}, &dept.ID)
+	otherUser := createTestUser(t, env.db, "p_other", "无关人员", []string{"user"}, &dept.ID)
+
+	adminTok := issueTestToken(t, admin)
+	prodOwnerTok := issueTestToken(t, prodOwner)
+	otherTok := issueTestToken(t, otherUser)
+
+	prod := models.ArchitectureElement{Identifier: "PROD_X", NameCn: "产品 X", Type: "product", OwnerID: &prodOwner.ID}
+	if err := env.db.Create(&prod).Error; err != nil {
+		t.Fatal(err)
+	}
+	sub := models.ArchitectureElement{Identifier: "SUB_X", NameCn: "子系统 X", Type: "subsystem", ParentID: &prod.ID}
+	if err := env.db.Create(&sub).Error; err != nil {
+		t.Fatal(err)
+	}
+	grp := models.ArchitectureElement{Identifier: "GRP_X", NameCn: "功能组 X", Type: "group", ParentID: &sub.ID}
+	if err := env.db.Create(&grp).Error; err != nil {
+		t.Fatal(err)
+	}
+	repo := models.Repository{DepartmentID: dept.ID, Name: "repo-prod-x", URL: "git@git.internal:px/app.git", OwnerID: prodOwner.ID, Branch: "master", IsActive: true}
+	if err := env.db.Create(&repo).Error; err != nil {
+		t.Fatal(err)
+	}
+	mod := models.ArchitectureElement{Identifier: "MOD_X", NameCn: "模块 X", Type: "module", ParentID: &grp.ID, RepoID: &repo.ID}
+	if err := env.db.Create(&mod).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 无关人员无法为产品绑定参考文档 (403)
+	forbidW := doRefDocJSONReq(env.router, http.MethodPost, "/api/ref-docs", otherTok, map[string]any{
+		"title":      "越权产品文档",
+		"doc_kind":   "arch_design",
+		"content_md": "# 越权\n",
+		"initial_binding": map[string]any{
+			"scope_level":         "product",
+			"arch_element_id":     prod.ID,
+			"inherit_to_children": true,
+		},
+	})
+	if forbidW.Code != http.StatusForbidden {
+		t.Fatalf("非产品负责人创建 product 参考文档期望 403，实际 %d: %s", forbidW.Code, forbidW.Body.String())
+	}
+
+	// 2. 产品负责人可创建 product 参考文档，并沿祖先链继承创建子系统参考文档
+	createRef := func(tok, title, scopeLevel string, archID, repoID *uint) {
+		binding := map[string]any{
+			"scope_level":         scopeLevel,
+			"inherit_to_children": true,
+		}
+		if archID != nil {
+			binding["arch_element_id"] = *archID
+		}
+		if repoID != nil {
+			binding["repo_id"] = *repoID
+		}
+		w := doRefDocJSONReq(env.router, http.MethodPost, "/api/ref-docs", tok, map[string]any{
+			"title":           title,
+			"doc_kind":        "arch_design",
+			"content_md":      "# " + title + "\n\n内容。\n",
+			"initial_binding": binding,
+		})
+		if w.Code != http.StatusCreated {
+			t.Fatalf("创建 %s 参考文档失败 (%s): %d %s", scopeLevel, title, w.Code, w.Body.String())
+		}
+	}
+
+	createRef(adminTok, "DOC-SYS", "system", nil, nil)
+	createRef(prodOwnerTok, "DOC-PROD", "product", &prod.ID, nil)
+	createRef(prodOwnerTok, "DOC-SUB", "subsystem", &sub.ID, nil)
+	createRef(prodOwnerTok, "DOC-GRP", "group", &grp.ID, nil)
+	createRef(prodOwnerTok, "DOC-REPO", "repo", nil, &repo.ID)
+	createRef(prodOwnerTok, "DOC-MOD", "module", &mod.ID, nil)
+
+	// 3. 解析模块生效参考文档：严格按 system -> product -> subsystem -> group -> repo -> module 权重序返回 6 篇
+	effW := doRefDocJSONReq(env.router, http.MethodGet, fmt.Sprintf("/api/ref-docs/effective?arch_element_id=%d", mod.ID), prodOwnerTok, nil)
+	if effW.Code != http.StatusOK {
+		t.Fatalf("GET /api/ref-docs/effective 失败: %d %s", effW.Code, effW.Body.String())
+	}
+	var effResp services.EffectiveRefDocsResponse
+	if err := json.Unmarshal(effW.Body.Bytes(), &effResp); err != nil {
+		t.Fatal(err)
+	}
+	if effResp.TotalCount != 6 {
+		t.Fatalf("期望 6 篇生效参考文档，实际 %d", effResp.TotalCount)
+	}
+	wantOrder := []string{"system", "product", "subsystem", "group", "repo", "module"}
+	for i, wantLevel := range wantOrder {
+		if effResp.Items[i].EffectiveScopeLevel != wantLevel {
+			t.Fatalf("第 %d 篇参考文档期望 scope_level=%s，实际 %s", i, wantLevel, effResp.Items[i].EffectiveScopeLevel)
+		}
+	}
+
+	// 4. GET /api/arch-tree 正确汇总产品节点的直接参考文档与子节点继承参考文档计数
+	treeW := doRefDocJSONReq(env.router, http.MethodGet, "/api/arch-tree", prodOwnerTok, nil)
+	if treeW.Code != http.StatusOK {
+		t.Fatalf("GET /api/arch-tree 失败: %d %s", treeW.Code, treeW.Body.String())
+	}
+	var treeResp services.ArchTreeResponse
+	if err := json.Unmarshal(treeW.Body.Bytes(), &treeResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(treeResp.Nodes) != 1 || treeResp.Nodes[0].DirectRefDocCount != 1 || treeResp.Nodes[0].InheritedRefDocCount != 1 {
+		t.Fatalf("产品节点参考文档计数异常: %+v", treeResp.Nodes)
+	}
+	subNode := treeResp.Nodes[0].Children[0]
+	if subNode.DirectRefDocCount != 1 || subNode.InheritedRefDocCount != 2 {
+		t.Fatalf("子系统节点应直接 1 篇、继承 2 篇(system+product)，实际 direct=%d inherited=%d", subNode.DirectRefDocCount, subNode.InheritedRefDocCount)
+	}
+}

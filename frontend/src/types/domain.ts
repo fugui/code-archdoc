@@ -111,7 +111,7 @@ export type RepoScopeFilter = '' | 'all' | 'repo' | 'subdir';
 export type CoverageViewMode = 'repo' | 'arch';
 export type ArchBindingFilter = '' | 'all' | 'bound' | 'unbound' | 'unbound_repo';
 export type ArchModuleBindingStatus = 'bound' | 'unbound' | 'repo_inactive';
-export type ArchElementType = 'subsystem' | 'group' | 'module' | '';
+export type ArchElementType = 'product' | 'subsystem' | 'group' | 'module' | '';
 
 export interface CurrentUserProfile {
   id: number;
@@ -271,6 +271,8 @@ export interface RepoScopeCoverageVO {
   arch_element_name: string;
   arch_element_type?: ArchElementType;
   arch_path?: string;
+  product_id?: number | null;
+  product_name?: string;
   subsystem_id?: number | null;
   subsystem_name?: string;
   branch: string;
@@ -333,8 +335,19 @@ export interface MigrateModuleResultVO {
   republished_documents: number;
 }
 
+export interface ArchProductOptionVO {
+  id: number;
+  identifier: string;
+  name_cn: string;
+  name_en: string;
+  module_count?: number;
+  scope_count: number;
+}
+
 export interface ArchSubsystemOptionVO {
   id: number;
+  product_id?: number | null;
+  product_name?: string;
   identifier: string;
   name_cn: string;
   name_en: string;
@@ -368,12 +381,15 @@ export interface ArchTreeNodeVO {
   identifier: string;
   name_cn: string;
   name_en: string;
-  type: 'subsystem' | 'group' | 'module' | string;
+  type: 'product' | 'subsystem' | 'group' | 'module' | string;
   parent_id: number | null;
   owner_id: number | null;
   owner_name: string;
   repo_id: number | null;
   subdirectory: string;
+  build_dir?: string;
+  artifacts?: string;
+  fd_code?: string;
   description: string;
   binding_status?: ArchModuleBindingStatus;
   scope?: RepoScopeCoverageVO | null;
@@ -387,6 +403,7 @@ export interface ArchTreeNodeVO {
 
 export interface ArchTreeResponse {
   summary: ArchTreeSummaryVO;
+  products?: ArchProductOptionVO[];
   subsystems: ArchSubsystemOptionVO[];
   nodes: ArchTreeNodeVO[];
   /** @deprecated 由 /repos?arch_binding=unbound_repo 承接，固定返回 [] */
@@ -402,6 +419,7 @@ export interface RepoCoverageSummaryVO {
 
 export interface RepoCoverageListResponse extends PaginatedResponse<RepoScopeCoverageVO> {
   summary: RepoCoverageSummaryVO;
+  products?: ArchProductOptionVO[];
   subsystems?: ArchSubsystemOptionVO[];
 }
 
@@ -1069,7 +1087,7 @@ export type RefDocKind =
 
 export type RefDocStatus = 'active' | 'archived';
 
-export type RefDocScopeLevel = 'system' | 'subsystem' | 'group' | 'module' | 'repo';
+export type RefDocScopeLevel = 'system' | 'product' | 'subsystem' | 'group' | 'module' | 'repo';
 
 export interface RefDocHeadingNode {
   section_id: string;

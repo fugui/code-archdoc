@@ -16,6 +16,7 @@ export const REF_DOC_KIND_LABELS: Record<RefDocKind, string> = {
 
 export const REF_DOC_SCOPE_LABELS: Record<RefDocScopeLevel, string> = {
   system: '全系统',
+  product: '产品/系统',
   subsystem: '子系统',
   group: '功能组',
   module: '功能模块',
@@ -27,6 +28,7 @@ const SCOPE_ORDER: readonly RefDocScopeLevel[] = [
   'repo',
   'group',
   'subsystem',
+  'product',
   'system',
 ];
 

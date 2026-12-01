@@ -154,7 +154,7 @@ func (s *RBACService) CheckArchScopeWritePermission(
 	case models.RefDocScopeSystem:
 		return false, nil
 
-	case models.RefDocScopeSubsystem, models.RefDocScopeGroup, models.RefDocScopeModule:
+	case models.RefDocScopeProduct, models.RefDocScopeSubsystem, models.RefDocScopeGroup, models.RefDocScopeModule:
 		if archElementID == nil || *archElementID == 0 {
 			return false, nil
 		}

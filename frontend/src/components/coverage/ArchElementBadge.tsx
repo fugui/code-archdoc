@@ -8,6 +8,8 @@ export interface ArchElementBadgeProps {
 
 function elementBadgeModifier(elemType?: string): string {
   switch (elemType) {
+    case 'product':
+      return 'code-badge--purple';
     case 'subsystem':
       return 'code-badge--primary';
     case 'group':
@@ -45,7 +47,9 @@ export const ArchElementBadge: React.FC<ArchElementBadgeProps> = ({ row }) => {
         ) : (
           row.subsystem_name &&
           row.subsystem_name !== row.arch_element_name && (
-            <div className="code-archdoc-arch-path">子系统：{row.subsystem_name}</div>
+            <div className="code-archdoc-arch-path">
+              {row.product_name ? `归属：${row.product_name} › ${row.subsystem_name}` : `子系统：${row.subsystem_name}`}
+            </div>
           )
         )}
       </div>
@@ -61,7 +65,9 @@ export const ArchElementBadge: React.FC<ArchElementBadgeProps> = ({ row }) => {
         未关联架构元素
       </span>
       {row.subsystem_name && (
-        <div className="code-archdoc-arch-path">子系统：{row.subsystem_name}</div>
+        <div className="code-archdoc-arch-path">
+          {row.product_name ? `归属：${row.product_name} › ${row.subsystem_name}` : `子系统：${row.subsystem_name}`}
+        </div>
       )}
     </div>
   );

@@ -75,12 +75,13 @@ describe('URL Search Params 分页与筛选序列化/反序列化 (Verification 
     assert.equal(empty.status, '');
     assert.equal(empty.scopeType, '');
     assert.equal(empty.view, 'repo');
+    assert.equal(empty.productId, '');
     assert.equal(empty.subsystemId, '');
     assert.equal(empty.archBinding, '');
 
     const populated = parseRepoFilterParams(
       new URLSearchParams(
-        'page=3&pageSize=50&search=order&department_id=10&doc_type=system-architecture&status=approved&scope_type=subdir&view=arch&subsystem_id=7&arch_binding=bound',
+        'page=3&pageSize=50&search=order&department_id=10&doc_type=system-architecture&status=approved&scope_type=subdir&view=arch&product_id=2&subsystem_id=7&arch_binding=bound',
       ),
     );
     assert.deepEqual(populated, {
@@ -92,6 +93,7 @@ describe('URL Search Params 分页与筛选序列化/反序列化 (Verification 
       status: 'approved',
       scopeType: 'subdir',
       view: 'arch',
+      productId: '2',
       subsystemId: '7',
       archBinding: 'bound',
     });
@@ -100,7 +102,7 @@ describe('URL Search Params 分页与筛选序列化/反序列化 (Verification 
   it('非法页码、非白名单 pageSize 与非法枚举自动安全兜底', () => {
     const parsed = parseRepoFilterParams(
       new URLSearchParams(
-        'page=-4&pageSize=999&department_id=abc&status=invalid&scope_type=unknown&view=grid&subsystem_id=0&arch_binding=none',
+        'page=-4&pageSize=999&department_id=abc&status=invalid&scope_type=unknown&view=grid&product_id=0&subsystem_id=0&arch_binding=none',
       ),
     );
     assert.equal(parsed.page, 1);
@@ -109,6 +111,7 @@ describe('URL Search Params 分页与筛选序列化/反序列化 (Verification 
     assert.equal(parsed.status, '');
     assert.equal(parsed.scopeType, '');
     assert.equal(parsed.view, 'repo');
+    assert.equal(parsed.productId, '');
     assert.equal(parsed.subsystemId, '');
     assert.equal(parsed.archBinding, '');
   });
@@ -122,6 +125,7 @@ describe('URL Search Params 分页与筛选序列化/反序列化 (Verification 
         status: 'draft',
         docType: 'data-and-contract',
         view: 'arch',
+        productId: '3',
         subsystemId: '9',
         archBinding: 'unbound',
       },
@@ -134,6 +138,7 @@ describe('URL Search Params 分页与筛选序列化/反序列化 (Verification 
     assert.equal(updated.get('status'), 'draft');
     assert.equal(updated.get('doc_type'), 'data-and-contract');
     assert.equal(updated.get('view'), 'arch');
+    assert.equal(updated.get('product_id'), '3');
     assert.equal(updated.get('subsystem_id'), '9');
     assert.equal(updated.get('arch_binding'), 'unbound');
 
@@ -145,6 +150,7 @@ describe('URL Search Params 分页与筛选序列化/反序列化 (Verification 
     assert.equal(roundTrip.status, 'draft');
     assert.equal(roundTrip.docType, 'data-and-contract');
     assert.equal(roundTrip.view, 'arch');
+    assert.equal(roundTrip.productId, '3');
     assert.equal(roundTrip.subsystemId, '9');
     assert.equal(roundTrip.archBinding, 'unbound');
   });
@@ -161,6 +167,7 @@ describe('URL Search Params 分页与筛选序列化/反序列化 (Verification 
     const empty = parseArchTreeFilterParams(new URLSearchParams());
     assert.deepEqual(empty, {
       search: '',
+      productId: '',
       subsystemId: '',
       docType: '',
       status: '',
@@ -168,20 +175,23 @@ describe('URL Search Params 分页与筛选序列化/反序列化 (Verification 
 
     const qs = serializeArchTreeFilterParams({
       search: 'gateway',
+      productId: '2',
       subsystemId: '5',
       docType: 'system-architecture',
       status: 'drifted',
     });
     assert.deepEqual(parseArchTreeFilterParams(qs), {
       search: 'gateway',
+      productId: '2',
       subsystemId: '5',
       docType: 'system-architecture',
       status: 'drifted',
     });
 
     const invalid = parseArchTreeFilterParams(
-      new URLSearchParams('subsystem_id=abc&status=invalid'),
+      new URLSearchParams('product_id=xyz&subsystem_id=abc&status=invalid'),
     );
+    assert.equal(invalid.productId, '');
     assert.equal(invalid.subsystemId, '');
     assert.equal(invalid.status, '');
   });
@@ -613,6 +623,7 @@ describe('DocType 短名分组、方案 A1 覆盖汇总与架构元素类型标�
     assert.equal(summary.blockedCount, 1);
     assert.equal(summary.missingCount, 1);
     assert.equal(summary.missingItems[0].slug, 'ops-and-config');
+    assert.equal(formatArchElementTypeLabel('product'), '产品/系统');
     assert.equal(formatArchElementTypeLabel('subsystem'), '子系统');
     assert.equal(formatArchElementTypeLabel('group'), '功能组');
     assert.equal(formatArchElementTypeLabel('module'), '功能模块');
@@ -1027,6 +1038,7 @@ describe('架构参考文档纯函数工具 (T-ADR10-15)', () => {
     });
 
     assert.equal(formatRefDocKindLabel('domain_glossary'), '领域术语');
+    assert.equal(formatRefDocScopeLabel('product'), '产品/系统');
     assert.equal(formatRefDocScopeLabel('subsystem'), '子系统');
     assert.equal(formatRefDocTokenBadge(1500), '1.5k T');
     assert.equal(formatRefDocTokenBadge(450), '450 T');
@@ -1207,5 +1219,155 @@ describe('ADR-11 参考文档精修工作台纯函数工具 (T-ADR11-07 ~ T-ADR1
       'code-archdoc-diff-line code-archdoc-diff-line--del',
     );
     assert.equal(classifyRefDocDiffLine(' 上下文行'), 'code-archdoc-diff-line');
+  });
+
+  it('ADR-01 四级架构树默认展开两层与产品级参考文档分组排序', () => {
+    const grouped = groupEffectiveRefDocsByScope([
+      {
+        doc_id: 1,
+        binding_id: 1,
+        title: '全系统标准',
+        doc_kind: 'arch_design',
+        current_version: 1,
+        summary_md: '',
+        summary_stale: false,
+        toc: [],
+        estimated_tokens: 100,
+        is_home: true,
+        is_inherited: true,
+        effective_scope_level: 'system',
+        source_scope_label: '全系统',
+        inherit_to_children: true,
+        doc_type_slugs: [],
+        can_edit: false,
+        can_unbind: false,
+      },
+      {
+        doc_id: 2,
+        binding_id: 2,
+        title: '产品 A 规范',
+        doc_kind: 'adr_constraint',
+        current_version: 1,
+        summary_md: '',
+        summary_stale: false,
+        toc: [],
+        estimated_tokens: 200,
+        is_home: true,
+        is_inherited: true,
+        effective_scope_level: 'product',
+        source_scope_label: '产品 A',
+        inherit_to_children: true,
+        doc_type_slugs: [],
+        can_edit: false,
+        can_unbind: false,
+      },
+      {
+        doc_id: 3,
+        binding_id: 3,
+        title: '子系统设计',
+        doc_kind: 'arch_design',
+        current_version: 1,
+        summary_md: '',
+        summary_stale: false,
+        toc: [],
+        estimated_tokens: 150,
+        is_home: true,
+        is_inherited: true,
+        effective_scope_level: 'subsystem',
+        source_scope_label: '网关子系统',
+        inherit_to_children: true,
+        doc_type_slugs: [],
+        can_edit: false,
+        can_unbind: false,
+      },
+    ]);
+    assert.deepEqual(
+      grouped.map((g) => ({ level: g.level, label: g.label })),
+      [
+        { level: 'subsystem', label: '子系统' },
+        { level: 'product', label: '产品/系统' },
+        { level: 'system', label: '全系统' },
+      ],
+    );
+
+    const fourTierTree = [
+      {
+        id: 10,
+        identifier: 'PRODUCT_A',
+        name_cn: '产品 A',
+        name_en: 'Product A',
+        type: 'product',
+        parent_id: null,
+        owner_id: 1,
+        owner_name: '架构师',
+        repo_id: null,
+        subdirectory: '',
+        description: '',
+        stats: {
+          module_count: 1,
+          bound_module_count: 1,
+          covered_module_count: 1,
+          approved_doc_count: 1,
+          draft_doc_count: 0,
+          drifted_doc_count: 0,
+          blocked_doc_count: 0,
+        },
+        scopes: [],
+        children: [
+          {
+            id: 20,
+            identifier: 'GATEWAY',
+            name_cn: '网关子系统',
+            name_en: 'Gateway',
+            type: 'subsystem',
+            parent_id: 10,
+            owner_id: 1,
+            owner_name: '架构师',
+            repo_id: null,
+            subdirectory: '',
+            description: '',
+            stats: {
+              module_count: 1,
+              bound_module_count: 1,
+              covered_module_count: 1,
+              approved_doc_count: 1,
+              draft_doc_count: 0,
+              drifted_doc_count: 0,
+              blocked_doc_count: 0,
+            },
+            scopes: [],
+            children: [
+              {
+                id: 30,
+                identifier: 'GW_CORE',
+                name_cn: '路由核心',
+                name_en: 'Route Core',
+                type: 'module',
+                parent_id: 20,
+                owner_id: 1,
+                owner_name: '架构师',
+                repo_id: 100,
+                subdirectory: '',
+                description: '',
+                binding_status: 'bound' as const,
+                scope: null,
+                stats: {
+                  module_count: 1,
+                  bound_module_count: 1,
+                  covered_module_count: 1,
+                  approved_doc_count: 1,
+                  draft_doc_count: 0,
+                  drifted_doc_count: 0,
+                  blocked_doc_count: 0,
+                },
+                scopes: [],
+                children: [],
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    assert.deepEqual(computeDefaultExpandedArchTreeIds(fourTierTree, 51, false), [10, 20]);
   });
 });

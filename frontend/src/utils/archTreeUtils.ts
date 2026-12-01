@@ -55,7 +55,8 @@ export function computeDefaultExpandedArchTreeIds(
   if (hasActiveFilters || totalModules <= threshold) {
     return collectArchTreeExpandableIds(nodes);
   }
-  return collectArchTreeExpandableIds(nodes, 1);
+  const hasProductRoot = nodes.some((n) => n.type === 'product');
+  return collectArchTreeExpandableIds(nodes, hasProductRoot ? 2 : 1);
 }
 
 /**

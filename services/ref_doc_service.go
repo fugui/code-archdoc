@@ -320,7 +320,7 @@ func (s *RefDocService) resolveAndAuthorizeBindingTarget(
 ) (*resolvedBindingTarget, error) {
 	level := strings.TrimSpace(in.ScopeLevel)
 	if !models.IsValidRefDocScopeLevel(level) {
-		return nil, fmt.Errorf("%w: scope_level 必须为 system | subsystem | group | repo | module", ErrInvalidRefDocParam)
+		return nil, fmt.Errorf("%w: scope_level 必须为 system | product | subsystem | group | repo | module", ErrInvalidRefDocParam)
 	}
 
 	inherit := true
@@ -341,7 +341,7 @@ func (s *RefDocService) resolveAndAuthorizeBindingTarget(
 	switch level {
 	case models.RefDocScopeSystem:
 		scopeKey = models.RefDocScopeSystem
-	case models.RefDocScopeSubsystem, models.RefDocScopeGroup, models.RefDocScopeModule:
+	case models.RefDocScopeProduct, models.RefDocScopeSubsystem, models.RefDocScopeGroup, models.RefDocScopeModule:
 		if in.ArchElementID == nil || *in.ArchElementID == 0 {
 			return nil, fmt.Errorf("%w: arch_element_id 必填", ErrInvalidRefDocParam)
 		}
@@ -1298,7 +1298,7 @@ func (s *RefDocService) ResolveEffectiveRefDocs(
 		switch b.ScopeLevel {
 		case models.RefDocScopeSystem:
 			consider(b, true)
-		case models.RefDocScopeSubsystem, models.RefDocScopeGroup, models.RefDocScopeModule:
+		case models.RefDocScopeProduct, models.RefDocScopeSubsystem, models.RefDocScopeGroup, models.RefDocScopeModule:
 			if b.ArchElementID == nil {
 				continue
 			}
@@ -1635,7 +1635,7 @@ func (r *scopeLabelResolver) resolve(level string, archID, repoID *uint, subdir 
 	switch level {
 	case models.RefDocScopeSystem:
 		return "全系统"
-	case models.RefDocScopeSubsystem, models.RefDocScopeGroup, models.RefDocScopeModule:
+	case models.RefDocScopeProduct, models.RefDocScopeSubsystem, models.RefDocScopeGroup, models.RefDocScopeModule:
 		if archID == nil {
 			return level
 		}

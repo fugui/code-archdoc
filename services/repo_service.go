@@ -48,6 +48,8 @@ type RepoScopeCoverageVO struct {
 	ArchElementName    string                        `json:"arch_element_name"`
 	ArchElementType    string                        `json:"arch_element_type,omitempty"`
 	ArchPath           string                        `json:"arch_path,omitempty"`
+	ProductID          *uint                         `json:"product_id,omitempty"`
+	ProductName        string                        `json:"product_name,omitempty"`
 	SubsystemID        *uint                         `json:"subsystem_id,omitempty"`
 	SubsystemName      string                        `json:"subsystem_name,omitempty"`
 	Branch             string                        `json:"branch"`
@@ -71,8 +73,19 @@ const (
 	ArchBindingFilterUnboundRepo = "unbound_repo"
 )
 
+type ArchProductOptionVO struct {
+	ID          uint   `json:"id"`
+	Identifier  string `json:"identifier"`
+	NameCn      string `json:"name_cn"`
+	NameEn      string `json:"name_en"`
+	ModuleCount int    `json:"module_count"`
+	ScopeCount  int    `json:"scope_count"`
+}
+
 type ArchSubsystemOptionVO struct {
 	ID          uint   `json:"id"`
+	ProductID   *uint  `json:"product_id,omitempty"`
+	ProductName string `json:"product_name,omitempty"`
 	Identifier  string `json:"identifier"`
 	NameCn      string `json:"name_cn"`
 	NameEn      string `json:"name_en"`
@@ -112,6 +125,9 @@ type ArchTreeNodeVO struct {
 	OwnerName            string                `json:"owner_name"`
 	RepoID               *uint                 `json:"repo_id"`
 	Subdirectory         string                `json:"subdirectory"`
+	BuildDir             string                `json:"build_dir,omitempty"`
+	Artifacts            string                `json:"artifacts,omitempty"`
+	FDCode               string                `json:"fd_code,omitempty"`
 	Description          string                `json:"description"`
 	BindingStatus        string                `json:"binding_status,omitempty"`
 	Scope                *RepoScopeCoverageVO  `json:"scope,omitempty"`
@@ -124,6 +140,7 @@ type ArchTreeNodeVO struct {
 
 type ArchTreeResponse struct {
 	Summary          ArchTreeSummaryVO       `json:"summary"`
+	Products         []ArchProductOptionVO   `json:"products"`
 	Subsystems       []ArchSubsystemOptionVO `json:"subsystems"`
 	Nodes            []*ArchTreeNodeVO       `json:"nodes"`
 	UnassignedScopes []RepoScopeCoverageVO   `json:"unassigned_scopes"` // @deprecated: 固定返回 []
@@ -142,6 +159,7 @@ type RepoCoverageListResponse struct {
 	Page       int                     `json:"page"`
 	PageSize   int                     `json:"page_size"`
 	Summary    RepoCoverageSummaryVO   `json:"summary"`
+	Products   []ArchProductOptionVO   `json:"products"`
 	Subsystems []ArchSubsystemOptionVO `json:"subsystems"`
 }
 
@@ -184,6 +202,7 @@ type RepoCoverageFilter struct {
 	DocType      string
 	Status       string // all | approved | draft | drifted | missing
 	ScopeType    string // all | repo | subdir
+	ProductID    *uint
 	SubsystemID  *uint
 	ArchBinding  string // all | bound | unbound | unbound_repo
 }
@@ -282,6 +301,7 @@ func (s *RepoService) ListRepoCoverage(ctx context.Context, user *commonModels.U
 		return nil, err
 	}
 
+	products := idx.buildProducts(allRows)
 	subsystems := idx.buildSubsystems(allRows)
 	boundModuleRepoIDs := buildBoundModuleRepoIDs(idx.allElems)
 	filtered := filterCoverageRowsWithArchModules(allRows, boundModuleRepoIDs, filter)
@@ -304,6 +324,7 @@ func (s *RepoService) ListRepoCoverage(ctx context.Context, user *commonModels.U
 		Page:       page,
 		PageSize:   pageSize,
 		Summary:    summary,
+		Products:   products,
 		Subsystems: subsystems,
 	}, nil
 }
@@ -342,6 +363,9 @@ func (s *RepoService) GetArchTree(ctx context.Context, user *commonModels.User, 
 			OwnerName:    bctx.idx.resolveUserName(el.OwnerID, ""),
 			RepoID:       el.RepoID,
 			Subdirectory: el.Subdirectory,
+			BuildDir:     el.BuildDir,
+			Artifacts:    el.Artifacts,
+			FDCode:       el.FDCode,
 			Description:  el.Description,
 			Scopes:       []RepoScopeCoverageVO{},
 			Children:     []*ArchTreeNodeVO{},
@@ -366,15 +390,39 @@ func (s *RepoService) GetArchTree(ctx context.Context, user *commonModels.User, 
 		roots = append(roots, node)
 	}
 
-	// 剪枝前按全树统计各子系统下的全部功能模块数（含 unbound / repo_inactive）
+	// 剪枝前按全树统计各产品与子系统下的全部功能模块数（含 unbound / repo_inactive）
+	products := make([]ArchProductOptionVO, 0)
+	prodNameMap := make(map[uint]string)
+	for _, el := range bctx.idx.allElems {
+		if el.Type != "product" {
+			continue
+		}
+		prodNameMap[el.ID] = archElementDisplayName(el)
+		modCount := countDescendantModules(nodeByID[el.ID])
+		products = append(products, ArchProductOptionVO{
+			ID:          el.ID,
+			Identifier:  el.Identifier,
+			NameCn:      el.NameCn,
+			NameEn:      el.NameEn,
+			ModuleCount: modCount,
+			ScopeCount:  modCount,
+		})
+	}
+
 	subsystems := make([]ArchSubsystemOptionVO, 0)
 	for _, el := range bctx.idx.allElems {
 		if el.Type != "subsystem" {
 			continue
 		}
 		modCount := countDescendantModules(nodeByID[el.ID])
+		prodName := ""
+		if el.ParentID != nil {
+			prodName = prodNameMap[*el.ParentID]
+		}
 		subsystems = append(subsystems, ArchSubsystemOptionVO{
 			ID:          el.ID,
+			ProductID:   el.ParentID,
+			ProductName: prodName,
 			Identifier:  el.Identifier,
 			NameCn:      el.NameCn,
 			NameEn:      el.NameEn,
@@ -392,13 +440,13 @@ func (s *RepoService) GetArchTree(ctx context.Context, user *commonModels.User, 
 		(statusFilter != "" && statusFilter != "all") ||
 		(scopeTypeFilter != "" && scopeTypeFilter != "all") ||
 		(archBindingFilter != "" && archBindingFilter != "all")
-	hasAnyFilter := hasNonSearchRestriction || searchLower != "" || filter.SubsystemID != nil
+	hasAnyFilter := hasNonSearchRestriction || searchLower != "" || filter.ProductID != nil || filter.SubsystemID != nil
 
 	// 先筛选剪枝，后向上聚合统计（保证可见模块与父节点 stats、顶部 summary 100% 一致）
 	if hasAnyFilter {
 		pruned := make([]*ArchTreeNodeVO, 0, len(roots))
 		for _, root := range roots {
-			if kept := pruneArchTreeNode(root, filter, searchLower, hasNonSearchRestriction, false, false); kept != nil {
+			if kept := pruneArchTreeNode(root, filter, searchLower, hasNonSearchRestriction, false, false, false); kept != nil {
 				pruned = append(pruned, kept)
 			}
 		}
@@ -426,6 +474,7 @@ func (s *RepoService) GetArchTree(ctx context.Context, user *commonModels.User, 
 
 	return &ArchTreeResponse{
 		Summary:          summary,
+		Products:         products,
 		Subsystems:       subsystems,
 		Nodes:            roots,
 		UnassignedScopes: []RepoScopeCoverageVO{},
@@ -458,7 +507,7 @@ func (s *RepoService) populateArchTreeRefDocCounts(ctx context.Context, roots []
 		switch b.ScopeLevel {
 		case models.RefDocScopeSystem:
 			systemDocs[b.DocID] = true
-		case models.RefDocScopeSubsystem, models.RefDocScopeGroup, models.RefDocScopeModule:
+		case models.RefDocScopeProduct, models.RefDocScopeSubsystem, models.RefDocScopeGroup, models.RefDocScopeModule:
 			if b.ArchElementID == nil || *b.ArchElementID == 0 {
 				continue
 			}
@@ -657,11 +706,18 @@ func (idx *archIndex) resolveUserName(ownerID *uint, fallback string) string {
 }
 
 func (idx *archIndex) resolveHierarchy(el models.ArchitectureElement) (string, *uint, string) {
-	parts := make([]string, 0, 4)
+	archPath, _, _, subsysID, subsysName := idx.resolveHierarchyWithProduct(el)
+	return archPath, subsysID, subsysName
+}
+
+func (idx *archIndex) resolveHierarchyWithProduct(el models.ArchitectureElement) (string, *uint, string, *uint, string) {
+	parts := make([]string, 0, 5)
+	var productID *uint
+	productName := ""
 	var subsysID *uint
 	subsysName := ""
 
-	visited := make(map[uint]bool, 4)
+	visited := make(map[uint]bool, 6)
 	cur := el
 	for {
 		if visited[cur.ID] {
@@ -677,6 +733,11 @@ func (idx *archIndex) resolveHierarchy(el models.ArchitectureElement) (string, *
 			subsysID = &id
 			subsysName = archElementDisplayName(cur)
 		}
+		if productID == nil && cur.Type == "product" {
+			id := cur.ID
+			productID = &id
+			productName = archElementDisplayName(cur)
+		}
 		if cur.ParentID == nil || *cur.ParentID == 0 {
 			break
 		}
@@ -690,7 +751,7 @@ func (idx *archIndex) resolveHierarchy(el models.ArchitectureElement) (string, *
 	for l, r := 0, len(parts)-1; l < r; l, r = l+1, r-1 {
 		parts[l], parts[r] = parts[r], parts[l]
 	}
-	return strings.Join(parts, " / "), subsysID, subsysName
+	return strings.Join(parts, " / "), productID, productName, subsysID, subsysName
 }
 
 func archElementTypePriority(elemType string) int {
@@ -701,6 +762,8 @@ func archElementTypePriority(elemType string) int {
 		return 2
 	case "subsystem":
 		return 1
+	case "product":
+		return 0
 	default:
 		return 0
 	}
@@ -725,6 +788,14 @@ func (idx *archIndex) resolveRepoElement(repo *commonModels.Repository) *models.
 		return best
 	}
 
+	if repo.SubsystemID != nil && *repo.SubsystemID > 0 {
+		if el, ok := idx.elemByID[*repo.SubsystemID]; ok {
+			cp := el
+			return &cp
+		}
+		return nil
+	}
+
 	if sg := strings.ToLower(strings.TrimSpace(repo.ServiceGroup)); sg != "" {
 		if el, ok := idx.subsystemByKey[sg]; ok {
 			cp := el
@@ -734,6 +805,29 @@ func (idx *archIndex) resolveRepoElement(repo *commonModels.Repository) *models.
 	return nil
 }
 
+func (idx *archIndex) buildProducts(allRows []RepoScopeCoverageVO) []ArchProductOptionVO {
+	scopeCounts := make(map[uint]int)
+	for _, r := range allRows {
+		if r.ProductID != nil {
+			scopeCounts[*r.ProductID]++
+		}
+	}
+	out := make([]ArchProductOptionVO, 0)
+	for _, el := range idx.allElems {
+		if el.Type != "product" {
+			continue
+		}
+		out = append(out, ArchProductOptionVO{
+			ID:         el.ID,
+			Identifier: el.Identifier,
+			NameCn:     el.NameCn,
+			NameEn:     el.NameEn,
+			ScopeCount: scopeCounts[el.ID],
+		})
+	}
+	return out
+}
+
 func (idx *archIndex) buildSubsystems(allRows []RepoScopeCoverageVO) []ArchSubsystemOptionVO {
 	scopeCounts := make(map[uint]int)
 	for _, r := range allRows {
@@ -741,17 +835,29 @@ func (idx *archIndex) buildSubsystems(allRows []RepoScopeCoverageVO) []ArchSubsy
 			scopeCounts[*r.SubsystemID]++
 		}
 	}
+	prodNameMap := make(map[uint]string)
+	for _, el := range idx.allElems {
+		if el.Type == "product" {
+			prodNameMap[el.ID] = archElementDisplayName(el)
+		}
+	}
 	out := make([]ArchSubsystemOptionVO, 0)
 	for _, el := range idx.allElems {
 		if el.Type != "subsystem" {
 			continue
 		}
+		prodName := ""
+		if el.ParentID != nil {
+			prodName = prodNameMap[*el.ParentID]
+		}
 		out = append(out, ArchSubsystemOptionVO{
-			ID:         el.ID,
-			Identifier: el.Identifier,
-			NameCn:     el.NameCn,
-			NameEn:     el.NameEn,
-			ScopeCount: scopeCounts[el.ID],
+			ID:          el.ID,
+			ProductID:   el.ParentID,
+			ProductName: prodName,
+			Identifier:  el.Identifier,
+			NameCn:      el.NameCn,
+			NameEn:      el.NameEn,
+			ScopeCount:  scopeCounts[el.ID],
 		})
 	}
 	return out
@@ -772,6 +878,11 @@ func filterCoverageRowsWithArchModules(allRows []RepoScopeCoverageVO, boundModul
 	for _, row := range allRows {
 		if scopeTypeFilter != "" && scopeTypeFilter != "all" && row.ScopeType != scopeTypeFilter {
 			continue
+		}
+		if filter.ProductID != nil {
+			if row.ProductID == nil || *row.ProductID != *filter.ProductID {
+				continue
+			}
 		}
 		if filter.SubsystemID != nil {
 			if row.SubsystemID == nil || *row.SubsystemID != *filter.SubsystemID {
@@ -797,6 +908,7 @@ func filterCoverageRowsWithArchModules(allRows []RepoScopeCoverageVO, boundModul
 				!strings.Contains(strings.ToLower(row.Subdirectory), searchLower) &&
 				!strings.Contains(strings.ToLower(row.ArchElementName), searchLower) &&
 				!strings.Contains(strings.ToLower(row.ArchPath), searchLower) &&
+				!strings.Contains(strings.ToLower(row.ProductName), searchLower) &&
 				!strings.Contains(strings.ToLower(row.SubsystemName), searchLower) {
 				continue
 			}
@@ -892,14 +1004,16 @@ func pruneArchTreeNode(
 	searchLower string,
 	hasNonSearchRestriction bool,
 	ancestorSearchMatched bool,
+	inTargetProduct bool,
 	inTargetSubsystem bool,
 ) *ArchTreeNodeVO {
+	effectiveInProduct := filter.ProductID == nil || inTargetProduct || (node.Type == "product" && node.ID == *filter.ProductID)
 	effectiveInSubsys := filter.SubsystemID == nil || inTargetSubsystem || (node.Type == "subsystem" && node.ID == *filter.SubsystemID)
 	selfSearchMatched := searchLower != "" && archNodeMatchesSearch(node, searchLower)
 	nextSearchMatched := ancestorSearchMatched || selfSearchMatched
 
 	if node.Type == "module" {
-		if !effectiveInSubsys {
+		if !effectiveInProduct || !effectiveInSubsys {
 			return nil
 		}
 		archBindingFilter := strings.ToLower(strings.TrimSpace(filter.ArchBinding))
@@ -945,7 +1059,7 @@ func pruneArchTreeNode(
 
 	keptChildren := make([]*ArchTreeNodeVO, 0, len(node.Children))
 	for _, child := range node.Children {
-		if kept := pruneArchTreeNode(child, filter, searchLower, hasNonSearchRestriction, nextSearchMatched, effectiveInSubsys); kept != nil {
+		if kept := pruneArchTreeNode(child, filter, searchLower, hasNonSearchRestriction, nextSearchMatched, effectiveInProduct, effectiveInSubsys); kept != nil {
 			keptChildren = append(keptChildren, kept)
 		}
 	}
@@ -955,11 +1069,11 @@ func pruneArchTreeNode(
 		return node
 	}
 
-	if !hasNonSearchRestriction && effectiveInSubsys {
+	if !hasNonSearchRestriction && effectiveInProduct && effectiveInSubsys {
 		if searchLower != "" && selfSearchMatched {
 			return node
 		}
-		if searchLower == "" && filter.SubsystemID != nil {
+		if searchLower == "" && (filter.SubsystemID != nil || filter.ProductID != nil) {
 			return node
 		}
 	}
@@ -1050,7 +1164,7 @@ func (bctx *coverageBuildContext) resolveModuleScope(el models.ArchitectureEleme
 	k := scopeKey{repoID: repo.ID, subdir: normSub}
 	elID := el.ID
 	elName := archElementDisplayName(el)
-	archPath, subsysID, subsysName := bctx.idx.resolveHierarchy(el)
+	archPath, productID, productName, subsysID, subsysName := bctx.idx.resolveHierarchyWithProduct(el)
 
 	if existing, hit := bctx.rowsByScope[k]; hit {
 		scopeCopy := existing
@@ -1063,6 +1177,8 @@ func (bctx *coverageBuildContext) resolveModuleScope(el models.ArchitectureEleme
 		scopeCopy.ArchElementName = elName
 		scopeCopy.ArchElementType = el.Type
 		scopeCopy.ArchPath = archPath
+		scopeCopy.ProductID = productID
+		scopeCopy.ProductName = productName
 		scopeCopy.SubsystemID = subsysID
 		scopeCopy.SubsystemName = subsysName
 		if el.OwnerID != nil && *el.OwnerID > 0 {
@@ -1115,6 +1231,8 @@ func (bctx *coverageBuildContext) resolveModuleScope(el models.ArchitectureEleme
 	row.DefaultBranch = bctx.defaultBranchByRepo[repo.ID]
 	row.IsBranchOverridden = bctx.overriddenByRepo[repo.ID]
 	row.CanSwitchBranch = repoLevelWrite
+	row.ProductID = productID
+	row.ProductName = productName
 	row.ScopeStatus = models.ModuleStatusActive
 	row.ModuleSource = models.ModuleSourceArchElement
 
@@ -1356,25 +1474,23 @@ func (s *RepoService) buildCoverageContext(ctx context.Context, user *commonMode
 			}
 		}
 
-		// 1. 整仓范围行 (subdirectory == "")：解析整仓绑定架构元素及所属子系统
+		// 1. 整仓范围行 (subdirectory == "")：解析整仓绑定架构元素及所属产品/子系统
 		var repoArchElemID *uint
 		var repoArchElemName, repoArchElemType, repoArchPath string
-		var repoSubsysID *uint
-		var repoSubsysName string
+		var repoProductID, repoSubsysID *uint
+		var repoProductName, repoSubsysName string
 
 		if matched := idx.resolveRepoElement(repo); matched != nil {
 			id := matched.ID
 			repoArchElemID = &id
 			repoArchElemName = archElementDisplayName(*matched)
 			repoArchElemType = matched.Type
-			repoArchPath, repoSubsysID, repoSubsysName = idx.resolveHierarchy(*matched)
+			repoArchPath, repoProductID, repoProductName, repoSubsysID, repoSubsysName = idx.resolveHierarchyWithProduct(*matched)
 		}
-		if repoSubsysID == nil {
+		if repoSubsysID == nil && repo.SubsystemID == nil {
 			if sg := strings.ToLower(strings.TrimSpace(repo.ServiceGroup)); sg != "" {
 				if subEl, ok := idx.subsystemByKey[sg]; ok {
-					id := subEl.ID
-					repoSubsysID = &id
-					repoSubsysName = archElementDisplayName(subEl)
+					_, repoProductID, repoProductName, repoSubsysID, repoSubsysName = idx.resolveHierarchyWithProduct(subEl)
 				}
 			}
 		}
@@ -1390,6 +1506,8 @@ func (s *RepoService) buildCoverageContext(ctx context.Context, user *commonMode
 			remoteHeadByRepo[repo.ID],
 			activeTaskByScope[scopeKey{repoID: repo.ID, subdir: ""}],
 		)
+		repoRow.ProductID = repoProductID
+		repoRow.ProductName = repoProductName
 		repoRow.DefaultBranch = defBranch
 		repoRow.IsBranchOverridden = isOverridden
 		repoRow.CanSwitchBranch = repoLevelWrite
@@ -1411,30 +1529,38 @@ func (s *RepoService) buildCoverageContext(ctx context.Context, user *commonMode
 
 		// 2. 合并生成子目录行元数据解析函数
 		type subdirMeta struct {
-			elID       *uint
-			elName     string
-			elType     string
-			archPath   string
-			subsysID   *uint
-			subsysName string
-			ownerID    uint
-			ownerName  string
+			elID        *uint
+			elName      string
+			elType      string
+			archPath    string
+			productID   *uint
+			productName string
+			subsysID    *uint
+			subsysName  string
+			ownerID     uint
+			ownerName   string
 		}
 		resolveSubdirMeta := func(normSub string) subdirMeta {
 			meta := subdirMeta{
-				subsysID:   repoSubsysID,
-				subsysName: repoSubsysName,
-				ownerID:    repo.OwnerID,
-				ownerName:  repoOwnerName,
+				productID:   repoProductID,
+				productName: repoProductName,
+				subsysID:    repoSubsysID,
+				subsysName:  repoSubsysName,
+				ownerID:     repo.OwnerID,
+				ownerName:   repoOwnerName,
 			}
 			if el, ok := elemBySub[normSub]; ok {
 				id := el.ID
 				meta.elID = &id
 				meta.elName = archElementDisplayName(el)
 				meta.elType = el.Type
-				var subID *uint
-				var subName string
-				meta.archPath, subID, subName = idx.resolveHierarchy(el)
+				var prodID, subID *uint
+				var prodName, subName string
+				meta.archPath, prodID, prodName, subID, subName = idx.resolveHierarchyWithProduct(el)
+				if prodID != nil {
+					meta.productID = prodID
+					meta.productName = prodName
+				}
 				if subID != nil {
 					meta.subsysID = subID
 					meta.subsysName = subName
@@ -1474,6 +1600,8 @@ func (s *RepoService) buildCoverageContext(ctx context.Context, user *commonMode
 					remoteHeadByRepo[repo.ID],
 					activeTaskByScope[k],
 				)
+				row.ProductID = sm.productID
+				row.ProductName = sm.productName
 				row.DefaultBranch = defBranch
 				row.IsBranchOverridden = isOverridden
 				row.CanSwitchBranch = repoLevelWrite
@@ -1504,6 +1632,8 @@ func (s *RepoService) buildCoverageContext(ctx context.Context, user *commonMode
 					remoteHeadByRepo[repo.ID],
 					activeTaskByScope[k],
 				)
+				row.ProductID = sm.productID
+				row.ProductName = sm.productName
 				row.DefaultBranch = defBranch
 				row.IsBranchOverridden = isOverridden
 				row.CanSwitchBranch = repoLevelWrite
@@ -1539,6 +1669,8 @@ func (s *RepoService) buildCoverageContext(ctx context.Context, user *commonMode
 				continue
 			}
 			seenSubdirs[docSub] = true
+			row.ProductID = sm.productID
+			row.ProductName = sm.productName
 			row.DefaultBranch = defBranch
 			row.IsBranchOverridden = isOverridden
 			row.CanSwitchBranch = repoLevelWrite

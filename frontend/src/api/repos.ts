@@ -47,6 +47,7 @@ export async function listRepos(query: RepoListQuery): Promise<RepoCoverageListR
   if (query.docType?.trim()) qs.set('doc_type', query.docType.trim());
   if (query.status && query.status !== 'all') qs.set('status', query.status);
   if (query.scopeType && query.scopeType !== 'all') qs.set('scope_type', query.scopeType);
+  if (query.productId?.trim()) qs.set('product_id', query.productId.trim());
   if (query.subsystemId?.trim()) qs.set('subsystem_id', query.subsystemId.trim());
   if (query.archBinding && query.archBinding !== 'all') qs.set('arch_binding', query.archBinding);
 
@@ -60,6 +61,7 @@ export async function getArchTree(query: ArchTreeQuery): Promise<ArchTreeRespons
   if (query.docType?.trim()) qs.set('doc_type', query.docType.trim());
   if (query.status && query.status !== 'all') qs.set('status', query.status);
   if (query.scopeType && query.scopeType !== 'all') qs.set('scope_type', query.scopeType);
+  if (query.productId?.trim()) qs.set('product_id', query.productId.trim());
   if (query.subsystemId?.trim()) qs.set('subsystem_id', query.subsystemId.trim());
   if (query.archBinding && query.archBinding !== 'all') qs.set('arch_binding', query.archBinding);
 

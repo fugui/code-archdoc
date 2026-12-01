@@ -321,9 +321,10 @@ func NormalizeEngine(raw string) string {
 	return EngineNative
 }
 
-// ReferenceDoc 作用域、分类、状态与摘要枚举（ADR-10）
+// ReferenceDoc 作用域、分类、状态与摘要枚举（ADR-10 & ADR-01 四级扩展）
 const (
 	RefDocScopeSystem    = "system"
+	RefDocScopeProduct   = "product"
 	RefDocScopeSubsystem = "subsystem"
 	RefDocScopeGroup     = "group"
 	RefDocScopeRepo      = "repo"
@@ -349,19 +350,21 @@ const (
 	RefDocVisibilityPublic = "public"
 )
 
-// RefDocScopeRank 返回参考文档作用域从宏观到具体的规范权重序（system=1..module=5）。
+// RefDocScopeRank 返回参考文档作用域从宏观到具体的规范权重序（system=1, product=2, subsystem=3, group=4, repo=5, module=6）。
 func RefDocScopeRank(level string) int {
 	switch strings.TrimSpace(level) {
 	case RefDocScopeSystem:
 		return 1
-	case RefDocScopeSubsystem:
+	case RefDocScopeProduct:
 		return 2
-	case RefDocScopeGroup:
+	case RefDocScopeSubsystem:
 		return 3
-	case RefDocScopeRepo:
+	case RefDocScopeGroup:
 		return 4
-	case RefDocScopeModule:
+	case RefDocScopeRepo:
 		return 5
+	case RefDocScopeModule:
+		return 6
 	default:
 		return 0
 	}

@@ -130,10 +130,10 @@ func TestEnumsAndTaskStateMachine(t *testing.T) {
 	if !IsValidEngine(EngineNative) || !IsValidEngine(EngineOpenCode) || IsValidEngine("copilot") {
 		t.Fatal("GenEngine 校验失败")
 	}
-	if !IsValidRefDocScopeLevel(RefDocScopeSystem) || !IsValidRefDocScopeLevel(RefDocScopeModule) || IsValidRefDocScopeLevel("org") {
+	if !IsValidRefDocScopeLevel(RefDocScopeSystem) || !IsValidRefDocScopeLevel(RefDocScopeProduct) || !IsValidRefDocScopeLevel(RefDocScopeModule) || IsValidRefDocScopeLevel("org") {
 		t.Fatal("RefDocScopeLevel 校验失败")
 	}
-	if RefDocScopeRank(RefDocScopeSystem) != 1 || RefDocScopeRank(RefDocScopeSubsystem) != 2 || RefDocScopeRank(RefDocScopeGroup) != 3 || RefDocScopeRank(RefDocScopeRepo) != 4 || RefDocScopeRank(RefDocScopeModule) != 5 {
+	if RefDocScopeRank(RefDocScopeSystem) != 1 || RefDocScopeRank(RefDocScopeProduct) != 2 || RefDocScopeRank(RefDocScopeSubsystem) != 3 || RefDocScopeRank(RefDocScopeGroup) != 4 || RefDocScopeRank(RefDocScopeRepo) != 5 || RefDocScopeRank(RefDocScopeModule) != 6 {
 		t.Fatal("RefDocScopeRank 权重序校验失败")
 	}
 	if !IsValidRefDocKind(RefDocKindArchDesign) || !IsValidRefDocKind(RefDocKindDomainGlossary) || IsValidRefDocKind("unknown") {

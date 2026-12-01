@@ -69,6 +69,7 @@ export interface RepoListQuery {
   docType?: string;
   status?: RepoStatusFilter;
   scopeType?: RepoScopeFilter;
+  productId?: string;
   subsystemId?: string;
   archBinding?: ArchBindingFilter;
 }
@@ -79,6 +80,7 @@ export interface ArchTreeQuery {
   docType?: string;
   status?: RepoStatusFilter;
   scopeType?: RepoScopeFilter;
+  productId?: string;
   subsystemId?: string;
   archBinding?: Exclude<ArchBindingFilter, 'unbound_repo'>;
 }
@@ -322,7 +324,7 @@ export interface IncrementalRefreshPayload {
 // ─── ADR-10: 架构参考文档与上下文注入 ───
 
 export interface RefDocBindingPayload {
-  scope_level: 'system' | 'subsystem' | 'group' | 'module' | 'repo';
+  scope_level: 'system' | 'product' | 'subsystem' | 'group' | 'module' | 'repo';
   arch_element_id?: number;
   repo_id?: number;
   subdirectory?: string;

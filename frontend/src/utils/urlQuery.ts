@@ -21,12 +21,14 @@ export interface RepoFilterState {
   status: RepoStatusFilter;
   scopeType: RepoScopeFilter;
   view: CoverageViewMode;
+  productId: string;
   subsystemId: string;
   archBinding: ArchBindingFilter;
 }
 
 export interface ArchTreeFilterState {
   search: string;
+  productId: string;
   subsystemId: string;
   docType: string;
   status: RepoStatusFilter;
@@ -134,6 +136,10 @@ export function parseRepoFilterParams(params: URLSearchParams): RepoFilterState 
   const rawView = (params.get('view') ?? '').trim().toLowerCase();
   const view: CoverageViewMode = rawView === 'arch' ? 'arch' : 'repo';
 
+  const rawProd = (params.get('product_id') ?? '').trim();
+  const productId =
+    /^\d+$/.test(rawProd) && Number.parseInt(rawProd, 10) > 0 ? rawProd : '';
+
   const rawSubsys = (params.get('subsystem_id') ?? '').trim();
   const subsystemId =
     /^\d+$/.test(rawSubsys) && Number.parseInt(rawSubsys, 10) > 0 ? rawSubsys : '';
@@ -152,6 +158,7 @@ export function parseRepoFilterParams(params: URLSearchParams): RepoFilterState 
     status,
     scopeType,
     view,
+    productId,
     subsystemId,
     archBinding,
   };
@@ -193,6 +200,9 @@ export function serializeRepoFilterParams(
   if (nextState.scopeType && nextState.scopeType !== 'all') {
     out.set('scope_type', nextState.scopeType);
   }
+  if (nextState.productId.trim()) {
+    out.set('product_id', nextState.productId.trim());
+  }
   if (nextState.subsystemId.trim()) {
     out.set('subsystem_id', nextState.subsystemId.trim());
   }
@@ -214,6 +224,7 @@ export function computeRepoFilterFlags(filter: RepoFilterState): RepoFilterFlags
   const isExplicitBindingFilter =
     filter.archBinding === 'bound' || filter.archBinding === 'unbound';
   const advancedFilterCount = [
+    filter.productId.trim(),
     filter.subsystemId.trim(),
     filter.scopeType && filter.scopeType !== 'all' ? filter.scopeType : '',
     isExplicitBindingFilter ? filter.archBinding : '',
@@ -363,6 +374,9 @@ export function serializeDriftFilterParams(
  */
 export function parseArchTreeFilterParams(params: URLSearchParams): ArchTreeFilterState {
   const search = (params.get('search') ?? '').trim();
+  const rawProd = (params.get('product_id') ?? '').trim();
+  const productId =
+    /^\d+$/.test(rawProd) && Number.parseInt(rawProd, 10) > 0 ? rawProd : '';
   const rawSubsys = (params.get('subsystem_id') ?? '').trim();
   const subsystemId =
     /^\d+$/.test(rawSubsys) && Number.parseInt(rawSubsys, 10) > 0 ? rawSubsys : '';
@@ -374,6 +388,7 @@ export function parseArchTreeFilterParams(params: URLSearchParams): ArchTreeFilt
 
   return {
     search,
+    productId,
     subsystemId,
     docType,
     status,
@@ -396,6 +411,9 @@ export function serializeArchTreeFilterParams(
   const out = new URLSearchParams();
   if (nextState.search.trim()) {
     out.set('search', nextState.search.trim());
+  }
+  if (nextState.productId.trim()) {
+    out.set('product_id', nextState.productId.trim());
   }
   if (nextState.subsystemId.trim()) {
     out.set('subsystem_id', nextState.subsystemId.trim());

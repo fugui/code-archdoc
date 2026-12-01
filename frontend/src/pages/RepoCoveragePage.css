@@ -922,6 +922,11 @@
   vertical-align: middle;
 }
 
+.code-archdoc-tree-row--product > td {
+  background: var(--color-bg-muted);
+  font-weight: 600;
+}
+
 .code-archdoc-tree-row--subsystem > td {
   background: var(--color-bg-muted);
 }
@@ -982,6 +987,12 @@
   height: 22px;
   display: inline-block;
   flex-shrink: 0;
+}
+
+.code-archdoc-tree-node-icon--product {
+  color: var(--color-purple);
+  flex-shrink: 0;
+  margin-top: 0.15rem;
 }
 
 .code-archdoc-tree-node-icon--subsystem {

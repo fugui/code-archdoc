@@ -32,6 +32,7 @@ import ScopeCoverageTable from '../components/coverage/ScopeCoverageTable';
 import { useModuleUser } from '../context/ModuleUserContext';
 import type {
   ArchBindingFilter,
+  ArchProductOptionVO,
   ArchSubsystemOptionVO,
   DepartmentVO,
   DocTypeSummaryVO,
@@ -97,6 +98,7 @@ export const RepoCoveragePage: React.FC = () => {
   const [advancedOpen, setAdvancedOpen] = useState<boolean>(() => advancedFilterCount > 0);
 
   const [departments, setDepartments] = useState<DepartmentVO[]>([]);
+  const [products, setProducts] = useState<ArchProductOptionVO[]>([]);
   const [subsystems, setSubsystems] = useState<ArchSubsystemOptionVO[]>([]);
   const [docTypes, setDocTypes] = useState<DocTypeSummaryVO[]>([]);
   const [rows, setRows] = useState<RepoScopeCoverageVO[]>([]);
@@ -131,6 +133,7 @@ export const RepoCoveragePage: React.FC = () => {
     if (filterState.view !== 'arch') return;
     const qs = serializeArchTreeFilterParams({
       search: filterState.search,
+      productId: filterState.productId,
       subsystemId: filterState.subsystemId,
       docType: filterState.docType,
       status: filterState.status,
@@ -141,6 +144,7 @@ export const RepoCoveragePage: React.FC = () => {
   }, [
     filterState.view,
     filterState.search,
+    filterState.productId,
     filterState.subsystemId,
     filterState.docType,
     filterState.status,
@@ -201,6 +205,7 @@ export const RepoCoveragePage: React.FC = () => {
         docType: filterState.docType,
         status: filterState.status,
         scopeType: filterState.scopeType,
+        productId: filterState.productId,
         subsystemId: filterState.subsystemId,
         archBinding: effectiveArchBinding,
       });
@@ -230,6 +235,9 @@ export const RepoCoveragePage: React.FC = () => {
       if (res.summary) {
         setSummary(res.summary);
       }
+      if (Array.isArray(res.products)) {
+        setProducts(res.products);
+      }
       if (Array.isArray(res.subsystems)) {
         setSubsystems(res.subsystems);
       }
@@ -245,6 +253,7 @@ export const RepoCoveragePage: React.FC = () => {
     filterState.docType,
     filterState.status,
     filterState.scopeType,
+    filterState.productId,
     filterState.subsystemId,
     effectiveArchBinding,
     page,
@@ -268,6 +277,7 @@ export const RepoCoveragePage: React.FC = () => {
     docType?: string;
     status?: RepoStatusFilter;
     scopeType?: RepoScopeFilter;
+    productId?: string;
     subsystemId?: string;
     archBinding?: ArchBindingFilter;
   }) => {
@@ -285,6 +295,7 @@ export const RepoCoveragePage: React.FC = () => {
           docType: '',
           status: '',
           scopeType: '',
+          productId: '',
           subsystemId: '',
           archBinding: isAllReposMode ? 'all' : '',
         },
@@ -641,7 +652,7 @@ export const RepoCoveragePage: React.FC = () => {
               className={`code-archdoc-view-tab ${
                 isUnboundOnlyMode ? 'code-archdoc-view-tab--active' : ''
               }`}
-              onClick={() => updateFilter({ archBinding: '', subsystemId: '' })}
+              onClick={() => updateFilter({ archBinding: '', productId: '', subsystemId: '' })}
             >
               仅未关联 (默认)
             </button>
@@ -664,16 +675,39 @@ export const RepoCoveragePage: React.FC = () => {
               <>
                 <select
                   className="code-select code-archdoc-coverage-select"
+                  value={filterState.productId}
+                  onChange={(e) => updateFilter({ productId: e.target.value, subsystemId: '' })}
+                  aria-label="按产品/系统筛选"
+                >
+                  <option value="">全部产品/系统</option>
+                  {products.map((prod) => (
+                    <option key={prod.id} value={String(prod.id)}>
+                      {prod.name_cn || prod.name_en || prod.identifier} ({prod.scope_count})
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  className="code-select code-archdoc-coverage-select"
                   value={filterState.subsystemId}
                   onChange={(e) => updateFilter({ subsystemId: e.target.value })}
                   aria-label="按架构子系统筛选"
                 >
                   <option value="">全部子系统</option>
-                  {subsystems.map((sub) => (
-                    <option key={sub.id} value={String(sub.id)}>
-                      {sub.name_cn || sub.name_en || sub.identifier} ({sub.scope_count})
-                    </option>
-                  ))}
+                  {subsystems
+                    .filter((sub) => !filterState.productId || String(sub.product_id ?? '') === filterState.productId)
+                    .map((sub) => {
+                      const label = sub.name_cn || sub.name_en || sub.identifier;
+                      const display =
+                        !filterState.productId && products.length > 1 && sub.product_name
+                          ? `[${sub.product_name}] ${label}`
+                          : label;
+                      return (
+                        <option key={sub.id} value={String(sub.id)}>
+                          {display} ({sub.scope_count})
+                        </option>
+                      );
+                    })}
                 </select>
 
                 <select

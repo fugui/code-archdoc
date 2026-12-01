@@ -8,6 +8,7 @@ import {
   FileCode,
   Folder,
   FolderOpen,
+  Layers,
   Loader2,
 } from 'lucide-react';
 import { EmptyState } from '@code/common';
@@ -46,6 +47,8 @@ export interface ArchTreeViewProps {
 
 function ArchNodeIcon({ type, expanded }: { type: string; expanded: boolean }) {
   switch (type) {
+    case 'product':
+      return <Layers size={15} className="code-archdoc-tree-node-icon--product" />;
     case 'subsystem':
       return <Cpu size={15} className="code-archdoc-tree-node-icon--subsystem" />;
     case 'group':
@@ -63,6 +66,8 @@ function ArchNodeIcon({ type, expanded }: { type: string; expanded: boolean }) {
 
 function archTypeBadgeClass(type: string): string {
   switch (type) {
+    case 'product':
+      return 'code-badge--purple';
     case 'subsystem':
       return 'code-badge--primary';
     case 'group':
@@ -116,7 +121,7 @@ export const ArchTreeView: React.FC<ArchTreeViewProps> = ({
           description={
             hasActiveFilters
               ? '请调整搜索词或点击“重置筛选”查看完整架构树'
-              : '请先在平台「架构管理」中维护子系统、功能组与功能模块'
+              : '请先在平台「架构管理」中维护产品/系统、子系统、功能组与功能模块'
           }
           action={
             hasActiveFilters ? (
@@ -153,9 +158,11 @@ export const ArchTreeView: React.FC<ArchTreeViewProps> = ({
 
               if (node.type !== 'module') {
                 const rowToneClass =
-                  node.type === 'subsystem'
-                    ? 'code-archdoc-tree-row--subsystem'
-                    : 'code-archdoc-tree-row--group';
+                  node.type === 'product'
+                    ? 'code-archdoc-tree-row--product'
+                    : node.type === 'subsystem'
+                      ? 'code-archdoc-tree-row--subsystem'
+                      : 'code-archdoc-tree-row--group';
                 const totalMods = node.stats.module_count;
                 const coveredMods = node.stats.covered_module_count;
                 const pct = totalMods > 0 ? Math.round((coveredMods / totalMods) * 100) : 0;

@@ -107,6 +107,7 @@ export const ArchTreeCoveragePage: React.FC = () => {
 
   const hasActiveFilters = Boolean(
     filterState.search ||
+      filterState.productId ||
       filterState.subsystemId ||
       filterState.docType ||
       filterState.status,
@@ -117,6 +118,7 @@ export const ArchTreeCoveragePage: React.FC = () => {
     try {
       const res = await getArchTree({
         search: filterState.search,
+        productId: filterState.productId,
         subsystemId: filterState.subsystemId,
         docType: filterState.docType,
         status: filterState.status,
@@ -138,6 +140,7 @@ export const ArchTreeCoveragePage: React.FC = () => {
     }
   }, [
     filterState.search,
+    filterState.productId,
     filterState.subsystemId,
     filterState.docType,
     filterState.status,
@@ -150,6 +153,7 @@ export const ArchTreeCoveragePage: React.FC = () => {
   }, [fetchArchTree]);
 
   const updateFilter = (patch: {
+    productId?: string;
     subsystemId?: string;
     docType?: string;
     status?: RepoStatusFilter;
@@ -262,7 +266,12 @@ export const ArchTreeCoveragePage: React.FC = () => {
     [showToast],
   );
 
-  const subsystems = archTreeData?.subsystems ?? [];
+  const products = useMemo(() => archTreeData?.products ?? [], [archTreeData?.products]);
+  const subsystems = useMemo(() => archTreeData?.subsystems ?? [], [archTreeData?.subsystems]);
+  const visibleSubsystems = useMemo(() => {
+    if (!filterState.productId) return subsystems;
+    return subsystems.filter((sub) => String(sub.product_id ?? '') === filterState.productId);
+  }, [subsystems, filterState.productId]);
   const hasTreeNodes = (archTreeData?.nodes?.length ?? 0) > 0;
 
   return (
@@ -271,7 +280,7 @@ export const ArchTreeCoveragePage: React.FC = () => {
         <div>
           <h1 className="code-archdoc-page-title">架构文档全景</h1>
           <p className="code-archdoc-page-subtitle">
-            按平台「子系统 → 功能组 → 功能模块」单树表聚合浏览功能模块文档覆盖度，一键直达工作台审校与反推生成。
+            按平台「产品/系统 → 子系统 → 功能组 → 功能模块」单树表聚合浏览功能模块文档覆盖度，一键直达工作台审校与反推生成。
           </p>
         </div>
         <div className="code-archdoc-page-actions">
@@ -320,16 +329,37 @@ export const ArchTreeCoveragePage: React.FC = () => {
 
           <select
             className="code-select code-archdoc-coverage-select"
+            value={filterState.productId}
+            onChange={(e) => updateFilter({ productId: e.target.value, subsystemId: '' })}
+            aria-label="按产品/系统筛选"
+          >
+            <option value="">全部产品/系统</option>
+            {products.map((prod) => (
+              <option key={prod.id} value={String(prod.id)}>
+                {prod.name_cn || prod.name_en || prod.identifier} ({prod.module_count ?? prod.scope_count})
+              </option>
+            ))}
+          </select>
+
+          <select
+            className="code-select code-archdoc-coverage-select"
             value={filterState.subsystemId}
             onChange={(e) => updateFilter({ subsystemId: e.target.value })}
             aria-label="按架构子系统筛选"
           >
             <option value="">全部子系统</option>
-            {subsystems.map((sub) => (
-              <option key={sub.id} value={String(sub.id)}>
-                {sub.name_cn || sub.name_en || sub.identifier} ({sub.module_count ?? sub.scope_count})
-              </option>
-            ))}
+            {visibleSubsystems.map((sub) => {
+              const label = sub.name_cn || sub.name_en || sub.identifier;
+              const display =
+                !filterState.productId && products.length > 1 && sub.product_name
+                  ? `[${sub.product_name}] ${label}`
+                  : label;
+              return (
+                <option key={sub.id} value={String(sub.id)}>
+                  {display} ({sub.module_count ?? sub.scope_count})
+                </option>
+              );
+            })}
           </select>
 
           <select
