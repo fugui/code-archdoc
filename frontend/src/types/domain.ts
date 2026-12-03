@@ -392,7 +392,6 @@ export interface ArchTreeNodeVO {
   owner_name: string;
   repo_id: number | null;
   subdirectory: string;
-  build_dir?: string;
   artifacts?: string;
   fd_code?: string;
   description: string;

@@ -1209,7 +1209,7 @@ func TestFourTierProductSubsystemCascadeAndDisambiguation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	modA := models.ArchitectureElement{Identifier: "MOD_A", NameCn: "A网关模块", Type: "module", ParentID: &grpA.ID, OwnerID: &owner.ID, RepoID: &repoA.ID, BuildDir: "cmd/gw", Artifacts: "gw:SCH", FDCode: "FD0001"}
+	modA := models.ArchitectureElement{Identifier: "MOD_A", NameCn: "A网关模块", Type: "module", ParentID: &grpA.ID, OwnerID: &owner.ID, RepoID: &repoA.ID, Subdirectory: "cmd/gw", Artifacts: "gw:SCH", FDCode: "FD0001"}
 	modB := models.ArchitectureElement{Identifier: "MOD_B", NameCn: "B网关模块", Type: "module", ParentID: &grpB.ID, OwnerID: &owner.ID, RepoID: &repoB.ID}
 	if err := db.Create(&modA).Error; err != nil {
 		t.Fatal(err)

@@ -131,7 +131,6 @@ type ArchTreeNodeVO struct {
 	OwnerName            string                `json:"owner_name"`
 	RepoID               *uint                 `json:"repo_id"`
 	Subdirectory         string                `json:"subdirectory"`
-	BuildDir             string                `json:"build_dir,omitempty"`
 	Artifacts            string                `json:"artifacts,omitempty"`
 	FDCode               string                `json:"fd_code,omitempty"`
 	Description          string                `json:"description"`
@@ -374,7 +373,6 @@ func (s *RepoService) GetArchTree(ctx context.Context, user *commonModels.User, 
 			OwnerName:    bctx.idx.resolveUserName(el.OwnerID, ""),
 			RepoID:       el.RepoID,
 			Subdirectory: el.Subdirectory,
-			BuildDir:     el.BuildDir,
 			Artifacts:    el.Artifacts,
 			FDCode:       el.FDCode,
 			Description:  el.Description,
