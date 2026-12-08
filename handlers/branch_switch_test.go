@@ -18,6 +18,7 @@ import (
 
 	"code-archdoc/config"
 	"code-archdoc/handlers"
+	"code-archdoc/internal/testutil"
 	"code-archdoc/models"
 	"code-archdoc/pkg/codeir"
 	"code-archdoc/pkg/codeir/treesitter"
@@ -28,7 +29,6 @@ import (
 	commonAudit "code-common/backend/audit"
 	"code-common/backend/gitsync"
 	commonModels "code-common/backend/models"
-	"code-common/backend/testdb"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/datatypes"
@@ -158,10 +158,7 @@ func setupBranchTestEnv(t *testing.T) *branchTestEnv {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
-	db := testdb.SetupIsolatedDB(t, config.ModuleKey)
-	if err := models.SetupTestDB(t, db); err != nil {
-		t.Fatalf("SetupTestDB 失败: %v", err)
-	}
+	db := testutil.SetupArchdocDB(t)
 
 	config.AppConfig.Auth.JWTSecret = "m13-branch-switch-jwt-secret-key-987654"
 	config.AppConfig.Auth.StandaloneMode = true

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"code-archdoc/config"
+	"code-archdoc/internal/testutil"
 	"code-archdoc/models"
 	"code-archdoc/pkg/codeir"
 	"code-archdoc/pkg/codeir/treesitter"
@@ -17,17 +17,13 @@ import (
 	"code-archdoc/services"
 	"code-common/backend/gitsync"
 	commonModels "code-common/backend/models"
-	"code-common/backend/testdb"
 
 	"gorm.io/datatypes"
 )
 
 func TestPublishSourcePreviewAndDriftZeroRefCitationPollution_T_ADR10_11(t *testing.T) {
 	ctx := context.Background()
-	db := testdb.SetupIsolatedDB(t, config.ModuleKey)
-	if err := models.SetupTestDB(t, db); err != nil {
-		t.Fatalf("SetupTestDB 失败: %v", err)
-	}
+	db := testutil.SetupArchdocDB(t)
 
 	dept := models.Department{Name: "发布隔离验证"}
 	if err := db.Create(&dept).Error; err != nil {

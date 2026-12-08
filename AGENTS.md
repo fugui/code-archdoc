@@ -46,5 +46,5 @@ code-archdoc/
 make test                                                                                      # 后端 fmt + vet + 单元测试
 TEST_DB_DSN="host=127.0.0.1 port=5432 user=postgres password=PWD dbname=postgres sslmode=disable" make test  # 物理隔离库全量单测
 make lint                                                                                      # 前端 tsc + eslint 检查
-make build && make clean                                                                       # 单二进制打包验证并清理产物
+make build && make clean-bin                                                                   # 单二进制打包验证并仅清理二进制产物（保留 frontend/dist 供增量复用）
 ```

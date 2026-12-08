@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"code-archdoc/config"
+	"code-archdoc/internal/testutil"
 	"code-archdoc/models"
 	"code-archdoc/pkg/codeir"
 	"code-archdoc/pkg/codeir/treesitter"
@@ -21,7 +21,6 @@ import (
 	"code-archdoc/services"
 	"code-common/backend/gitsync"
 	commonModels "code-common/backend/models"
-	"code-common/backend/testdb"
 
 	"gorm.io/datatypes"
 )
@@ -41,10 +40,7 @@ func (g retryStaticGitSyncer) Sync(_ context.Context, opts gitsync.SyncOptions) 
 
 func TestSlotRetryVersionLockAndUnboundManualChatPreserve_T_ADR10_12(t *testing.T) {
 	ctx := context.Background()
-	db := testdb.SetupIsolatedDB(t, config.ModuleKey)
-	if err := models.SetupTestDB(t, db); err != nil {
-		t.Fatalf("SetupTestDB 失败: %v", err)
-	}
+	db := testutil.SetupArchdocDB(t)
 
 	var mu sync.Mutex
 	var capturedPrompts []string

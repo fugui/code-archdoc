@@ -11,11 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"code-archdoc/config"
+	"code-archdoc/internal/testutil"
 	"code-archdoc/models"
 	"code-archdoc/services"
 	commonModels "code-common/backend/models"
-	"code-common/backend/testdb"
 )
 
 // TestResourceReaperProtectsActiveLeasesAndEnforcesQuota 验证 F-27 双级 LRU 配额回收与活跃租约硬保护：
@@ -23,10 +22,7 @@ import (
 // 2. 非活跃旧草稿分片优先于已发布快照分片被 os.Remove 并标记 evicted_at；
 // 3. 磁盘占用降至低水位（75%）以下。
 func TestResourceReaperProtectsActiveLeasesAndEnforcesQuota(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ModuleKey)
-	if err := models.SetupTestDB(t, db); err != nil {
-		t.Fatalf("初始化隔离测试库失败: %v", err)
-	}
+	db := testutil.SetupArchdocDB(t)
 	ctx := context.Background()
 
 	snapStore := models.NewSnapshotStore(db)

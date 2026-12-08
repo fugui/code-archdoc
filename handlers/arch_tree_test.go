@@ -11,10 +11,10 @@ import (
 
 	"code-archdoc/config"
 	"code-archdoc/handlers"
+	"code-archdoc/internal/testutil"
 	"code-archdoc/models"
 	"code-archdoc/services"
 	commonAudit "code-common/backend/audit"
-	"code-common/backend/testdb"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -24,10 +24,7 @@ func setupArchTreeTestEnv(t *testing.T) (*gorm.DB, *gin.Engine) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
-	db := testdb.SetupIsolatedDB(t, config.ModuleKey)
-	if err := models.SetupTestDB(t, db); err != nil {
-		t.Fatalf("SetupTestDB 失败: %v", err)
-	}
+	db := testutil.SetupArchdocDB(t)
 
 	config.AppConfig.Auth.JWTSecret = "arch-tree-test-jwt-secret-key-9876543210"
 	config.AppConfig.Auth.StandaloneMode = true

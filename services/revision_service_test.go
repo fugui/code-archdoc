@@ -8,11 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"code-archdoc/config"
+	"code-archdoc/internal/testutil"
 	"code-archdoc/models"
 	"code-archdoc/pkg/doctype"
 	"code-archdoc/services"
-	"code-common/backend/testdb"
 
 	"gorm.io/datatypes"
 )
@@ -32,10 +31,7 @@ func setupRevisionTestFixture(t *testing.T) *revisionTestFixture {
 	t.Helper()
 	ctx := context.Background()
 
-	db := testdb.SetupIsolatedDB(t, config.ModuleKey)
-	if err := models.SetupTestDB(t, db); err != nil {
-		t.Fatalf("SetupTestDB 失败: %v", err)
-	}
+	db := testutil.SetupArchdocDB(t)
 
 	dept := models.Department{Name: "架构平台部"}
 	if err := db.Create(&dept).Error; err != nil {

@@ -16,12 +16,12 @@ import (
 
 	"code-archdoc/config"
 	"code-archdoc/handlers"
+	"code-archdoc/internal/testutil"
 	"code-archdoc/models"
 	"code-archdoc/pkg/doctype"
 	"code-archdoc/services"
 	commonAudit "code-common/backend/audit"
 	commonModels "code-common/backend/models"
-	"code-common/backend/testdb"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/datatypes"
@@ -45,10 +45,7 @@ func setupAdminDocTypeEnv(t *testing.T) *adminDocTypeEnv {
 	gin.SetMode(gin.TestMode)
 	ctx := context.Background()
 
-	db := testdb.SetupIsolatedDB(t, config.ModuleKey)
-	if err := models.SetupTestDB(t, db); err != nil {
-		t.Fatalf("SetupTestDB 失败: %v", err)
-	}
+	db := testutil.SetupArchdocDB(t)
 
 	config.AppConfig.Auth.JWTSecret = "m5-admin-doctype-test-secret-0123456789"
 	config.AppConfig.Auth.StandaloneMode = true

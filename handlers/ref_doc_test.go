@@ -16,6 +16,7 @@ import (
 
 	"code-archdoc/config"
 	"code-archdoc/handlers"
+	"code-archdoc/internal/testutil"
 	"code-archdoc/models"
 	"code-archdoc/pkg/codeir"
 	"code-archdoc/pkg/codeir/treesitter"
@@ -23,7 +24,6 @@ import (
 	"code-archdoc/pkg/llm"
 	"code-archdoc/services"
 	commonAudit "code-common/backend/audit"
-	"code-common/backend/testdb"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -40,10 +40,7 @@ func setupRefDocTestEnv(t *testing.T) *refDocTestEnv {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
-	db := testdb.SetupIsolatedDB(t, config.ModuleKey)
-	if err := models.SetupTestDB(t, db); err != nil {
-		t.Fatalf("SetupTestDB 失败: %v", err)
-	}
+	db := testutil.SetupArchdocDB(t)
 
 	config.AppConfig.Auth.JWTSecret = "refdoc-test-jwt-secret-key-0123456789"
 	config.AppConfig.Auth.StandaloneMode = true
@@ -479,10 +476,7 @@ func setupRefDocTaskEnv(t *testing.T, llmURL string) *refDocTaskEnv {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
-	db := testdb.SetupIsolatedDB(t, config.ModuleKey)
-	if err := models.SetupTestDB(t, db); err != nil {
-		t.Fatalf("SetupTestDB 失败: %v", err)
-	}
+	db := testutil.SetupArchdocDB(t)
 
 	config.AppConfig.Auth.JWTSecret = "refdoc-task-jwt-secret-key-0123456789"
 	config.AppConfig.Auth.StandaloneMode = true

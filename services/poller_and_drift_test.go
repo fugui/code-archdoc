@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"code-archdoc/config"
+	"code-archdoc/internal/testutil"
 	"code-archdoc/models"
 	"code-archdoc/pkg/codeir"
 	"code-archdoc/pkg/codeir/treesitter"
@@ -26,7 +26,6 @@ import (
 	"code-archdoc/services"
 	"code-common/backend/gitsync"
 	commonModels "code-common/backend/models"
-	"code-common/backend/testdb"
 
 	"gorm.io/datatypes"
 )
@@ -100,10 +99,7 @@ func pushGitUpdate(t *testing.T, workDir string, files map[string]string, msg st
 // - 2 个健康本地 bare 夹具仓：正常更新 remote_head_sha 并产出精准章节级 Code Drift；
 // - 1 个不含已发布文档的仓库：不被巡检（archdoc_repo_remote_heads 零记录）。
 func TestRemoteHeadPollerBackoffDoesNotBlockHealthyRepos(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ModuleKey)
-	if err := models.SetupTestDB(t, db); err != nil {
-		t.Fatalf("SetupTestDB 失败: %v", err)
-	}
+	db := testutil.SetupArchdocDB(t)
 	ctx := context.Background()
 
 	dept := commonModels.Department{Name: "基础架构部"}
@@ -353,10 +349,7 @@ int Pay(int oid, int amt) {
 // 2. 第 1/2/4/5 槽位 content_sha256 字节级不变；
 // 3. 第 2 槽位标记 needs_drift_review == true。
 func TestIncrementalRefreshOnlyRegeneratesAffectedNonLockedSlots(t *testing.T) {
-	db := testdb.SetupIsolatedDB(t, config.ModuleKey)
-	if err := models.SetupTestDB(t, db); err != nil {
-		t.Fatalf("SetupTestDB 失败: %v", err)
-	}
+	db := testutil.SetupArchdocDB(t)
 	ctx := context.Background()
 
 	dept := commonModels.Department{Name: "交易研发部"}

@@ -19,6 +19,7 @@ import (
 
 	"code-archdoc/config"
 	"code-archdoc/handlers"
+	"code-archdoc/internal/testutil"
 	"code-archdoc/models"
 	"code-archdoc/pkg/codeir"
 	"code-archdoc/pkg/codeir/treesitter"
@@ -28,7 +29,6 @@ import (
 	"code-archdoc/services"
 	commonAudit "code-common/backend/audit"
 	commonModels "code-common/backend/models"
-	"code-common/backend/testdb"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/datatypes"
@@ -57,10 +57,7 @@ func setupChatTestEnv(t *testing.T, llmBaseURL string) *chatTestEnv {
 	gin.SetMode(gin.TestMode)
 	ctx := context.Background()
 
-	db := testdb.SetupIsolatedDB(t, config.ModuleKey)
-	if err := models.SetupTestDB(t, db); err != nil {
-		t.Fatalf("SetupTestDB 失败: %v", err)
-	}
+	db := testutil.SetupArchdocDB(t)
 
 	config.AppConfig.Auth.JWTSecret = "m5-chat-refine-test-jwt-secret-0123456789"
 	config.AppConfig.Auth.StandaloneMode = true

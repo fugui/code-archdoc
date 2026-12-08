@@ -27,6 +27,7 @@ import (
 
 	"code-archdoc/config"
 	"code-archdoc/handlers"
+	"code-archdoc/internal/testutil"
 	"code-archdoc/models"
 	"code-archdoc/pkg/codeir"
 	"code-archdoc/pkg/codeir/treesitter"
@@ -37,7 +38,6 @@ import (
 	commonAudit "code-common/backend/audit"
 	"code-common/backend/gitsync"
 	commonModels "code-common/backend/models"
-	"code-common/backend/testdb"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/datatypes"
@@ -147,10 +147,7 @@ func TestE2EAllP0Scenarios(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ctx := context.Background()
 
-	db := testdb.SetupIsolatedDB(t, config.ModuleKey)
-	if err := models.SetupTestDB(t, db); err != nil {
-		t.Fatalf("SetupTestDB 失败: %v", err)
-	}
+	db := testutil.SetupArchdocDB(t)
 
 	config.AppConfig.Auth.JWTSecret = "m7-e2e-all-p0-jwt-secret-key-0123456789"
 	config.AppConfig.Auth.StandaloneMode = true
@@ -1157,10 +1154,7 @@ func TestCodeBenchPortalGatewayAndSymlinkIntegration(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ctx := context.Background()
 
-	db := testdb.SetupIsolatedDB(t, config.ModuleKey)
-	if err := models.SetupTestDB(t, db); err != nil {
-		t.Fatalf("SetupTestDB 失败: %v", err)
-	}
+	db := testutil.SetupArchdocDB(t)
 	config.AppConfig.Auth.JWTSecret = "m7-portal-shared-jwt-secret-0123456789"
 	config.AppConfig.Auth.StandaloneMode = false
 
@@ -1406,10 +1400,7 @@ func TestGracefulShutdownCancelsRunningGitProcessGroupAndFlushesAudit(t *testing
 	gin.SetMode(gin.TestMode)
 	ctx := context.Background()
 
-	db := testdb.SetupIsolatedDB(t, config.ModuleKey)
-	if err := models.SetupTestDB(t, db); err != nil {
-		t.Fatalf("SetupTestDB 失败: %v", err)
-	}
+	db := testutil.SetupArchdocDB(t)
 	config.AppConfig.Auth.JWTSecret = "m7-shutdown-jwt-secret-0123456789"
 
 	tmpDir := t.TempDir()

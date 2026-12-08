@@ -13,13 +13,13 @@ import (
 
 	"code-archdoc/config"
 	"code-archdoc/handlers"
+	"code-archdoc/internal/testutil"
 	"code-archdoc/models"
 	"code-archdoc/pkg/codeir"
 	"code-archdoc/pkg/codeir/treesitter"
 	"code-archdoc/pkg/doctype"
 	"code-archdoc/services"
 	commonModels "code-common/backend/models"
-	"code-common/backend/testdb"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/datatypes"
@@ -41,10 +41,7 @@ func TestQualityMetricsCompareAcrossDocTypeRevisions(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	config.AppConfig.Auth.JWTSecret = "m6-metrics-test-jwt-secret-key-0123456789"
 
-	db := testdb.SetupIsolatedDB(t, config.ModuleKey)
-	if err := models.SetupTestDB(t, db); err != nil {
-		t.Fatalf("SetupTestDB 失败: %v", err)
-	}
+	db := testutil.SetupArchdocDB(t)
 	ctx := context.Background()
 
 	// 创建用户与角色（普通用户 + 模块管理员）
