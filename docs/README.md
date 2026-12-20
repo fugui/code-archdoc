@@ -13,15 +13,17 @@ docs/
 │   ├── 02-design-prompt.md                # 阶段二：系统架构、GORM 模型与微前端交互设计提示词
 │   ├── 03-api-and-tasks-prompt.md         # 阶段三：API 契约冻结与 TDD Milestone 任务拆解提示词
 │   └── 04-tdd-implementation-prompt.md    # 阶段四：TDD 红-绿-重构编码实施与全链路交付验证提示词
-├── 01-features/     # 北极星愿景宪章与特性边界：长期战略定位、特性清单矩阵 (Feature Matrix)、P0~P2 优先级与 Non-Goals
+├── 01-features/     # 北极星愿景宪章、特性边界与 v2 Docs-as-Code 规范：长期战略定位、特性清单矩阵、P0~P2 优先级、Non-Goals 与联邦仓库规范
 │   ├── 00-north-star-vision.md            # 【北极星宪章】AI 时代动态架构护栏三层演进蓝图、SSOT 分层治理与现状映射
-│   └── 01-feature-matrix.md               # 阶段一：v1 需求范围、核心特性矩阵与验收场景定义
-├── 02-design/       # 系统技术架构 (SDD)：五专篇系统架构、L1/L2 引擎、领域治理、微前端工作台与数据模型
+│   ├── 01-feature-matrix.md               # 阶段一：v1 需求范围、核心特性矩阵与验收场景定义
+│   └── 02-docs-as-code-repo-spec.md       # [Draft/草案] 联邦三层代码仓拓扑、YAML Frontmatter 1.0、资产进仓红黑榜与 AGENTS.md 模板
+├── 02-design/       # 系统技术架构 (SDD)：v1 五专篇系统架构与 v2 Git-first 演进蓝图
 │   ├── 01-system-architecture.md               # 【总览篇】双模拓扑、运行时五层架构、跨模块协同(D-01~D-04)与包分层防腐
 │   ├── 02-extraction-and-generation-engine.md  # 【核心引擎篇】Git 沙箱降噪、Code IR 多语言 SPI、L2 编排熔断、Verifier 与资源调度
 │   ├── 03-doctype-drift-and-publishing.md      # 【领域治理篇】DocType 目录 SSOT、章节锁定、publish_dir 落盘、双维漂移与质量度量
 │   ├── 04-workbench-and-security.md            # 【应用与安全篇】Canvas Studio & RefDoc Studio 组件树、双轨/无状态精修协议、三层/归属 RBAC 与审计
-│   └── 05-database-schema.md                   # 【数据模型篇】共享只读契约、全局 ER 图与 22 张 archdoc_* GORM 建模字典
+│   ├── 05-database-schema.md                   # 【数据模型篇】共享只读契约、全局 ER 图与 22 张 archdoc_* GORM 建模字典
+│   └── 06-v2-git-first-evolution-blueprint.md  # [Draft/草案] v2 Git-first 演进研判（复用不重写）、PG 三类职责收敛、多入口改造与分级矩阵
 ├── 03-api/          # 接口与数据契约：RESTful & SSE API 签名、JSONB Schema、仓储接口与 TS 类型字典
 │   ├── 01-http-api-contract.md            # 【API 契约】HTTP/SSE 接口字典（含 ADR-04 ~ ADR-11 增量，82 Endpoints）、RBAC 守卫、错误码与审计规范
 │   └── 02-data-model-and-dto-contract.md  # 【数据契约】22 表索引不变量、JSONB Schema、状态机、仓储接口与 TS 类型
@@ -56,7 +58,7 @@ docs/
 │   ├── 09-arch-tree-primary-view-and-unassigned-repos.md # ADR-09：架构文档全景主视图树表化重构与未关联代码仓定位收敛
 │   ├── 10-arch-reference-docs-and-context-injection.md  # ADR-10：基于架构树层级的 Markdown 参考文档组织与双引擎上下文引用架构
 │   ├── 11-ref-doc-refine-studio.md                      # ADR-11：架构参考文档精修工作台（一期轻量方案）架构设计
-│   └── 12-git-backed-document-versioning-and-branching.md # ADR-12 [Proposed/待评审]：文档 Git 化托管、多分支基线、业务仓回推、联邦架构仓接入与 Release Manifest 演进
+│   └── 12-git-backed-document-versioning-and-branching.md # ADR-12 [Proposed/待评审]：文档 Git 化托管、Git-first 与 Graduate to Git 移交、多分支基线、联邦架构仓接入与 Release Manifest 演进
 └── 06-ops/          # 交付、运维与使用指南：双模联调、隔离测试、生产部署与宣讲底稿归档
     ├── 01-verification-and-deployment-guide.md  # 联调验证、自动化回归测试与生产部署操作指南
     ├── 02-code-ir-facets-subscription-guide.md  # Code IR 分片订阅 (ir_facets) 原理解析与配置使用指南

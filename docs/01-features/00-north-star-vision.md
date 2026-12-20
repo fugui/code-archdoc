@@ -7,7 +7,9 @@
 - **文档状态**：北极星宗旨（长期战略基线，指导 v2 演进；**不替代已冻结的 v1 SDD 契约与 `M1~M17` 验收标准**）
 - **关联文档**：
   - [`01-feature-matrix.md`](./01-feature-matrix.md)（v1 特性清单矩阵与工程基座）
-  - [`ADR-12`](../05-adr/12-git-backed-document-versioning-and-branching.md)（文档 Git 化托管、多分支基线与联邦架构仓演进提案）
+  - [`02-docs-as-code-repo-spec.md`](./02-docs-as-code-repo-spec.md)（联邦代码仓拓扑与 Docs-as-Code 规范基线 v1.0 草案）
+  - [`06-v2-git-first-evolution-blueprint.md`](../02-design/06-v2-git-first-evolution-blueprint.md)（v2 Git-first 架构演进评估与改造蓝图）
+  - [`ADR-12`](../05-adr/12-git-backed-document-versioning-and-branching.md)（文档 Git 化托管、多分支基线与 `Graduate to Git` 演进提案）
   - [`03-ai-era-vision-presentation.md`](../06-ops/03-ai-era-vision-presentation.md)（管理层与架构委员会宣讲底稿归档）
 
 ---
@@ -201,5 +203,5 @@ flowchart LR
 
 ### 6.4 后续启动拍板事项
 1. 选定第一阶段试点的 **1 个核心子系统**及牵头负责人；
-2. 由架构委员会牵头定稿 **Frontmatter、ADR 与 `AGENTS.md` 1.0 规范**；
-3. 按 [`ADR-12`](../05-adr/12-git-backed-document-versioning-and-branching.md) → `ADR-13` → `ADR-14` 顺序推进原型立项与 SDD 契约冻结。
+2. 由架构委员会基于 [`02-docs-as-code-repo-spec.md`](./02-docs-as-code-repo-spec.md) 草案定稿 **仓库拓扑、Frontmatter 1.0、ADR 与 `AGENTS.md` 规范**；
+3. 按 [`06-v2-git-first-evolution-blueprint.md`](../02-design/06-v2-git-first-evolution-blueprint.md) 确定的 **Git-first 终局原则（代码仓为主 + PG 只读索引/临时审校/运营治理）**，依 [`ADR-12`](../05-adr/12-git-backed-document-versioning-and-branching.md) → `ADR-13` → `ADR-14` 顺序推进原型立项与 SDD 契约冻结。

@@ -3,7 +3,7 @@
 - **文档编号**：`12-git-backed-document-versioning-and-branching.md`
 - **日期**：2026-12-09（2026-12-20 依据北极星宗旨修订）
 - **状态**：提议中 (Proposed — 待架构师评审，尚未冻结；暂不触发 SDD 阶段一~四规范与代码变更)
-- **关联议题**：[`00-north-star-vision.md`](../01-features/00-north-star-vision.md)；[`01-feature-matrix.md`](../01-features/01-feature-matrix.md)（`KA-02`, `KA-05`, `KA-07`, `F-11`, `F-12`, `F-17`, `F-20`, `F-34`, `F-37`, `Non-Goal 3`, `Non-Goal 4`, `Non-Goal 8`）；[`ADR-01`](./01-microfrontend-and-table-prefix-isolation.md)；[`ADR-03`](./03-evidence-anchor-and-publish-mount.md)；[`ADR-04`](./04-module-scope-discovery-and-hierarchical-docs.md)；[`ADR-07`](./07-single-repo-branch-switch.md)；[`ADR-10`](./10-arch-reference-docs-and-context-injection.md)；[`ADR-11`](./11-ref-doc-refine-studio.md)
+- **关联议题**：[`00-north-star-vision.md`](../01-features/00-north-star-vision.md)；[`02-docs-as-code-repo-spec.md`](../01-features/02-docs-as-code-repo-spec.md)；[`06-v2-git-first-evolution-blueprint.md`](../02-design/06-v2-git-first-evolution-blueprint.md)；[`01-feature-matrix.md`](../01-features/01-feature-matrix.md)（`KA-02`, `KA-05`, `KA-07`, `F-11`, `F-12`, `F-17`, `F-20`, `F-34`, `F-37`, `Non-Goal 3`, `Non-Goal 4`, `Non-Goal 8`）；[`ADR-01`](./01-microfrontend-and-table-prefix-isolation.md)；[`ADR-03`](./03-evidence-anchor-and-publish-mount.md)；[`ADR-04`](./04-module-scope-discovery-and-hierarchical-docs.md)；[`ADR-07`](./07-single-repo-branch-switch.md)；[`ADR-10`](./10-arch-reference-docs-and-context-injection.md)；[`ADR-11`](./11-ref-doc-refine-studio.md)
 
 ---
 
@@ -58,6 +58,8 @@
 | **方案 3：PG 为 SSOT + 各业务代码仓单向 MR/PR 回推（In-Repo Sink，`F-17`）** | 在方案 2（或 `publish_dir`）基础上，允许按仓/按文档类型配置：审批发布时同步向业务代码仓创建机器人分支并提 MR/PR 写入受管目录（如 `docs/archdoc/`、`AGENTS.md`） | 1. **随码交付体验最佳**：开发者切到任意业务分支或历史 Tag 时，代码与架构文档/Agent 上下文处于同一快照；<br>2. **融入现有研发流程**：通过 MR/PR 由业务仓 Maintainer 审阅合入，符合代码仓治理习惯 | 1. 需建设写凭据/Bot Token 体系与 GitLab/Gitea API 适配；<br>2. 必须改造证据链接渲染与漂移忽略规则，防止自触发漂移；<br>3. 必须明确受管目录为平台单向生成产物，否则外部编辑会被覆盖 | ✅ **Phase 2 按仓可选增强** |
 | **方案 4：平台 Studio ↔ 业务代码仓全量双向同步** | 平台发布推 MR 至业务仓，同时开发者在业务仓直接改 Markdown 后自动解析回平台覆盖槽位与修订 | 看似同时满足平台交互与 IDE 手改自由 | **合并复杂度不可控**：开发者在业务仓直接删改标题、移动章节或删除证据链接后，无法无损反推回 `slot_id`、`locked` 保护态、独立 `RefCitationsJSON` 与批注定位器，极易静默丢失人工锁定成果 | ❌ **反推文档明确否决**（仅在 Phase 3 对纯 Markdown `ReferenceDoc` 评估单向 Git 导入） |
 
+> **收敛说明（对齐 [`06-v2-git-first-evolution-blueprint.md`](../02-design/06-v2-git-first-evolution-blueprint.md)）**：本 ADR 否决的是「平台 Studio ↔ Git 长期双向同步编辑」，**而非**否决「文档移交 Git 后由工程师在 IDE 自主演进」。过渡期内，未完成 Docs-as-Code 改造的存量仓继续沿用方案 2/3（受管单向输出）；终局目标为 **Git-first + `Graduate to Git` 移交机制**——存量冷启动草稿在 PG 临时审校并过 `Verifier` 后提 MR 合入业务仓 `docs/`，合入即移交 Git 成为长期 SSOT，此后平台转为只读索引态，允许工程师通过 IDE + `/sync-doc` 与代码同 PR 原子演进。
+
 ---
 
 ## 3. 提议的目标架构与核心决策草案 (`D-1` ~ `D-6`)
@@ -108,13 +110,14 @@ flowchart TB
     CentralSink -.->|"预留: ADR-13 索引层 / ADR-14 MCP"| FutureIndex["PG 轻量图谱 + 混合检索 & MCP 跨仓雷达"]
 ```
 
-### 3.2 决策 D-1：事实源分层契约与三类资产差异化策略
+### 3.2 决策 D-1：事实源分层契约与 Git-first 终局演进策略
 
-确立**「控制面与审校态归 DB、定稿发布与长期归档归 Git、业务仓单向消费、上位架构仓反向单向接入」**的混合架构原则，与北极星宪章的 SSOT 分层治理完全对齐，严禁“一刀切”：
+确立 **「Git-first 终局原则」**：联邦 Git 仓库为长期唯一事实源（SSOT）；PostgreSQL 逐步收敛为 **「只读投影 / MCP 索引源 + 临时冷启动/审校工作态 + 平台运营治理态」**，避免长期双 SSOT 并行冲突（详见 [`06-v2-git-first-evolution-blueprint.md`](../02-design/06-v2-git-first-evolution-blueprint.md)）：
 
 | 资产类型 | 编辑与审校态 SSOT | Git 托管载体 | 同步方向 | 分支/版本映射策略 |
 | :--- | :--- | :--- | :--- | :--- |
-| **反推设计文档 (`Document`)** | PostgreSQL（`archdoc_documents` / `document_revisions` / `section_evidences` / `review_comments`） | **统一文档 Git 仓**（全量必选）<br>+ **业务代码仓**（按仓开关提 MR） | **平台 → Git 单向发布**（草稿绝不进 Git） | 平台按 `(repo_id, subdir, ref_name, doc_type_slug)` 隔离多分支；业务仓随各自目标分支提 MR |
+| **原生 / 已移交活文档 (`svc-*/docs/`、`AGENTS.md`)** | **业务代码仓 Git**（`Graduate to Git` 移交后或 Spec-First 新建） | **业务代码仓**（与 `src/` 同分支同 PR 评审） | **Git → 平台只读索引**（IDE + `/sync-doc` 自主演进，不再回写 PG 槽位） | 严格跟随代码仓分支 / Tag 与整机 `Release Manifest` |
+| **冷启动 / 过渡期反推设计文档 (`Document`)** | PostgreSQL（**临时工作态**：`archdoc_documents` / `document_revisions` / `section_evidences` / `review_comments`） | **统一文档 Git 仓**（过渡期全量兜底）<br>+ **业务代码仓**（经 `Verifier` 提 MR 合入后执行 **`Graduate to Git` 移交**） | **平台 → Git 单向发布**（草稿绝不进 Git；移交合入后 PG 会话归档，切为 Git 只读索引态） | 过渡期按 `(repo_id, subdir, ref_name, doc_type_slug)` 隔离多分支；移交后随业务仓目标分支演进 |
 | **站内自建参考文档 (`ReferenceDoc`, `origin=manual`)** | PostgreSQL 元数据与绑定 + 本地版本存储（远期可迁 Git 仓后端） | **统一文档 Git 仓**（天然跨仓，承接 `system`/`subsystem`/`group` 级） | **平台 → Git 单向归档** | 版本序列对应 Git 历史；不绑定单一业务代码仓分支（遵循 `ADR-10` 上位架构属性） |
 | **联邦上位架构文档 (`ReferenceDoc`, `origin=git_synced`)** | **外部联邦架构 Git 仓**（`arch-system/`、`arch-subsys-*/`，经 PR 评审维护） | **外部联邦架构 Git 仓**（权威源，避免双向写冲突） | **Git → 平台单向拉取镜像**（平台内只读） | 跟随架构仓分支或整机 `Release Manifest` 锁定 Commit，无损复用 `ADR-10` 架构树绑定与上下文注入 |
 | **文档类型模板 (`DocType`)** | 本地 `doc_types/<slug>/` 目录（与统一配置仓同步后仍以目录工作副本为解析源） | **统一文档 Git 仓**（`doc_types/<slug>/`） | 支持 Web 写回提交至 Git，或 Phase 3 **GitOps 单向拉取发布** | 随统一文档仓主干或环境分支受控变更，保留 PR 评审与秒级回滚能力 |
@@ -178,11 +181,10 @@ flowchart TB
 
 针对有强烈随码消费诉求（`R-3`）的仓库，提供**按仓显式开启**的业务仓回推模式：
 
-1. **受管路径契约与白名单防越界**：
-   - 业务仓侧约定受管根目录，默认为 `docs/archdoc/`（可通过仓库策略配置，且强制校验禁止写入源码目录或 `.git/`）；
-   - 内部结构与发布树一致（整仓 `<doc_type>.md`、模块 `sub/<subdir>/<doc_type>.md`）；
-   - 对 `agents-context` 类型支持可选映射规则：可配置额外投影至仓库根目录 `AGENTS.md`（或子目录 `<subdir>/AGENTS.md`），直接服务本地 AI Coding Agent。
-   - 所有写入业务仓的文档顶部 YAML Frontmatter 额外写入 `managed_by: "code-archdoc"` 与提示注释 `<!-- DO NOT EDIT MANUALLY: managed by code-archdoc; edits should be made in Canvas Studio -->`。
+1. **受管路径契约与 `Graduate to Git` 边界区分**：
+   - **过渡期受管生成区**（默认 `docs/archdoc/`，可通过仓库策略配置，且强制校验禁止写入源码目录或 `.git/`）：内部结构与发布树一致（整仓 `<doc_type>.md`、模块 `sub/<subdir>/<doc_type>.md`）；写入文件顶部 YAML Frontmatter 额外写入 `managed_by: "code-archdoc"` 与提示注释 `<!-- DO NOT EDIT MANUALLY: managed by code-archdoc; edits should be made in Canvas Studio -->`，明确其为**过渡期单向生成产物**。
+   - **`Graduate to Git` 活文档移交区**（对齐 [`02-docs-as-code-repo-spec.md`](../01-features/02-docs-as-code-repo-spec.md) 的 `svc-*/docs/` 与仓根 `AGENTS.md`）：当存量冷启动文档通过 `Verifier` 硬门禁并人工审校定稿后，支持以 **「移交 PR（Graduate to Git）」** 方式落位至业务仓标准路径（如 `AGENTS.md`、`docs/architecture.md`、`docs/contracts.md`、`docs/runbook.md`）并写入 YAML Frontmatter 1.0；**此类文件不写入 `DO NOT EDIT MANUALLY` 锁定注释**，一旦合入即移交 Git 成为 SSOT，后续由工程师在 IDE 通过 `/sync-doc` 与代码同 PR 演进，由 CI Indexer 回写 PG 只读索引，平台不再强行覆盖。
+   - 对 `agents-context` 类型默认投影至仓库根目录 `AGENTS.md`（或 Monorepo 子目录 `<subdir>/AGENTS.md`），直接服务本地 AI Coding Agent。
 
 2. **目标感知渲染（Target-Aware Rendering）**：
    改造 [`pkg/publisher/renderer.go`](../../pkg/publisher/renderer.go) 引入 `RenderTarget`（`code_bench` | `central_git` | `business_repo`）：
@@ -281,7 +283,7 @@ Phase 3 (联邦源头接入与 GitOps：对齐北极星源头层)
 | 议题编号 | 评审议题 | 可选方案与建议默认项 | 决策影响 |
 | :---: | :--- | :--- | :--- |
 | **`Q1`** | **Phase 1 与 Phase 2 的优先级排序**：团队当前更迫切需要哪一项？ | - 选项 A：先落 Phase 1（统一文档 Git 仓 + 多分支基线），再做 Phase 2（业务仓 MR）**(推荐)**<br>- 选项 B：优先针对重点业务仓直落业务仓 MR（跳过统一文档仓） | 决定首个迭代的工程重心与凭据改造范围 |
-| **`Q2`** | **SSOT 与单向发布红线共识**：是否接受「业务仓内的 `docs/archdoc/` 为平台单向输出产物，修改统一回到 Canvas Studio」？ | - 选项 A：坚持单向发布，IDE 不直接修改受管目录 **(推荐)**<br>- 选项 B：允许业务仓修改后人工回填，平台 MR 前做冲突告警 | 决定是否需要复杂的逆向解析与冲突解决交互 |
+| **`Q2`** | **SSOT 与业务仓文档修改权共识**：如何消除「Canvas Studio 单向发布」与北极星「IDE `/sync-doc` 同 PR 提交」之间的张力？ | - 选项 A：坚持全量单向发布至 `docs/archdoc/`，IDE 不直接修改受管目录<br>- 选项 B：允许业务仓修改后人工回填，平台 MR 前做冲突告警<br>- 选项 C：**Git-first + `Graduate to Git` 终局路线**——过渡期仅在显式声明的 `docs/archdoc/` 受管区单向输出；存量冷启动文档审校通过后以移交 PR 落位 `docs/` 与 `AGENTS.md`，合入即移交 Git 为 SSOT（允许 IDE + `/sync-doc` 同 PR 演进，平台转只读索引态）**(推荐)** | 彻底消除与北极星 `/sync-doc` 同 PR 闭环的冲突，同时避免维护三套并行版本与双向同步合并复杂度 |
 | **`Q3`** | **统一文档 Git 仓中多分支与系统发版的映射方式**： | - 选项 A：业务仓多分支映射为中央仓主干子目录（`branches/<ref>/`），中央仓自身 Branch/Tag 用于全系统发版冻结 **(推荐)**<br>- 选项 B：业务仓分支一比一映射到中央仓 Git 分支 | 决定 `code-bench` 挂载展示方式与跨仓发版快照能力 |
 | **`Q4`** | **内网 Git 平台类型、Bot 账号与业务仓 CI 配合度**： | 需确认：<br>1. 内网 Git 平台具体类型与版本（GitLab / Gitea / 其他）及 API 规范；<br>2. 是否允许分配统一 Bot 账号对业务仓建分支提 MR；<br>3. 业务仓 CI 能否普遍配置 `docs/archdoc/**` 路径忽略以免浪费编译资源 | 直接影响 `F-17`（`pkg/gitprovider/`）选型与落地可行性 |
 | **`Q5`** | **平台多分支基线（`F-20`）的默认配额与初始化策略**： | - 默认单仓最大同时跟踪分支数（建议 **3~5 条**）；<br>- 新增跟踪分支时是否默认允许从主分支克隆初始草稿与 `locked` 章节 | 影响巡检并发调度、沙箱磁盘配额与 LLM 预算 |
