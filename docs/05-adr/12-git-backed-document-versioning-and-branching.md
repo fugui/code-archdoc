@@ -1,9 +1,9 @@
 # ADR-12: 文档 Git 化托管、多分支基线与业务代码仓单向回推架构演进
 
 - **文档编号**：`12-git-backed-document-versioning-and-branching.md`
-- **日期**：2026-12-09
+- **日期**：2026-12-09（2026-12-20 依据北极星宗旨修订）
 - **状态**：提议中 (Proposed — 待架构师评审，尚未冻结；暂不触发 SDD 阶段一~四规范与代码变更)
-- **关联议题**：[`01-feature-matrix.md`](../01-features/01-feature-matrix.md)（`KA-02`, `KA-05`, `KA-07`, `F-11`, `F-12`, `F-17`, `F-20`, `F-34`, `F-37`, `Non-Goal 3`, `Non-Goal 4`, `Non-Goal 8`）；[`ADR-01`](./01-microfrontend-and-table-prefix-isolation.md)；[`ADR-03`](./03-evidence-anchor-and-publish-mount.md)；[`ADR-04`](./04-module-scope-discovery-and-hierarchical-docs.md)；[`ADR-07`](./07-single-repo-branch-switch.md)；[`ADR-10`](./10-arch-reference-docs-and-context-injection.md)；[`ADR-11`](./11-ref-doc-refine-studio.md)
+- **关联议题**：[`00-north-star-vision.md`](../01-features/00-north-star-vision.md)；[`01-feature-matrix.md`](../01-features/01-feature-matrix.md)（`KA-02`, `KA-05`, `KA-07`, `F-11`, `F-12`, `F-17`, `F-20`, `F-34`, `F-37`, `Non-Goal 3`, `Non-Goal 4`, `Non-Goal 8`）；[`ADR-01`](./01-microfrontend-and-table-prefix-isolation.md)；[`ADR-03`](./03-evidence-anchor-and-publish-mount.md)；[`ADR-04`](./04-module-scope-discovery-and-hierarchical-docs.md)；[`ADR-07`](./07-single-repo-branch-switch.md)；[`ADR-10`](./10-arch-reference-docs-and-context-injection.md)；[`ADR-11`](./11-ref-doc-refine-studio.md)
 
 ---
 
@@ -29,6 +29,7 @@
 | **`R-2`** | **同仓多分支 / Release 基线并存** | 受 `ADR-07` 单仓单活跃分支限制，无法同时为 `main` 和 `release/v2.0` 维护各自独立的文档版本、证据锚点与漂移状态 | **否**。这是平台数据模型、视图与路径隔离能力（对应 [`01-feature-matrix.md`](../01-features/01-feature-matrix.md) 预留的 `F-20`） |
 | **`R-3`** | **Docs-as-Code 随业务仓交付与评审** | 开发者拉取业务仓在 IDE 或使用本地 AI Coding Agent 时，希望直接看到与当前代码分支/Tag 严格对齐的架构文档与 `AGENTS.md`，并能通过 MR/PR Review 合入代码仓 | **是**。这需要单向回推至业务代码仓（对应 `F-17`） |
 | **`R-4`** | **系统级发版基线冻结与跨仓审计** | 当业务发版或季度架构评审时，需要跨多个微服务代码仓与上位系统文档一起打出一个一致的基准 Tag（如 `release-2026.12`）留档追溯 | **否**。单一业务仓无法承载跨仓全景；需要「统一文档 Git 仓」通过 Tag/分支完成跨仓整体快照冻结 |
+| **`R-5`** | **联邦上位架构 Git 仓接入与 Release Manifest 整机基线对齐** | 按北极星宗旨（[`00-north-star-vision.md`](../01-features/00-north-star-vision.md)），整机级 `arch-system/`、子系统级 `arch-subsys-*/`、全局 ADR 与整机发版清单天然以 Git 架构仓为 SSOT，需要作为上游权威源反向接入平台供反推注入与后续索引建图 | **否**（写业务仓无助于此）。需支持**Git 架构仓 → 平台 `ReferenceDoc` 单向拉取镜像**，并锁定各仓 Commit 至 `Release Manifest` 基线 |
 
 ### 1.3 现有代码底座预留资产与工程缺口盘点
 
@@ -65,6 +66,12 @@
 
 ```mermaid
 flowchart TB
+    subgraph FederatedSrc["外部联邦架构源 (意图驱动 SSOT)"]
+        FederatedArchRepo["外部联邦架构 Git 仓<br/>(arch-system / arch-subsys-* / catalog.yaml / 全局 ADR)"]
+        ArchRepoSync["单向拉取镜像<br/>(Git -> ReferenceDoc + Release Manifest)"]
+        FederatedArchRepo -->|"PR 评审合入 / 发版 Commit 锁定"| ArchRepoSync
+    end
+
     subgraph PlatformSSOT["code-archdoc 平台控制面 (PG 为编排与审校态 SSOT)"]
         Docs["反推文档 (Document / Revision / Slot / Evidence / ReviewComment)"]
         RefDocs["架构参考文档 (ReferenceDoc / 4层绑定 / RefCitations)"]
@@ -73,8 +80,11 @@ flowchart TB
         Docs --> MultiBranch
     end
 
+    ArchRepoSync -.->|"git_synced 只读受管文档"| RefDocs
+    ArchRepoSync -.->|"Release Manifest 基线元数据"| MultiBranch
+
     Docs -->|"审批定稿 + Verifier 硬门禁"| PublishOrch["PublishService + Outbox 补偿队列"]
-    RefDocs -->|"vN.md 原子更新"| AssetSync["资产 Git 同步器 (可选)"]
+    RefDocs -->|"站内自建 vN.md 原子更新"| AssetSync["资产 Git 同步器 (可选)"]
     DocTypes -->|"meta/template/prompt 变更"| AssetSync
 
     subgraph MultiSink["目标感知渲染与 MultiPublishSink"]
@@ -94,16 +104,19 @@ flowchart TB
     InRepoSink -->|"机器人分支 + MR/PR (禁直推主干)"| BizRepo["业务代码仓 (docs/archdoc/ 与 AGENTS.md)"]
     BizRepo -->|"新提交含受管路径过滤"| DriftGuard["DriftOrchestrator (防自触发漂移循环)"]
     DriftGuard --> MultiBranch
+
+    CentralSink -.->|"预留: ADR-13 索引层 / ADR-14 MCP"| FutureIndex["PG 轻量图谱 + 混合检索 & MCP 跨仓雷达"]
 ```
 
 ### 3.2 决策 D-1：事实源分层契约与三类资产差异化策略
 
-确立**「控制面与审校态归 DB、定稿发布与长期归档归 Git、业务仓单向消费」**的混合架构原则，对三类资产采取差异化落位，严禁“一刀切”：
+确立**「控制面与审校态归 DB、定稿发布与长期归档归 Git、业务仓单向消费、上位架构仓反向单向接入」**的混合架构原则，与北极星宪章的 SSOT 分层治理完全对齐，严禁“一刀切”：
 
 | 资产类型 | 编辑与审校态 SSOT | Git 托管载体 | 同步方向 | 分支/版本映射策略 |
 | :--- | :--- | :--- | :--- | :--- |
 | **反推设计文档 (`Document`)** | PostgreSQL（`archdoc_documents` / `document_revisions` / `section_evidences` / `review_comments`） | **统一文档 Git 仓**（全量必选）<br>+ **业务代码仓**（按仓开关提 MR） | **平台 → Git 单向发布**（草稿绝不进 Git） | 平台按 `(repo_id, subdir, ref_name, doc_type_slug)` 隔离多分支；业务仓随各自目标分支提 MR |
-| **架构参考文档 (`ReferenceDoc`)** | PostgreSQL 元数据与绑定 + 本地版本存储（远期可迁 Git 仓后端） | **统一文档 Git 仓**（天然跨仓，承接 `system`/`subsystem`/`group` 级） | 一期平台 → Git 单向归档；Phase 3 可评估从指定 Git 仓/目录**单向导入** | 版本序列对应 Git 历史；不绑定单一业务代码仓分支（遵循 `ADR-10` 上位架构属性） |
+| **站内自建参考文档 (`ReferenceDoc`, `origin=manual`)** | PostgreSQL 元数据与绑定 + 本地版本存储（远期可迁 Git 仓后端） | **统一文档 Git 仓**（天然跨仓，承接 `system`/`subsystem`/`group` 级） | **平台 → Git 单向归档** | 版本序列对应 Git 历史；不绑定单一业务代码仓分支（遵循 `ADR-10` 上位架构属性） |
+| **联邦上位架构文档 (`ReferenceDoc`, `origin=git_synced`)** | **外部联邦架构 Git 仓**（`arch-system/`、`arch-subsys-*/`，经 PR 评审维护） | **外部联邦架构 Git 仓**（权威源，避免双向写冲突） | **Git → 平台单向拉取镜像**（平台内只读） | 跟随架构仓分支或整机 `Release Manifest` 锁定 Commit，无损复用 `ADR-10` 架构树绑定与上下文注入 |
 | **文档类型模板 (`DocType`)** | 本地 `doc_types/<slug>/` 目录（与统一配置仓同步后仍以目录工作副本为解析源） | **统一文档 Git 仓**（`doc_types/<slug>/`） | 支持 Web 写回提交至 Git，或 Phase 3 **GitOps 单向拉取发布** | 随统一文档仓主干或环境分支受控变更，保留 PR 评审与秒级回滚能力 |
 
 ### 3.3 决策 D-2：统一文档 Git 仓（Central Docs Repo）设计与异步 Outbox 同步
@@ -202,6 +215,21 @@ flowchart TB
    - 遵循 `Non-Goal 8` 与 `ADR-01`：`code-common/backend/gitsync` 仅扩展通用 Git 读写原语（如 `CommitAndPush`、写鉴权环境注入），绝不引入 `archdoc` 业务概念；GitLab/Gitea MR API 适配封装在 `code-archdoc` 自有领域包（如 `pkg/gitprovider/`）内，遵循 `pkg/` 零 DB/Gin 依赖原则。
    - **权限对齐**：平台内子目录负责人（`ArchitectureElement.Owner`）审批发布后，由统一平台 Bot 发起 MR；最终是否合入业务仓主干，仍由业务仓自身的 Git Maintainer / CODEOWNERS 审批把关，实现平台治权与代码仓治权的清晰解耦。
 
+### 3.8 决策 D-7：联邦上位架构 Git 仓反向接入与 Release Manifest 基线绑定
+
+为完整承接 [`00-north-star-vision.md`](../01-features/00-north-star-vision.md) 的联邦式三层源头拓扑（`arch-system/` → `arch-subsys-<name>/` → `svc-<name>/docs/`），本 ADR 将外部架构仓接入纳入统一源头层契约，并明确只读同步语义以防双向写冲突：
+
+1. **上位架构仓元数据契约（Frontmatter 1.0 对齐）**：
+   - 顶层 `arch-system/` 维护全局 `catalog.yaml` 总索引、术语表与全局 ADR；子系统 `arch-subsys-<name>/` 维护跨服务时序图、状态机与实时性约束；
+   - 核心 Markdown 文档头部声明标准 YAML Frontmatter（`id`、`layer`、`subsystem`、`owner`、`depends_on` 及可选 `sil_level`），通过全局逻辑 `id` 替代易断裂的跨仓相对路径，作为后续 `ADR-13` 自动化建图燃料。
+2. **只读镜像入库语义（`origin = git_synced`）**：
+   - 由只读拉取同步器（复用 `code-common/backend/gitsync`）按配置周期或事件将指定架构仓目录的纯 UTF-8 Markdown 镜像同步为受管 `ReferenceDoc`（标记来源 `git_synced`）；
+   - **`git_synced` 参考文档在平台内强制只读**：拦截站内正文直编与 RefDoc Studio 改写，引导修改回归对应架构 Git 仓走 PR 评审；同时无损复用 `ADR-10` 的四级架构树绑定、`SecretRedactor` 脱敏门禁及双引擎上下文注入能力；
+   - 与站内自建参考文档（`origin = manual`）清晰解耦，彻底杜绝平台与 Git 双向覆盖冲突。
+3. **Release Manifest 整机基线绑定**：
+   - 引入轻量发版清单（`Release Manifest`）契约，将同一整机发版版本（如 `V2.1`）对应的 `arch-system` Commit、`arch-subsys-*` Commit 与各受管业务仓 Commit/Tag 进行强绑定；
+   - 平台多分支基线（`F-20`）与后续索引层（`ADR-13`）及 MCP 跨仓雷达（`ADR-14`）均可按 `release_baseline` 精确限定查询快照，确保现场固件/软件版本与 AI 检索到的架构文档严格一致，杜绝跨版本串版。
+
 ---
 
 ## 4. 风险、权衡与缓解策略矩阵 (Risks & Mitigations)
@@ -234,10 +262,15 @@ Phase 2 (随码交付：按仓可选开启 F-17)
   ├── 落地 BusinessRepoMRSink（固定机器人分支 + 防刷屏 MR + AGENTS.md 映射）
   └── 落地 pkg/drift/ 三层自触发漂移防护（受管目录提交过滤 + 双 SHA 分离）
 
-Phase 3 (受控扩展：GitOps 双向协同边界)
-  ├── DocType 模板支持 GitOps PR 评审与从统一文档仓拉取同步（多环境一致性）
-  └── 仅针对纯 Markdown 的 ReferenceDoc，评估新增「从指定 Git 仓/目录单向导入同步」通道
+Phase 3 (联邦源头接入与 GitOps：对齐北极星源头层)
+  ├── 接入外部联邦上位架构 Git 仓单向拉取镜像（Git -> 只读 git_synced ReferenceDoc，含 Frontmatter 1.0 校验）
+  ├── 落地 Release Manifest 整机基线绑定（锁定 arch-system / arch-subsys-* / 服务仓 Commit）
+  └── DocType 模板支持 GitOps PR 评审与从统一文档仓拉取同步（多环境一致性）
 ```
+
+> **与后续北极星 ADR 的衔接规划**：本 ADR 完成后即打通北极星三层架构的**源头层底座**；后续按 SDD 流程依次推进：
+> - **`ADR-13`（规划中 — 索引层）**：基于现有共享 PostgreSQL 构建自动化 CI 抽取 CLI、`pgvector` + BM25（RRF）混合检索以及 `nodes/edges` + `Recursive CTE` 轻量多跳图谱（强绑定 `Release Manifest` 基线）；
+> - **`ADR-14`（规划中 — 消费层）**：建设只读 MCP Server（暴露 `search_architecture`、`trace_impact`、`read_doc`），落地标准 `/sync-doc` 反哺指令与三步走 CI MR 架构一致性门禁。
 
 ---
 
@@ -253,3 +286,4 @@ Phase 3 (受控扩展：GitOps 双向协同边界)
 | **`Q4`** | **内网 Git 平台类型、Bot 账号与业务仓 CI 配合度**： | 需确认：<br>1. 内网 Git 平台具体类型与版本（GitLab / Gitea / 其他）及 API 规范；<br>2. 是否允许分配统一 Bot 账号对业务仓建分支提 MR；<br>3. 业务仓 CI 能否普遍配置 `docs/archdoc/**` 路径忽略以免浪费编译资源 | 直接影响 `F-17`（`pkg/gitprovider/`）选型与落地可行性 |
 | **`Q5`** | **平台多分支基线（`F-20`）的默认配额与初始化策略**： | - 默认单仓最大同时跟踪分支数（建议 **3~5 条**）；<br>- 新增跟踪分支时是否默认允许从主分支克隆初始草稿与 `locked` 章节 | 影响巡检并发调度、沙箱磁盘配额与 LLM 预算 |
 | **`Q6`** | **`ReferenceDoc` 与 `DocType` 的 Git 化范围及 `purge` 合规边界**： | - 是否同意 `ReferenceDoc` 同步至统一文档仓时默认仅同步已脱敏的 `active` 文档，且支持高敏文档配置「仅站内存储不上 Git」以匹配 `ADR-10` 物理 `purge` 语义？ | 影响信息安全合规与存储同步机制 |
+| **`Q7`** | **联邦上位架构 Git 仓命名、Frontmatter 1.0 与 Release Manifest 规范归属**： | - 需确认 `arch-system/` / `arch-subsys-<name>/` 仓库拓扑命名、`catalog.yaml`、YAML Frontmatter 字段集（`id`/`layer`/`subsystem`/`owner`/`depends_on`/`sil_level`）及整机 `Release Manifest` 格式由哪方（架构委员会 / 平台效率团队）率先牵头定稿 | 直接决定 `D-7` 反向同步解析器以及后续 `ADR-13` 自动建图抽取契约 |

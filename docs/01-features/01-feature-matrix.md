@@ -1,8 +1,8 @@
 # 代码设计文档反推 (`code-archdoc`) 特性清单与需求范围界定规范 (Feature Matrix & Scope)
 
 - **文档编号**：`01-feature-matrix.md`
-- **文档版本**：v0.11.0 (ADR-11 架构参考文档精修工作台（一期轻量方案）)
-- **更新日期**：2026-11-24
+- **文档版本**：v0.11.1 (衔接北极星愿景宪章 00-north-star-vision.md)
+- **更新日期**：2026-12-20
 - **所属模块**：`archdoc`（服务名 `Code-Archdoc` / `code-archdoc-server`）
 - **当前阶段**：阶段一：特性清单与边界明确（`01-features`）
 - **状态**：已冻结（含 M1~M7 P0 基线、ADR-04 M8~M10、ADR-05 M11、ADR-06 M12、ADR-07 M13、ADR-08 M14、ADR-09 M15、ADR-10 M16 与 ADR-11 M17 演进特性）。
@@ -11,6 +11,7 @@
 
 | 版本 | 日期 | 修订要点 |
 | :--- | :--- | :--- |
+| v0.11.1 | 2026-12-20 | 衔接北极星愿景宪章 [`00-north-star-vision.md`](./00-north-star-vision.md)：在 §1.1 明确本文已冻结的 `F-01~F-38` 属「源头—索引—消费」动态 AI 护栏蓝图中**代码反哺文档、存量童子军梳理与架构知识治理的 v1 工程基座**；不改动任何既有需求契约与验收标准。 |
 | v0.11.0 | 2026-11-24 | 采纳 [`ADR-11`](../05-adr/11-ref-doc-refine-studio.md)：<br>1. 新增 `F-38`（架构参考文档精修工作台（一期轻量方案），纳入 `P0 / M17`）：建立独立路由 `/ref-docs/:docId/studio`（零菜单膨胀）、基于 `TOC` 的自由章节画布（含 `<=30` 行前置导言 `__preamble__` 保护）、分栏实时编辑与 `.md` 重导、完整元信息/绑定配置编辑、`409 VERSION_CONFLICT` 草稿不丢失合并弹窗；<br>2. 新增零新增 DB 表的无状态 AI 精修提案引擎（`POST /api/ref-docs/:id/refine`，复用 `archdoc_llm_usage_logs` 记账，支持 `selection`/`section`/`full` 三级粒度、`revise`/`ask` 双模式、`polish`/`mermaid`/`refresh_summary` 快捷动作及草稿动态 `ParseTOC`，执行 `ValidateAndParse` + `RunMermaidGate` 专属双门禁并明确豁免 `RunSymbolGate`）；<br>3. 基于磁盘既有 `v1.md..vN.md` 新增 `GET /versions` 与 `GET /diff`，实现不可变前滚恢复语义；<br>4. 同步明确一期 Non-Goal（不做以码校文、零持久对话/批注表、不引入反推槽位与审批流）并新增核心验收场景 `SC-25`（对应 `M17` 交付波次）。 |
 | v0.10.0 | 2026-11-24 | 采纳 [`ADR-10`](../05-adr/10-arch-reference-docs-and-context-injection.md)：<br>1. 明确「纯 UTF-8 Markdown 前置转换契约」（质量把控左移，后端不解析 `.doc`/`.docx` 二进制，拦截 `> 4 KB` 内嵌 Base64 大图）与「一期参考文档变更不联动双维漂移雷达」的边界；<br>2. 新增 `F-37`（基于架构树层级的 Markdown 参考文档组织、归属 RBAC 与双引擎上下文引用，纳入 `P0 / M16`）：建立 `system(1) → subsystem(2) → group(3) → repo(4) → module(5)` 五级作用域与第 21/22 张表（`archdoc_reference_docs` / `archdoc_reference_bindings`）、`OwnerScopeKey` 归属单点写权防互锁 + 节点祖先链守卫 + 管理员物理 `purge`、分级凭据门禁、`pkg/refdoc/` 多格式分层切片、统一 `EstimateTextTokens` 预算（L0 共享前缀保 KV Cache + 非工具槽位尾部预算摘录 + OpenCode v2 兄弟隔离目录 `RefDir` / v1 `--file` 预算内联）、单槽位重试版本锁定及三重入口统一 Verifier（独立 `SectionEvidence.RefCitationsJSON` / `ChatProposalItem.RefCitationsJSON` 零污染源码 `EvidencesJSON`）；<br>3. 新增核心验收场景 `SC-24`（对应 `M16` 交付波次）。 |
 | v0.9.0 | 2026-11-23 | 采纳 [`ADR-09`](../05-adr/09-arch-tree-primary-view-and-unassigned-repos.md)：<br>1. 升级 `F-01` 视图分工定位，确立「架构文档全景 (`/arch-tree`)」为日常唯一主视图、「未关联代码仓 (`/repos`)」为仓库级 MECE 补集并保留「全部代码仓」工程治理切换；<br>2. 新增 `F-36`（架构文档全景主视图树表化重构与未关联代码仓定位收敛，纳入 `P0 / M15`）：收敛 `GetArchTree` 为仅由功能模块 (`module`) 承载单 `scope` 与 `bound`/`unbound`/`repo_inactive` 三态（含 `ignored`/未扫描绑定目录实时兜底、先剪枝后聚合与 `ArchTreeSummaryVO`）、重构 `/arch-tree` 为单一 4 列树形表格、新增 `GET /api/repos?arch_binding=unbound_repo` 仓库级 MECE 判定，并将侧边栏、`/overview` 分区 1 与工作台安全来源返回动线统一迁向 `/arch-tree`；<br>3. 新增核心验收场景 `SC-23`（对应 `M15` 交付波次）。 |
@@ -42,6 +43,8 @@
 
 ### 1.1 项目愿景
 `code-bench` 中纳管了大量存量业务代码仓，现有设计文档普遍存在**缺失、过时、流于表面或与代码实现不一致**的问题。**`code-archdoc`（代码设计文档反推与活体知识工作台）** 是挂载于 CodeBench 的平级微前端业务子系统，旨在建立**「代码为唯一事实源（Code as SSOT）+ 可插拔文档类型引擎 + 架构/研发双视角深度反推 + 人机双轨协同精修 + 双维漂移监控」**的工程化文档治理闭环。
+
+> **北极星演进定位**：面向 800 人研发规模与百仓工控体系，长期目标与三层演进蓝图（源头—索引—消费）详见 [`00-north-star-vision.md`](./00-north-star-vision.md)。本文已冻结的 `F-01 ~ F-38` 是该蓝图中**「代码反哺文档、存量童子军梳理与架构知识治理」的 v1 工程基座**；后续联邦 Docs-as-Code 与 Git 化托管、PG 轻量图谱与混合检索索引、MCP 跨仓雷达及 MR 门禁闭环，将通过 [`ADR-12`](../05-adr/12-git-backed-document-versioning-and-branching.md) → `ADR-13` → `ADR-14` 渐进演进。
 
 ### 1.2 核心价值主张
 1. **先抽取事实、再生成文档（Extract Once, Render Many）**：先通过多语言静态分析抽取工程硬事实（Code IR）并自动降噪脱敏，再按需渲染多种文档类型，杜绝大模型编造接口、表名、配置键或泄漏明文凭据。

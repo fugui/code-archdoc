@@ -1,6 +1,7 @@
 # AGENTS.md - 代码设计文档反推 (Code-Archdoc)
 
 > 💡 **上位准则**：工作区通用 SDD+TDD 四阶段研发流水线、`docs/` 双位编号规范、Go/React 编码风格、双模主题 Token、通用分页及自动交付规章，统一遵循 [`../AGENTS.md`](../AGENTS.md)（`code-common/rules/AGENTS.md`），本文档仅定义本模块专属契约与边界。
+> 🧭 **北极星宗旨**：长期架构文档演进蓝图与 SSOT 分层治理原则见 [`docs/01-features/00-north-star-vision.md`](./docs/01-features/00-north-star-vision.md)。
 
 ---
 

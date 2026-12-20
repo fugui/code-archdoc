@@ -1,6 +1,7 @@
 # 代码设计文档反推 (`code-archdoc`)
 
 > 基于 CodeBench 微前端架构与 `code-common` 公共底座构建的 **代码设计文档反推** 业务子系统。
+> 长期演进宗旨（从静态资产到驱动大规模研发的动态 AI 护栏）详见 [`docs/01-features/00-north-star-vision.md`](./docs/01-features/00-north-star-vision.md)。
 
 本项目严格遵循 **SDD (Spec-Driven Development，规范驱动开发) + TDD (Test-Driven Development，测试驱动开发)** 工程模式：
 **「特性边界明确 (`01-features`) -> 架构与模型定稿 (`02-design`) -> 接口契约与任务拆解 (`03-api` & `04-tasks`) -> TDD 测试先行与分阶段交付」**
@@ -56,8 +57,9 @@ code-archdoc/
 
 ## 3. SDD + TDD 研发路线图 (Lifecycle Checklist)
 
-- [x] **阶段一：特性清单与边界明确** (`docs/01-features/`)
-  - [x] [`01-feature-matrix.md`](./docs/01-features/01-feature-matrix.md)（v0.3.1 基线：W1/W2 P0 收敛、项目群协同 `D-01~D-04`、`F-01~F-27`、`SC-01~SC-13` 与 `Non-Goals`）
+- [x] **阶段一：北极星宗旨、特性清单与边界明确** (`docs/01-features/`)
+  - [x] [`00-north-star-vision.md`](./docs/01-features/00-north-star-vision.md)（v1.0.0：AI 时代架构文档体系演进三层蓝图、SSOT 分层治理、现状映射与演进路线）
+  - [x] [`01-feature-matrix.md`](./docs/01-features/01-feature-matrix.md)（v0.11.1：W1/W2 P0 基线与 `ADR-04~11` 演进特性、`F-01~F-38`、`SC-01~SC-25` 与 `Non-Goals`）
 - [x] **阶段二：系统架构、领域引擎与数据模型设计** (`docs/02-design/`, `docs/05-adr/`)
   - [x] [`01-system-architecture.md`](./docs/02-design/01-system-architecture.md) ~ [`05-database-schema.md`](./docs/02-design/05-database-schema.md)（五专篇系统架构、16 张 `archdoc_*` 模型与 `ADR-01~03`）
 - [x] **阶段三：API、数据模型契约冻结与 TDD 任务分解** (`docs/03-api/`, `docs/04-tasks/`)
