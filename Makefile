@@ -1,4 +1,6 @@
 BINARY          := code-archdoc-server
+CLI_BINARY      := code-archdoc-cli
+MCP_BINARY      := code-archdoc-mcp
 FRONTEND_DIR    := frontend
 DIST_DIR        := $(FRONTEND_DIR)/dist
 NODE_MODULES    := $(FRONTEND_DIR)/node_modules
@@ -13,7 +15,7 @@ COMMON_SRCS     := $(shell find $(COMMON_DIR) -type f 2>/dev/null)
 FRONTEND_SRCS   := $(shell find $(FRONTEND_DIR) -type f -not -path "*/node_modules/*" -not -path "*/dist/*" 2>/dev/null) $(COMMON_SRCS)
 BACKEND_SRCS    := $(shell find . -type f \( -name "*.go" -o -name "go.mod" -o -name "go.sum" \) -not -path "*/$(FRONTEND_DIR)/*" -not -path "*/.git/*")
 
-.PHONY: all build install frontend backend clean clean-bin run test test-db-gc lint lint-arch check-cgo eval-baseline
+.PHONY: all build build-cli build-mcp build-all install frontend backend clean clean-bin run test test-db-gc lint lint-arch check-cgo eval-baseline
 
 # 默认运行目标
 all: build
@@ -107,13 +109,24 @@ backend: check-cgo $(BINARY)
 $(BINARY): $(BACKEND_SRCS) $(DIST_DIR)
 	CGO_ENABLED=1 go build -ldflags "$(LDFLAGS)" -o $(BINARY)
 
+# 编译无状态 CI 校验/索引/门禁 CLI（零 CGO、零前端依赖）
+build-cli:
+	CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o $(CLI_BINARY) ./cmd/archdoc-cli
+
+# 编译只读 MCP Server（零 CGO、零前端依赖）
+build-mcp:
+	CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o $(MCP_BINARY) ./cmd/archdoc-mcp
+
+# 同时构建 Server + CLI + MCP 全部 3 个入口二进制
+build-all: build build-cli build-mcp
+
 # 清理全部构建产物
 clean:
-	rm -rf $(DIST_DIR) $(BINARY)
+	rm -rf $(DIST_DIR) $(BINARY) $(CLI_BINARY) $(MCP_BINARY)
 
 # 仅清理 Go 二进制产物，保留 frontend/dist 供增量构建复用
 clean-bin:
-	rm -f $(BINARY)
+	rm -f $(BINARY) $(CLI_BINARY) $(MCP_BINARY)
 
 # 清理因单测异常中断残留的孤儿临时测试库（code_test_*）
 test-db-gc:

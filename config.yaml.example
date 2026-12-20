@@ -95,3 +95,25 @@ opencode:
   idle_timeout_seconds: 120             # 无 stdout/stderr 活动空闲看门狗超时（秒，默认 120）
   continuation_enabled: true            # 是否允许 --session 断点续跑（默认 true）
   continuation_max_seconds: 180         # 续跑阶段预算上限（秒，默认 180）
+
+# ── 索引层 Embedding 模型配置 (ADR-13，OpenAI Compatible /v1/embeddings) ──
+embedding:
+  enabled: false                        # 留空或设为 false 时仅使用词法/全文 + 图谱检索（可随时回填）
+  base_url: ""                          # 内网 Embedding 服务地址（支持环境变量 EMBEDDING_BASE_URL）
+  api_key: ""                           # 强烈建议通过环境变量 EMBEDDING_API_KEY 注入，严禁明文提交
+  model: "qwen-embedding"               # 默认内网向量模型名（待与运维确认最终精确标识）
+  dimensions: 1024                      # 向量维度（与 PG vector(N) 列保持一致）
+  timeout_seconds: 30                   # 单批请求超时（秒，默认 30）
+  batch_size: 16                        # 单次批量向量化切片数（默认 16）
+
+# ── CodeArts (基于 GitLab v4 自研版) 平台 API 配置 (ADR-14) ──
+codearts:
+  base_url: ""                          # 如 https://codearts.internal/api/v4（支持环境变量 CODEARTS_BASE_URL）
+  token: ""                             # Bot PRIVATE-TOKEN（强烈建议通过环境变量 CODEARTS_TOKEN 注入）
+  timeout_seconds: 30                   # 单次 API 超时（秒，默认 30）
+
+# ── 只读 MCP Server 运行配置 (ADR-14: cmd/archdoc-mcp) ──
+mcp:
+  addr: ":8101"                         # HTTP Streamable 模式监听地址（stdio 模式忽略）
+  default_top_k: 8                      # search_architecture 默认返回条数（上限 30）
+  max_hops: 5                           # trace_impact 最大追踪跳数硬上限（1~5）

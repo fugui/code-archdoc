@@ -230,6 +230,39 @@ func (s OpenCodeSection) EffectiveContinuationMaxSeconds() int {
 	return s.ContinuationMaxSeconds
 }
 
+// EmbeddingSection 定义内网 OpenAI Compatible Embedding 模型配置（ADR-13：默认 qwen-embedding）
+type EmbeddingSection struct {
+	Enabled        *bool  `yaml:"enabled"`         // 是否启用向量检索/抽取；nil 且 base_url 非空时自动视为 true
+	BaseURL        string `yaml:"base_url"`        // 如 http://embedding.internal/v1（支持环境变量 EMBEDDING_BASE_URL）
+	APIKey         string `yaml:"api_key"`         // 支持环境变量 EMBEDDING_API_KEY（严禁写入日志）
+	Model          string `yaml:"model"`           // 默认 "qwen-embedding"
+	Dimensions     int    `yaml:"dimensions"`      // 默认 1024
+	TimeoutSeconds int    `yaml:"timeout_seconds"` // 默认 30
+	BatchSize      int    `yaml:"batch_size"`      // 默认 16
+}
+
+// IsEnabled 返回是否启用 Embedding 客户端。
+func (s EmbeddingSection) IsEnabled() bool {
+	if s.Enabled != nil {
+		return *s.Enabled && strings.TrimSpace(s.BaseURL) != ""
+	}
+	return strings.TrimSpace(s.BaseURL) != ""
+}
+
+// CodeArtsSection 定义内网 CodeArts（基于 GitLab v4 自研版）API 配置（ADR-14）
+type CodeArtsSection struct {
+	BaseURL        string `yaml:"base_url"`        // 如 https://codearts.internal/api/v4（支持环境变量 CODEARTS_BASE_URL）
+	Token          string `yaml:"token"`           // Bot PRIVATE-TOKEN（支持环境变量 CODEARTS_TOKEN，严禁写入日志）
+	TimeoutSeconds int    `yaml:"timeout_seconds"` // 默认 30
+}
+
+// MCPSection 定义独立只读 MCP Server 运行配置（ADR-14）
+type MCPSection struct {
+	Addr        string `yaml:"addr"`          // HTTP 模式监听地址，默认 ":8101"
+	DefaultTopK int    `yaml:"default_top_k"` // 检索默认返回条数，默认 8
+	MaxHops     int    `yaml:"max_hops"`      // 图谱追踪最大跳数上限，默认 5
+}
+
 // Config 定义模块全局配置结构
 type Config struct {
 	Server    configutil.ServerConfig     `yaml:"server"`
@@ -241,6 +274,9 @@ type Config struct {
 	Drift     DriftSection                `yaml:"drift"`
 	LLM       LLMSection                  `yaml:"llm"`
 	OpenCode  OpenCodeSection             `yaml:"opencode"`
+	Embedding EmbeddingSection            `yaml:"embedding"`
+	CodeArts  CodeArtsSection             `yaml:"codearts"`
+	MCP       MCPSection                  `yaml:"mcp"`
 }
 
 // AppConfig 全局运行时配置单例
@@ -407,6 +443,52 @@ func applyDefaults() error {
 	}
 	if AppConfig.OpenCode.ContinuationMaxSeconds <= 0 {
 		AppConfig.OpenCode.ContinuationMaxSeconds = 180
+	}
+
+	// Embedding 配置默认值与环境变量覆盖（ADR-13）
+	if envURL := strings.TrimSpace(os.Getenv("EMBEDDING_BASE_URL")); envURL != "" {
+		AppConfig.Embedding.BaseURL = envURL
+	}
+	if envKey := strings.TrimSpace(os.Getenv("EMBEDDING_API_KEY")); envKey != "" {
+		AppConfig.Embedding.APIKey = envKey
+	}
+	AppConfig.Embedding.BaseURL = strings.TrimSpace(AppConfig.Embedding.BaseURL)
+	AppConfig.Embedding.Model = strings.TrimSpace(AppConfig.Embedding.Model)
+	if AppConfig.Embedding.Model == "" {
+		AppConfig.Embedding.Model = "qwen-embedding"
+	}
+	if AppConfig.Embedding.Dimensions <= 0 {
+		AppConfig.Embedding.Dimensions = 1024
+	}
+	if AppConfig.Embedding.TimeoutSeconds <= 0 {
+		AppConfig.Embedding.TimeoutSeconds = 30
+	}
+	if AppConfig.Embedding.BatchSize <= 0 {
+		AppConfig.Embedding.BatchSize = 16
+	}
+
+	// CodeArts 配置默认值与环境变量覆盖（ADR-14）
+	if envURL := strings.TrimSpace(os.Getenv("CODEARTS_BASE_URL")); envURL != "" {
+		AppConfig.CodeArts.BaseURL = envURL
+	}
+	if envTok := strings.TrimSpace(os.Getenv("CODEARTS_TOKEN")); envTok != "" {
+		AppConfig.CodeArts.Token = envTok
+	}
+	AppConfig.CodeArts.BaseURL = strings.TrimSpace(AppConfig.CodeArts.BaseURL)
+	if AppConfig.CodeArts.TimeoutSeconds <= 0 {
+		AppConfig.CodeArts.TimeoutSeconds = 30
+	}
+
+	// MCP Server 配置默认值（ADR-14）
+	AppConfig.MCP.Addr = strings.TrimSpace(AppConfig.MCP.Addr)
+	if AppConfig.MCP.Addr == "" {
+		AppConfig.MCP.Addr = ":8101"
+	}
+	if AppConfig.MCP.DefaultTopK <= 0 {
+		AppConfig.MCP.DefaultTopK = 8
+	}
+	if AppConfig.MCP.MaxHops <= 0 {
+		AppConfig.MCP.MaxHops = 5
 	}
 
 	return nil

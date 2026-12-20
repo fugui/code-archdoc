@@ -58,7 +58,9 @@ docs/
 │   ├── 09-arch-tree-primary-view-and-unassigned-repos.md # ADR-09：架构文档全景主视图树表化重构与未关联代码仓定位收敛
 │   ├── 10-arch-reference-docs-and-context-injection.md  # ADR-10：基于架构树层级的 Markdown 参考文档组织与双引擎上下文引用架构
 │   ├── 11-ref-doc-refine-studio.md                      # ADR-11：架构参考文档精修工作台（一期轻量方案）架构设计
-│   └── 12-git-backed-document-versioning-and-branching.md # ADR-12 [Proposed/待评审]：文档 Git 化托管、Git-first 与 Graduate to Git 移交、多分支基线、联邦架构仓接入与 Release Manifest 演进
+│   ├── 12-git-backed-document-versioning-and-branching.md # ADR-12 [Proposed/待评审]：文档 Git 化托管、Git-first 与 Graduate to Git 移交、多分支基线、联邦架构仓接入与 Release Manifest 演进
+│   ├── 13-index-layer-and-lightweight-graph.md         # ADR-13 [Accepted]：PG 只读索引 7 表、qwen-embedding / pgvector RRF 混合检索、Recursive CTE 图谱与无状态 CLI
+│   └── 14-mcp-server-and-codearts-mr-gate.md           # ADR-14 [Accepted]：只读 MCP Server (3 核心工具)、CodeArts GitLab v4 适配与三步走 MR 门禁
 └── 06-ops/          # 交付、运维与使用指南：双模联调、隔离测试、生产部署与宣讲底稿归档
     ├── 01-verification-and-deployment-guide.md  # 联调验证、自动化回归测试与生产部署操作指南
     ├── 02-code-ir-facets-subscription-guide.md  # Code IR 分片订阅 (ir_facets) 原理解析与配置使用指南

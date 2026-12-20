@@ -398,3 +398,65 @@ func TestHierarchicalPublishing_FrontmatterModuleNavAndTwoLevelReadme(t *testing
 		}
 	}
 }
+
+// 5. TestRenderMarkdownTargetAwareAndGraduateToGit (ADR-14 §2.4)
+func TestRenderMarkdownTargetAwareAndGraduateToGit(t *testing.T) {
+	evs := []EvidenceRef{{
+		FilePath:  "src/safety_guard/estop.cpp",
+		LineStart: 10,
+		LineEnd:   25,
+	}}
+	bizFM := &BusinessRepoFrontmatter{
+		ID:        "doc://motion/planner/architecture",
+		Title:     "运动规划架构",
+		Layer:     "service",
+		Subsystem: "motion",
+		Service:   "svc-motion-planner",
+		DocKind:   "architecture",
+		Status:    "active",
+		Owner:     "team-motion",
+		SILLevel:  "SIL-2",
+		DependsOn: []string{"doc://sys/safety/interlock"},
+		CodePaths: []string{"src/safety_guard/**"},
+	}
+
+	// 过渡期受管区 (GraduateToGit=false)：写 DO NOT EDIT 注释 + 相对源码链接 (docs/archdoc -> ../../src/...)
+	managed := RenderMarkdown(RenderInput{
+		Target:              RenderTargetBusinessRepo,
+		GraduateToGit:       false,
+		DocRelDir:           "docs/archdoc",
+		BusinessFrontmatter: bizFM,
+		BodyMarkdown:        "参见 `src/safety_guard/estop.cpp:10-25`。",
+		Evidences:           evs,
+	})
+	if !strings.Contains(managed.Markdown, "DO NOT EDIT MANUALLY") {
+		t.Fatalf("过渡期受管区应包含只读提示注释:\n%s", managed.Markdown)
+	}
+	if !strings.Contains(managed.Markdown, "../../src/safety_guard/estop.cpp#L10-L25") {
+		t.Fatalf("期望相对源码链接 ../../src/safety_guard/estop.cpp#L10-L25:\n%s", managed.Markdown)
+	}
+
+	// 移交区 (GraduateToGit=true)：不写 DO NOT EDIT 注释 + Frontmatter 1.0 + 相对链接 (docs -> ../src/...)
+	graduated := RenderMarkdown(RenderInput{
+		Target:              RenderTargetBusinessRepo,
+		GraduateToGit:       true,
+		DocRelDir:           "docs",
+		BusinessFrontmatter: bizFM,
+		BodyMarkdown:        "参见 `src/safety_guard/estop.cpp:10-25`。",
+		Evidences:           evs,
+	})
+	if strings.Contains(graduated.Markdown, "DO NOT EDIT MANUALLY") {
+		t.Fatalf("GraduateToGit 移交文档不应包含 DO NOT EDIT 注释:\n%s", graduated.Markdown)
+	}
+	for _, want := range []string{
+		`id: "doc://motion/planner/architecture"`,
+		`sil_level: "SIL-2"`,
+		`- "doc://sys/safety/interlock"`,
+		`- "src/safety_guard/**"`,
+		"../src/safety_guard/estop.cpp#L10-L25",
+	} {
+		if !strings.Contains(graduated.Markdown, want) {
+			t.Fatalf("GraduateToGit 输出缺少 %q:\n%s", want, graduated.Markdown)
+		}
+	}
+}

@@ -211,3 +211,46 @@ func TestLLMUserAgentDefaultsAndOverrides(t *testing.T) {
 			AppConfig.LLM.UserAgent, AppConfig.LLM.EffectiveUserAgent())
 	}
 }
+
+func TestV2EmbeddingCodeArtsMCPConfigDefaultsAndEnv(t *testing.T) {
+	origCfg := AppConfig
+	t.Cleanup(func() { AppConfig = origCfg })
+
+	t.Setenv("EMBEDDING_BASE_URL", "")
+	t.Setenv("EMBEDDING_API_KEY", "")
+	t.Setenv("CODEARTS_BASE_URL", "")
+	t.Setenv("CODEARTS_TOKEN", "")
+
+	tmpDir := t.TempDir()
+	minPath := filepath.Join(tmpDir, "v2-min.yaml")
+	if err := os.WriteFile(minPath, []byte("auth:\n  jwt_secret: \"unit-test-jwt-secret-value-123456\"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := LoadConfig(minPath); err != nil {
+		t.Fatalf("LoadConfig 失败: %v", err)
+	}
+	if AppConfig.Embedding.IsEnabled() {
+		t.Fatal("未配置 base_url 时 Embedding 不应启用")
+	}
+	if AppConfig.Embedding.Model != "qwen-embedding" || AppConfig.Embedding.Dimensions != 1024 || AppConfig.Embedding.BatchSize != 16 || AppConfig.Embedding.TimeoutSeconds != 30 {
+		t.Fatalf("Embedding 默认值异常: %+v", AppConfig.Embedding)
+	}
+	if AppConfig.CodeArts.TimeoutSeconds != 30 || AppConfig.MCP.Addr != ":8101" || AppConfig.MCP.DefaultTopK != 8 || AppConfig.MCP.MaxHops != 5 {
+		t.Fatalf("CodeArts/MCP 默认值异常: codearts=%+v mcp=%+v", AppConfig.CodeArts, AppConfig.MCP)
+	}
+
+	t.Setenv("EMBEDDING_BASE_URL", "http://emb.internal/v1")
+	t.Setenv("EMBEDDING_API_KEY", "sk-env-secret")
+	t.Setenv("CODEARTS_BASE_URL", "https://codearts.internal/api/v4")
+	t.Setenv("CODEARTS_TOKEN", "glpat-env-secret")
+
+	if err := LoadConfig(minPath); err != nil {
+		t.Fatalf("LoadConfig env 失败: %v", err)
+	}
+	if !AppConfig.Embedding.IsEnabled() || AppConfig.Embedding.BaseURL != "http://emb.internal/v1" || AppConfig.Embedding.APIKey != "sk-env-secret" {
+		t.Fatalf("Embedding 环境变量覆盖失败: %+v", AppConfig.Embedding)
+	}
+	if AppConfig.CodeArts.BaseURL != "https://codearts.internal/api/v4" || AppConfig.CodeArts.Token != "glpat-env-secret" {
+		t.Fatalf("CodeArts 环境变量覆盖失败: %+v", AppConfig.CodeArts)
+	}
+}

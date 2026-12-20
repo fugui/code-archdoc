@@ -47,13 +47,44 @@ type EvidenceRef struct {
 	LineEnd    int
 }
 
+// RenderTarget 描述发布输出的目标环境（ADR-12 D-4 / ADR-14 §2.4）。
+type RenderTarget string
+
+const (
+	// RenderTargetCodeBench 默认宿主门户模式：证据引用重写为 /archdoc/docs/:id/evidence?... 深链。
+	RenderTargetCodeBench RenderTarget = "code_bench"
+	// RenderTargetCentralGit 统一文档 Git 仓模式。
+	RenderTargetCentralGit RenderTarget = "central_git"
+	// RenderTargetBusinessRepo 业务代码仓模式：证据引用重写为仓内相对路径 #L_start-L_end。
+	RenderTargetBusinessRepo RenderTarget = "business_repo"
+)
+
+// BusinessRepoFrontmatter 描述落入业务代码仓的 YAML Frontmatter 1.0 元数据（对齐 02-docs-as-code-repo-spec.md）。
+type BusinessRepoFrontmatter struct {
+	ID        string
+	Title     string
+	Layer     string
+	Subsystem string
+	Service   string
+	DocKind   string
+	Status    string
+	Owner     string
+	SILLevel  string
+	DependsOn []string
+	CodePaths []string
+}
+
 // RenderInput 发布渲染管线入参。
 type RenderInput struct {
-	Frontmatter       FrontmatterData
-	BodyMarkdown      string
-	Evidences         []EvidenceRef
-	PublishedDocTypes map[string]bool       // 同范围下已发布的 DocType slug 集合
-	ChildModuleDocs   []ChildModuleNavEntry // 整仓文档关联的已发布子模块同类型文档列表
+	Frontmatter         FrontmatterData
+	BodyMarkdown        string
+	Evidences           []EvidenceRef
+	PublishedDocTypes   map[string]bool          // 同范围下已发布的 DocType slug 集合
+	ChildModuleDocs     []ChildModuleNavEntry    // 整仓文档关联的已发布子模块同类型文档列表
+	Target              RenderTarget             // 可选：默认 code_bench
+	GraduateToGit       bool                     // 仅当 Target==business_repo：true 表示正式移交 Git SSOT（不写锁定注释）
+	DocRelDir           string                   // 仅当 Target==business_repo：文档在业务仓中的所在目录（如 "docs" 或 "docs/archdoc"）
+	BusinessFrontmatter *BusinessRepoFrontmatter // 可选：Target==business_repo 时的 Frontmatter 1.0 字段
 }
 
 // RenderOutput 发布渲染管线出参。
@@ -149,11 +180,35 @@ func RenderFrontmatter(fm FrontmatterData) string {
 }
 
 // RenderMarkdown 执行完整定稿发布渲染管线：
-// 1. 将已验证的证据引用转换为 /archdoc/docs/:id/evidence?... 平台深链；
-// 2. 校验跨文档相对链接，对尚未发布的同仓目标自动降级为纯文本；
-// 3. 在文首注入标准 YAML Frontmatter。
+//  1. 默认 code_bench 模式：证据引用转为 /archdoc/docs/:id/evidence?... 平台深链；
+//  2. business_repo 模式（ADR-14 §2.4）：证据引用转为仓内相对路径 #L_start-L_end，输出 Frontmatter 1.0；
+//     当 GraduateToGit=false（过渡期受管区）写入 DO NOT EDIT 提示注释；GraduateToGit=true 时不写入锁定注释；
+//  3. 校验跨文档相对链接，对尚未发布的同仓目标自动降级为纯文本。
 func RenderMarkdown(in RenderInput) RenderOutput {
+	target := in.Target
+	if target == "" {
+		target = RenderTargetCodeBench
+	}
+
 	body := in.BodyMarkdown
+	if target == RenderTargetBusinessRepo {
+		if len(in.Evidences) > 0 {
+			body = rewriteEvidenceLinksWithBuilder(body, in.Evidences, func(ev EvidenceRef) string {
+				return buildBusinessRepoRelSourceLink(in.DocRelDir, ev.FilePath, ev.LineStart, ev.LineEnd)
+			})
+		}
+		checkedBody, downgraded := CheckAndDowngradeCrossDocLinks(body, in.PublishedDocTypes)
+		fmBlock := renderBusinessRepoFrontmatter(in.Frontmatter, in.BusinessFrontmatter)
+		header := fmBlock
+		if !in.GraduateToGit {
+			header += "<!-- DO NOT EDIT MANUALLY: managed by code-archdoc; edits should be made in Canvas Studio -->\n\n"
+		}
+		return RenderOutput{
+			Markdown:              header + strings.TrimLeft(checkedBody, "\r\n"),
+			BrokenLinksDowngraded: downgraded,
+		}
+	}
+
 	if in.Frontmatter.DocID > 0 && len(in.Evidences) > 0 {
 		body = rewriteEvidenceDeepLinks(body, in.Frontmatter.DocID, in.Frontmatter.CommitSHA, in.Evidences)
 	}
@@ -166,6 +221,76 @@ func RenderMarkdown(in RenderInput) RenderOutput {
 		Markdown:              frontmatter + strings.TrimLeft(checkedBody, "\r\n"),
 		BrokenLinksDowngraded: downgraded,
 	}
+}
+
+func buildBusinessRepoRelSourceLink(docRelDir, filePath string, lineStart, lineEnd int) string {
+	dir := strings.Trim(strings.TrimSpace(strings.ReplaceAll(docRelDir, "\\", "/")), "/")
+	prefix := ""
+	if dir != "" && dir != "." {
+		depth := len(strings.Split(dir, "/"))
+		prefix = strings.Repeat("../", depth)
+	}
+	target := prefix + strings.TrimPrefix(strings.TrimSpace(filePath), "./")
+	if lineStart > 0 {
+		if lineEnd > lineStart {
+			return fmt.Sprintf("%s#L%d-L%d", target, lineStart, lineEnd)
+		}
+		return fmt.Sprintf("%s#L%d", target, lineStart)
+	}
+	return target
+}
+
+func renderBusinessRepoFrontmatter(base FrontmatterData, biz *BusinessRepoFrontmatter) string {
+	if biz == nil {
+		return RenderFrontmatter(base)
+	}
+	var sb strings.Builder
+	sb.WriteString("---\n")
+	if biz.ID != "" {
+		fmt.Fprintf(&sb, "id: %s\n", yamlQuote(biz.ID))
+	}
+	title := biz.Title
+	if title == "" {
+		title = base.Title
+	}
+	if title != "" {
+		fmt.Fprintf(&sb, "title: %s\n", yamlQuote(title))
+	}
+	if biz.Layer != "" {
+		fmt.Fprintf(&sb, "layer: %s\n", yamlQuote(biz.Layer))
+	}
+	if biz.Subsystem != "" {
+		fmt.Fprintf(&sb, "subsystem: %s\n", yamlQuote(biz.Subsystem))
+	}
+	if biz.Service != "" {
+		fmt.Fprintf(&sb, "service: %s\n", yamlQuote(biz.Service))
+	}
+	if biz.DocKind != "" {
+		fmt.Fprintf(&sb, "doc_kind: %s\n", yamlQuote(biz.DocKind))
+	}
+	if biz.Status != "" {
+		fmt.Fprintf(&sb, "status: %s\n", yamlQuote(biz.Status))
+	}
+	if biz.Owner != "" {
+		fmt.Fprintf(&sb, "owner: %s\n", yamlQuote(biz.Owner))
+	}
+	if biz.SILLevel != "" {
+		fmt.Fprintf(&sb, "sil_level: %s\n", yamlQuote(biz.SILLevel))
+	}
+	if len(biz.DependsOn) > 0 {
+		sb.WriteString("depends_on:\n")
+		for _, d := range biz.DependsOn {
+			fmt.Fprintf(&sb, "  - %s\n", yamlQuote(d))
+		}
+	}
+	if len(biz.CodePaths) > 0 {
+		sb.WriteString("code_paths:\n")
+		for _, cp := range biz.CodePaths {
+			fmt.Fprintf(&sb, "  - %s\n", yamlQuote(cp))
+		}
+	}
+	sb.WriteString("---\n\n")
+	return sb.String()
 }
 
 func renderChildModuleNavSection(children []ChildModuleNavEntry) string {
@@ -203,6 +328,16 @@ var (
 
 // rewriteEvidenceDeepLinks 在保留围栏代码块与既有 Markdown 链接的前提下，将反引号中的已验证文件/符号引用转为平台深链。
 func rewriteEvidenceDeepLinks(markdown string, docID uint, defaultCommit string, evidences []EvidenceRef) string {
+	return rewriteEvidenceLinksWithBuilder(markdown, evidences, func(ev EvidenceRef) string {
+		commit := ev.CommitSHA
+		if commit == "" {
+			commit = defaultCommit
+		}
+		return BuildEvidenceDeepLinkWithScope(docID, commit, ev.FilePath, ev.FQSymbol, ev.LineStart, ev.LineEnd, ev.Scope)
+	})
+}
+
+func rewriteEvidenceLinksWithBuilder(markdown string, evidences []EvidenceRef, buildURL func(ev EvidenceRef) string) string {
 	// 按匹配键建立确定性查找表（优先更精确的 file:start-end / fq_symbol，其次 file_path）
 	sortedEvs := make([]EvidenceRef, len(evidences))
 	copy(sortedEvs, evidences)
@@ -281,15 +416,14 @@ func rewriteEvidenceDeepLinks(markdown string, docID uint, defaultCommit string,
 		if inFence {
 			continue
 		}
-		lines[i] = replaceInlineEvidenceInLine(line, docID, defaultCommit, lookup)
+		lines[i] = replaceInlineEvidenceInLine(line, buildURL, lookup)
 	}
 	return strings.Join(lines, "\n")
 }
 
 func replaceInlineEvidenceInLine(
 	line string,
-	docID uint,
-	defaultCommit string,
+	buildURL func(ev EvidenceRef) string,
 	lookup func(string) (EvidenceRef, bool),
 ) string {
 	// 找出该行中已存在的 Markdown 链接区间，避免在 [text](url) 内部嵌套链接
@@ -321,11 +455,7 @@ func replaceInlineEvidenceInLine(
 		if !ok {
 			continue
 		}
-		commit := ev.CommitSHA
-		if commit == "" {
-			commit = defaultCommit
-		}
-		deepLink := BuildEvidenceDeepLinkWithScope(docID, commit, ev.FilePath, ev.FQSymbol, ev.LineStart, ev.LineEnd, ev.Scope)
+		deepLink := buildURL(ev)
 		label := token
 		if ev.LineStart > 0 && !strings.Contains(token, ":") && token == ev.FilePath {
 			end := ev.LineEnd
