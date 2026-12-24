@@ -85,6 +85,7 @@ lint-arch:
 	fi; \
 	echo "✅ [ArchGuard Passed] All architectural boundary rules (incl. ADR-04) are clean."
 	node ../code-common/scripts/check-overlay-guard.mjs $(FRONTEND_DIR)/src
+	node ../code-common/scripts/check-select-guard.mjs $(FRONTEND_DIR)/src
 
 # 完整打包构建（前端 dist + 内嵌单二进制）
 build: check-cgo $(BINARY)
