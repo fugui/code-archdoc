@@ -32,6 +32,11 @@ const (
 	ErrCodeSecretDetected        = "SECRET_DETECTED"
 	ErrCodeSecretConfirmRequired = "SECRET_CONFIRM_REQUIRED"
 	ErrCodeTokenBudgetExceeded   = "TOKEN_BUDGET_EXCEEDED"
+
+	// ADR-12 Phase 1（M18）作用域文档仓与双轨凭据错误码
+	ErrCodeDocRepoNotConfigured = "DOC_REPO_NOT_CONFIGURED"
+	ErrCodeGitAuthNotConfigured = "GIT_AUTH_NOT_CONFIGURED"
+	ErrCodeGitProviderError     = "GIT_PROVIDER_ERROR"
 )
 
 // WriteError 输出统一机器可读错误响应（向后兼容 error 字段并附带 code 与可选 details）。

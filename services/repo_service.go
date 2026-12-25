@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -120,35 +121,49 @@ type ArchTreeStatsVO struct {
 	BlockedDocCount    int `json:"blocked_doc_count"`
 }
 
+// ArchNodeDocRepoSummaryVO 架构树节点上的文档仓绑定或继承摘要（ADR-12 Phase 1）。
+type ArchNodeDocRepoSummaryVO struct {
+	RepoID          uint   `json:"repo_id"`
+	RepoName        string `json:"repo_name"`
+	EffectiveBranch string `json:"effective_branch"`
+	DocRootPath     string `json:"doc_root_path"`
+	IsInherited     bool   `json:"is_inherited"`
+	SyncMode        string `json:"sync_mode"`
+	LastSyncStatus  string `json:"last_sync_status"`
+	LastSyncedCount int    `json:"last_synced_count"`
+}
+
 type ArchTreeNodeVO struct {
-	ID                   uint                  `json:"id"`
-	Identifier           string                `json:"identifier"`
-	NameCn               string                `json:"name_cn"`
-	NameEn               string                `json:"name_en"`
-	Type                 string                `json:"type"`
-	ParentID             *uint                 `json:"parent_id"`
-	OwnerID              *uint                 `json:"owner_id"`
-	OwnerName            string                `json:"owner_name"`
-	RepoID               *uint                 `json:"repo_id"`
-	Subdirectory         string                `json:"subdirectory"`
-	Artifacts            string                `json:"artifacts,omitempty"`
-	FDCode               string                `json:"fd_code,omitempty"`
-	Description          string                `json:"description"`
-	BindingStatus        string                `json:"binding_status,omitempty"`
-	Scope                *RepoScopeCoverageVO  `json:"scope,omitempty"`
-	Stats                ArchTreeStatsVO       `json:"stats"`
-	DirectRefDocCount    int                   `json:"direct_ref_doc_count"`
-	InheritedRefDocCount int                   `json:"inherited_ref_doc_count"`
-	Scopes               []RepoScopeCoverageVO `json:"scopes"` // @deprecated: 固定返回 []
-	Children             []*ArchTreeNodeVO     `json:"children"`
+	ID                   uint                      `json:"id"`
+	Identifier           string                    `json:"identifier"`
+	NameCn               string                    `json:"name_cn"`
+	NameEn               string                    `json:"name_en"`
+	Type                 string                    `json:"type"`
+	ParentID             *uint                     `json:"parent_id"`
+	OwnerID              *uint                     `json:"owner_id"`
+	OwnerName            string                    `json:"owner_name"`
+	RepoID               *uint                     `json:"repo_id"`
+	Subdirectory         string                    `json:"subdirectory"`
+	Artifacts            string                    `json:"artifacts,omitempty"`
+	FDCode               string                    `json:"fd_code,omitempty"`
+	Description          string                    `json:"description"`
+	BindingStatus        string                    `json:"binding_status,omitempty"`
+	Scope                *RepoScopeCoverageVO      `json:"scope,omitempty"`
+	Stats                ArchTreeStatsVO           `json:"stats"`
+	DirectRefDocCount    int                       `json:"direct_ref_doc_count"`
+	InheritedRefDocCount int                       `json:"inherited_ref_doc_count"`
+	DocRepo              *ArchNodeDocRepoSummaryVO `json:"doc_repo,omitempty"`
+	Scopes               []RepoScopeCoverageVO     `json:"scopes"` // @deprecated: 固定返回 []
+	Children             []*ArchTreeNodeVO         `json:"children"`
 }
 
 type ArchTreeResponse struct {
-	Summary          ArchTreeSummaryVO       `json:"summary"`
-	Products         []ArchProductOptionVO   `json:"products"`
-	Subsystems       []ArchSubsystemOptionVO `json:"subsystems"`
-	Nodes            []*ArchTreeNodeVO       `json:"nodes"`
-	UnassignedScopes []RepoScopeCoverageVO   `json:"unassigned_scopes"` // @deprecated: 固定返回 []
+	Summary          ArchTreeSummaryVO         `json:"summary"`
+	Products         []ArchProductOptionVO     `json:"products"`
+	Subsystems       []ArchSubsystemOptionVO   `json:"subsystems"`
+	GlobalDocRepo    *ArchNodeDocRepoSummaryVO `json:"global_doc_repo,omitempty"`
+	Nodes            []*ArchTreeNodeVO         `json:"nodes"`
+	UnassignedScopes []RepoScopeCoverageVO     `json:"unassigned_scopes"` // @deprecated: 固定返回 []
 }
 
 type RepoCoverageSummaryVO struct {
@@ -215,14 +230,15 @@ type RepoCoverageFilter struct {
 
 // RepoService 提供共享部门列表、仓库/子目录覆盖全景矩阵与单仓详情查询编排（F-01）。
 type RepoService struct {
-	masterRepo SharedMasterRepo
-	docRepo    DocumentRepo
-	snapRepo   SnapshotRepo
-	taskRepo   TaskRepo
-	driftRepo  DriftRepo
-	moduleRepo ModuleRepo
-	refDocRepo ReferenceDocRepo
-	rbacSvc    *RBACService
+	masterRepo     SharedMasterRepo
+	docRepo        DocumentRepo
+	snapRepo       SnapshotRepo
+	taskRepo       TaskRepo
+	driftRepo      DriftRepo
+	moduleRepo     ModuleRepo
+	refDocRepo     ReferenceDocRepo
+	docRepoBinding DocRepoBindingRepo
+	rbacSvc        *RBACService
 }
 
 // WithModuleRepo 注入派生模块索引仓储，使覆盖全景矩阵融合自动发现模块、已消失模块与孤儿文档范围（ADR-04 D-1）。
@@ -234,6 +250,12 @@ func (s *RepoService) WithModuleRepo(moduleRepo ModuleRepo) *RepoService {
 // WithRefDocRepo 注入架构参考文档仓储，使 GetArchTree 批量聚合各层级直接/继承参考文档计数（ADR-10）。
 func (s *RepoService) WithRefDocRepo(refDocRepo ReferenceDocRepo) *RepoService {
 	s.refDocRepo = refDocRepo
+	return s
+}
+
+// WithDocRepoBindingRepo 注入作用域文档仓绑定仓储，用于全景树展示绑定/继承状态并自动排除 docs_only 纯文档仓（ADR-12）。
+func (s *RepoService) WithDocRepoBindingRepo(repo DocRepoBindingRepo) *RepoService {
+	s.docRepoBinding = repo
 	return s
 }
 
@@ -314,6 +336,13 @@ func (s *RepoService) ListRepoCoverage(ctx context.Context, user *commonModels.U
 	products := idx.buildProducts(allRows)
 	subsystems := idx.buildSubsystems(allRows)
 	boundModuleRepoIDs := buildBoundModuleRepoIDs(idx.allElems)
+	if s.docRepoBinding != nil {
+		if docsOnlyIDs, dErr := s.docRepoBinding.ListDocsOnlyRepoIDs(ctx); dErr == nil {
+			for id := range docsOnlyIDs {
+				boundModuleRepoIDs[id] = true
+			}
+		}
+	}
 	filtered := filterCoverageRowsWithArchModules(allRows, boundModuleRepoIDs, filter)
 
 	summary := computeCoverageSummary(filtered)
@@ -353,9 +382,13 @@ func (s *RepoService) GetArchTree(ctx context.Context, user *commonModels.User, 
 	}
 
 	boundModuleRepoIDs := buildBoundModuleRepoIDs(bctx.idx.allElems)
+	var docsOnlyRepoIDs map[uint]bool
+	if s.docRepoBinding != nil {
+		docsOnlyRepoIDs, _ = s.docRepoBinding.ListDocsOnlyRepoIDs(ctx)
+	}
 	unassignedRepoCount := 0
 	for _, r := range repos {
-		if !boundModuleRepoIDs[r.ID] {
+		if !boundModuleRepoIDs[r.ID] && !docsOnlyRepoIDs[r.ID] {
 			unassignedRepoCount++
 		}
 	}
@@ -498,13 +531,115 @@ func (s *RepoService) GetArchTree(ctx context.Context, user *commonModels.User, 
 		}
 	}
 
+	var globalDocRepo *ArchNodeDocRepoSummaryVO
+	if s.docRepoBinding != nil {
+		globalDocRepo = s.populateArchTreeDocRepos(ctx, roots, bctx.activeRepoByID)
+	}
+
 	return &ArchTreeResponse{
 		Summary:          summary,
 		Products:         products,
 		Subsystems:       subsystems,
+		GlobalDocRepo:    globalDocRepo,
 		Nodes:            roots,
 		UnassignedScopes: []RepoScopeCoverageVO{},
 	}, nil
+}
+
+// populateArchTreeDocRepos 批量加载作用域文档仓绑定并在树上标注显式绑定或继承的文档仓摘要（ADR-12）。
+func (s *RepoService) populateArchTreeDocRepos(
+	ctx context.Context,
+	roots []*ArchTreeNodeVO,
+	activeRepoByID map[uint]*commonModels.Repository,
+) *ArchNodeDocRepoSummaryVO {
+	bindings, err := s.docRepoBinding.ListScopeBindings(ctx)
+	if err != nil || len(bindings) == 0 {
+		return nil
+	}
+	byKey := make(map[string]models.ScopeDocRepoBinding, len(bindings))
+	for _, b := range bindings {
+		byKey[b.ScopeKey] = b
+	}
+
+	toSummary := func(b models.ScopeDocRepoBinding, inherited bool, rootPath string) *ArchNodeDocRepoSummaryVO {
+		repoName := ""
+		repoBranch := ""
+		if repo := activeRepoByID[b.RepoID]; repo != nil {
+			repoName = repo.Name
+			repoBranch = repo.Branch
+		}
+		return &ArchNodeDocRepoSummaryVO{
+			RepoID:          b.RepoID,
+			RepoName:        repoName,
+			EffectiveBranch: models.ResolveEffectiveBranch(repoBranch, b.Branch),
+			DocRootPath:     rootPath,
+			IsInherited:     inherited,
+			SyncMode:        b.SyncMode,
+			LastSyncStatus:  b.LastSyncStatus,
+			LastSyncedCount: b.LastSyncedCount,
+		}
+	}
+
+	var globalSummary *ArchNodeDocRepoSummaryVO
+	var globalBinding *models.ScopeDocRepoBinding
+	if gb, ok := byKey["system"]; ok {
+		gbc := gb
+		globalBinding = &gbc
+		globalSummary = toSummary(gb, false, gb.DocRootPath)
+	}
+
+	var walk func(node *ArchTreeNodeVO, inheritedBinding *models.ScopeDocRepoBinding, inheritedPath string)
+	walk = func(node *ArchTreeNodeVO, inheritedBinding *models.ScopeDocRepoBinding, inheritedPath string) {
+		if node == nil {
+			return
+		}
+		curBinding := inheritedBinding
+		curPath := inheritedPath
+		isInherited := inheritedBinding != nil
+		key := fmt.Sprintf("arch:%d", node.ID)
+		if b, ok := byKey[key]; ok {
+			bc := b
+			curBinding = &bc
+			curPath = b.DocRootPath
+			isInherited = false
+		} else if curBinding != nil {
+			seg := ""
+			id := strings.TrimSpace(node.Identifier)
+			if id == "" {
+				id = fmt.Sprintf("%d", node.ID)
+			}
+			switch node.Type {
+			case models.RefDocScopeProduct:
+				seg = "products/" + id
+			case models.RefDocScopeSubsystem:
+				seg = "subsystems/" + id
+			case models.RefDocScopeGroup:
+				seg = "groups/" + id
+			}
+			if seg != "" {
+				if curPath != "" {
+					curPath = strings.Trim(curPath, "/") + "/" + seg
+				} else {
+					curPath = seg
+				}
+			}
+		}
+		if curBinding != nil && node.Type != models.RefDocScopeModule {
+			node.DocRepo = toSummary(*curBinding, isInherited, curPath)
+		}
+		for _, child := range node.Children {
+			walk(child, curBinding, curPath)
+		}
+	}
+
+	initPath := ""
+	if globalBinding != nil {
+		initPath = globalBinding.DocRootPath
+	}
+	for _, r := range roots {
+		walk(r, globalBinding, initPath)
+	}
+	return globalSummary
 }
 
 // populateArchTreeRefDocCounts 一次性批量加载活跃参考文档与绑定，在内存中按祖先链 O(N) 一次 DFS 聚合各节点参考文档计数。

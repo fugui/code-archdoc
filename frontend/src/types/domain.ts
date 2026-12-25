@@ -381,6 +381,17 @@ export interface ArchTreeStatsVO {
   blocked_doc_count: number;
 }
 
+export interface ArchNodeDocRepoSummaryVO {
+  repo_id: number;
+  repo_name: string;
+  effective_branch: string;
+  doc_root_path: string;
+  is_inherited: boolean;
+  sync_mode: DocRepoSyncMode;
+  last_sync_status: DocRepoSyncStatus;
+  last_synced_count: number;
+}
+
 export interface ArchTreeNodeVO {
   id: number;
   identifier: string;
@@ -400,6 +411,7 @@ export interface ArchTreeNodeVO {
   stats: ArchTreeStatsVO;
   direct_ref_doc_count?: number;
   inherited_ref_doc_count?: number;
+  doc_repo?: ArchNodeDocRepoSummaryVO | null;
   /** @deprecated 由 scope 替代，固定返回 [] */
   scopes: RepoScopeCoverageVO[];
   children: ArchTreeNodeVO[];
@@ -409,6 +421,7 @@ export interface ArchTreeResponse {
   summary: ArchTreeSummaryVO;
   products?: ArchProductOptionVO[];
   subsystems: ArchSubsystemOptionVO[];
+  global_doc_repo?: ArchNodeDocRepoSummaryVO | null;
   nodes: ArchTreeNodeVO[];
   /** @deprecated 由 /repos?arch_binding=unbound_repo 承接，固定返回 [] */
   unassigned_scopes: RepoScopeCoverageVO[];
@@ -1119,6 +1132,12 @@ export interface RefDocBindingVO {
   can_manage_binding?: boolean;
 }
 
+export type RefDocOrigin = 'manual' | 'git_synced';
+export type DocRepoSyncMode = 'git_ssot' | 'platform_mr';
+export type DocRepoRole = 'docs_only' | 'mixed';
+export type DocRepoSyncStatus = 'never' | 'success' | 'failed';
+export type GitAuthSource = 'repo_override' | 'platform_default' | 'none';
+
 export interface ReferenceDocSummaryVO {
   id: number;
   title: string;
@@ -1133,6 +1152,16 @@ export interface ReferenceDocSummaryVO {
   estimated_tokens: number;
   status: RefDocStatus;
   binding_count: number;
+  origin?: RefDocOrigin;
+  source_repo_id?: number | null;
+  source_repo_name?: string;
+  source_ref?: string;
+  source_path?: string;
+  source_commit_sha?: string;
+  last_synced_at?: string | null;
+  last_mr_url?: string;
+  last_mr_iid?: number;
+  last_mr_branch?: string;
   can_edit: boolean;
   updated_at: string;
 }
@@ -1163,6 +1192,16 @@ export interface ReferenceDocDetailVO {
   declared_terms: string[];
   content_md: string;
   bindings: RefDocBindingVO[];
+  origin?: RefDocOrigin;
+  source_repo_id?: number | null;
+  source_repo_name?: string;
+  source_ref?: string;
+  source_path?: string;
+  source_commit_sha?: string;
+  last_synced_at?: string | null;
+  last_mr_url?: string;
+  last_mr_iid?: number;
+  last_mr_branch?: string;
   can_edit: boolean;
   created_by: number;
   updated_by: number;
@@ -1186,8 +1225,163 @@ export interface EffectiveRefDocVO {
   source_scope_label: string;
   inherit_to_children: boolean;
   doc_type_slugs: string[];
+  origin?: RefDocOrigin;
+  source_repo_id?: number | null;
+  source_repo_name?: string;
+  source_ref?: string;
+  source_path?: string;
+  source_commit_sha?: string;
+  last_synced_at?: string | null;
+  last_mr_url?: string;
+  last_mr_iid?: number;
+  last_mr_branch?: string;
   can_edit: boolean;
   can_unbind: boolean;
+}
+
+export interface ScopeDocRepoBindingVO {
+  id: number;
+  scope_key: string;
+  scope_level: RefDocScopeLevel;
+  scope_label: string;
+  arch_element_id?: number | null;
+  repo_id: number;
+  repo_name: string;
+  repo_url: string;
+  repo_http_url: string;
+  repo_project_id: string;
+  doc_root_path: string;
+  branch: string;
+  effective_branch: string;
+  sync_mode: DocRepoSyncMode;
+  repo_role: DocRepoRole;
+  auto_index: boolean;
+  last_sync_status: DocRepoSyncStatus;
+  last_synced_commit: string;
+  last_synced_at?: string | null;
+  last_sync_error?: string;
+  last_synced_count: number;
+  auth_source: GitAuthSource;
+  can_edit: boolean;
+  updated_at: string;
+}
+
+export interface EffectiveDocRepoVO {
+  configured: boolean;
+  is_inherited: boolean;
+  scope_key: string;
+  scope_level: RefDocScopeLevel;
+  scope_label: string;
+  source_scope_key?: string;
+  source_scope_level?: RefDocScopeLevel;
+  source_scope_label?: string;
+  repo_id?: number;
+  repo_name?: string;
+  repo_url?: string;
+  repo_http_url?: string;
+  project_id?: string;
+  doc_root_path: string;
+  effective_root_path: string;
+  branch?: string;
+  effective_branch?: string;
+  sync_mode?: DocRepoSyncMode;
+  repo_role?: DocRepoRole;
+  auto_index: boolean;
+  last_sync_status?: DocRepoSyncStatus;
+  last_synced_commit?: string;
+  last_synced_at?: string | null;
+  last_sync_error?: string;
+  last_synced_count: number;
+  auth_source: GitAuthSource;
+  write_auth_ready: boolean;
+  can_configure: boolean;
+  can_sync: boolean;
+  has_explicit_binding: boolean;
+}
+
+export interface CandidateDocRepoVO {
+  id: number;
+  name: string;
+  project_id: string;
+  url: string;
+  http_url: string;
+  branch: string;
+  has_repo_auth: boolean;
+  auth_source: GitAuthSource;
+  is_docs_only: boolean;
+  can_manage_auth: boolean;
+}
+
+export interface RepoGitAuthVO {
+  id: number;
+  repo_id: number;
+  repo_name: string;
+  project_id: string;
+  provider_type: string;
+  base_url_override: string;
+  project_id_override: string;
+  token_masked: string;
+  has_token: boolean;
+  auth_note: string;
+  is_enabled: boolean;
+  updated_at: string;
+}
+
+export interface GitAuthOverviewVO {
+  platform_configured: boolean;
+  platform_base_url: string;
+  platform_token_masked: string;
+  has_platform_token: boolean;
+  repo_overrides: RepoGitAuthVO[];
+}
+
+export interface GitAuthTestResultVO {
+  repo_id: number;
+  reachable: boolean;
+  auth_source: GitAuthSource;
+  base_url: string;
+  project_id: string;
+  error_message?: string;
+}
+
+export interface DocRepoSkippedFileVO {
+  path: string;
+  reason: string;
+  code?: string;
+}
+
+export interface DocRepoSyncResultVO {
+  scope_key: string;
+  source_scope_key: string;
+  repo_id: number;
+  repo_name: string;
+  branch: string;
+  root_path: string;
+  commit_sha: string;
+  created_count: number;
+  updated_count: number;
+  unchanged_count: number;
+  archived_count: number;
+  skipped_files: DocRepoSkippedFileVO[];
+  indexed_docs: number;
+  index_warning?: string;
+  synced_at: string;
+}
+
+export interface SubmitRefDocMRResultVO {
+  doc_id: number;
+  repo_id: number;
+  repo_name: string;
+  source_branch: string;
+  target_branch: string;
+  target_path: string;
+  commit_id: string;
+  mr_iid: number;
+  mr_url: string;
+  mr_created: boolean;
+  auth_source: GitAuthSource;
+  redacted: boolean;
+  local_version?: number;
 }
 
 export type EffectiveRefDocItemVO = EffectiveRefDocVO;

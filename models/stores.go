@@ -2660,3 +2660,49 @@ func (s *ReferenceDocStore) PurgeDoc(ctx context.Context, docID uint) error {
 		return tx.Delete(&ReferenceDoc{}, docID).Error
 	})
 }
+
+func (s *ReferenceDocStore) FindByGitSource(ctx context.Context, sourceRepoID uint, sourcePath string) (*ReferenceDoc, error) {
+	var doc ReferenceDoc
+	err := s.db.WithContext(ctx).
+		Where("source_repo_id = ? AND source_path = ?", sourceRepoID, strings.TrimSpace(sourcePath)).
+		Order("id ASC").
+		First(&doc).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &doc, nil
+}
+
+func (s *ReferenceDocStore) ListGitSyncedByScope(ctx context.Context, ownerScopeKey string, sourceRepoID uint) ([]ReferenceDoc, error) {
+	var docs []ReferenceDoc
+	q := s.db.WithContext(ctx).
+		Where("origin = ? AND owner_scope_key = ?", RefDocOriginGitSynced, strings.TrimSpace(ownerScopeKey))
+	if sourceRepoID > 0 {
+		q = q.Where("source_repo_id = ?", sourceRepoID)
+	}
+	if err := q.Order("id ASC").Find(&docs).Error; err != nil {
+		return nil, err
+	}
+	return docs, nil
+}
+
+func (s *ReferenceDocStore) UpdateMRInfo(ctx context.Context, docID uint, mrURL string, mrIID int64, mrBranch string) error {
+	res := s.db.WithContext(ctx).Model(&ReferenceDoc{}).
+		Where("id = ?", docID).
+		Updates(map[string]any{
+			"last_mr_url":    strings.TrimSpace(mrURL),
+			"last_mr_iid":    mrIID,
+			"last_mr_branch": strings.TrimSpace(mrBranch),
+			"updated_at":     time.Now(),
+		})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}

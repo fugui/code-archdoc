@@ -34,10 +34,20 @@ type ReferenceDoc struct {
 	EstimatedTokens    int            `gorm:"not null;default:0" json:"estimated_tokens"`
 	LineCount          int            `gorm:"not null;default:0" json:"line_count"`
 	Status             string         `gorm:"size:16;not null;default:'active';index" json:"status"` // active | archived
-	CreatedBy          uint           `gorm:"not null;index" json:"created_by"`
-	UpdatedBy          uint           `gorm:"not null" json:"updated_by"`
-	CreatedAt          time.Time      `json:"created_at"`
-	UpdatedAt          time.Time      `json:"updated_at"`
+	// ADR-12 Phase 1（M18）：Git 文档仓溯源与最近 MR 信息
+	Origin          string     `gorm:"column:origin;size:20;not null;default:'manual';index" json:"origin"` // manual | git_synced
+	SourceRepoID    *uint      `gorm:"column:source_repo_id;index" json:"source_repo_id"`
+	SourceRef       string     `gorm:"column:source_ref;size:128;not null;default:''" json:"source_ref"`
+	SourcePath      string     `gorm:"column:source_path;size:512;not null;default:''" json:"source_path"`
+	SourceCommitSHA string     `gorm:"column:source_commit_sha;size:64;not null;default:''" json:"source_commit_sha"`
+	LastSyncedAt    *time.Time `gorm:"column:last_synced_at" json:"last_synced_at"`
+	LastMRURL       string     `gorm:"column:last_mr_url;size:512;not null;default:''" json:"last_mr_url"`
+	LastMRIID       int64      `gorm:"column:last_mr_iid;not null;default:0" json:"last_mr_iid"`
+	LastMRBranch    string     `gorm:"column:last_mr_branch;size:160;not null;default:''" json:"last_mr_branch"`
+	CreatedBy       uint       `gorm:"not null;index" json:"created_by"`
+	UpdatedBy       uint       `gorm:"not null" json:"updated_by"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
 func (ReferenceDoc) TableName() string { return config.TablePrefix + "reference_docs" }

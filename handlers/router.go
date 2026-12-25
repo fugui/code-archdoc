@@ -28,6 +28,7 @@ type AppHandlers struct {
 	metricsSvc *services.QualityMetricsService
 	reaperSvc  *services.ResourceReaper
 	refDocSvc  *services.RefDocService
+	docRepoSvc *services.DocRepoService
 }
 
 // NewAppHandlers 构造处理器聚合对象。
@@ -86,6 +87,12 @@ func (h *AppHandlers) WithBranchService(branchSvc *services.BranchService) *AppH
 // WithRefDocService 注入架构参考文档管理与四层继承解析服务（M16 / ADR-10）。
 func (h *AppHandlers) WithRefDocService(refDocSvc *services.RefDocService) *AppHandlers {
 	h.refDocSvc = refDocSvc
+	return h
+}
+
+// WithDocRepoService 注入作用域文档仓绑定、双轨凭据与参考文档 Git 同步/提 MR 服务（M18 / ADR-12 Phase 1）。
+func (h *AppHandlers) WithDocRepoService(docRepoSvc *services.DocRepoService) *AppHandlers {
+	h.docRepoSvc = docRepoSvc
 	return h
 }
 
@@ -159,6 +166,19 @@ func (h *AppHandlers) RegisterRoutes(r *gin.Engine, authDB *gorm.DB) {
 			protected.POST("/ref-docs/:id/bindings", h.CreateRefDocBinding)
 			protected.PATCH("/ref-docs/:id/bindings/:binding_id", h.UpdateRefDocBinding)
 			protected.DELETE("/ref-docs/:id/bindings/:binding_id", h.DeleteRefDocBinding)
+		}
+		if h.docRepoSvc != nil {
+			protected.GET("/doc-repos", h.ListScopeDocRepos)
+			protected.GET("/doc-repos/effective", h.GetEffectiveDocRepo)
+			protected.GET("/doc-repos/candidates", h.ListCandidateDocRepos)
+			protected.PUT("/doc-repos/binding", h.UpsertScopeDocRepo)
+			protected.DELETE("/doc-repos/binding", h.DeleteScopeDocRepo)
+			protected.POST("/doc-repos/sync", h.SyncScopeDocRepo)
+			protected.GET("/git-auth/repos", h.GetGitAuthOverview)
+			protected.PUT("/git-auth/repos/:repo_id", h.UpsertRepoGitAuth)
+			protected.DELETE("/git-auth/repos/:repo_id", h.DeleteRepoGitAuth)
+			protected.POST("/git-auth/repos/:repo_id/test", h.TestRepoGitAuth)
+			protected.POST("/ref-docs/:id/submit-mr", h.SubmitRefDocMR)
 		}
 
 		// 域 2：可管理文档类型注册表 W1 只读查询 (F-03)

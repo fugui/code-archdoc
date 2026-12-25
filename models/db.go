@@ -15,7 +15,7 @@ import (
 // DB 模块全局 GORM 数据库连接句柄（仅限 main.go 与 handlers 认证/审计兼容使用；pkg/ 与 services/ 严禁直接访问）
 var DB *gorm.DB
 
-// AllOwnModels 按基础域到关联域的依赖顺序返回本模块全部 22 张自有 archdoc_* GORM 模型。
+// AllOwnModels 按基础域到关联域的依赖顺序返回本模块全部 24 张自有 archdoc_* GORM 模型。
 func AllOwnModels() []any {
 	return []any{
 		&DocType{},
@@ -40,6 +40,8 @@ func AllOwnModels() []any {
 		&QualityMetric{},
 		&ReferenceDoc{},
 		&ReferenceDocBinding{},
+		&ScopeDocRepoBinding{},
+		&RepoGitAuth{},
 	}
 }
 
@@ -56,7 +58,7 @@ func InitDB() error {
 	return SetupWithDB(db)
 }
 
-// SetupWithDB 使用外部注入的 *gorm.DB 仅迁移 20 张 archdoc_* 自有表，并平滑升级历史模型配置表结构。
+// SetupWithDB 使用外部注入的 *gorm.DB 仅迁移 24 张 archdoc_* 自有表，并平滑升级历史模型配置表结构。
 func SetupWithDB(db *gorm.DB) error {
 	DB = db
 

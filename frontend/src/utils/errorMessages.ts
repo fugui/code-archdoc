@@ -124,6 +124,27 @@ export function formatApiError(err: unknown, fallback = '操作失败，请稍�
           code: err.code,
           status: err.status,
         };
+      case 'DOC_REPO_NOT_CONFIGURED':
+        return {
+          title: '尚未配置文档仓',
+          message: err.rawMessage || '当前架构作用域及其上级均未绑定 Git 文档仓，请先在参考文档抽屉中配置。',
+          code: err.code,
+          status: err.status,
+        };
+      case 'GIT_AUTH_NOT_CONFIGURED':
+        return {
+          title: '未配置 CodeArts 写授权',
+          message: err.rawMessage || '请先配置平台统一 CodeArts Token，或在「运行与存储运维」中为目标仓库绑定独立授权。',
+          code: err.code,
+          status: err.status,
+        };
+      case 'GIT_PROVIDER_ERROR':
+        return {
+          title: 'CodeArts 平台接口异常',
+          message: err.rawMessage || '调用 CodeArts 建分支、提交或创建 MR 接口失败，请检查 Token 权限与网络连通性。',
+          code: err.code,
+          status: err.status,
+        };
       case 'FORBIDDEN':
         return {
           title: '操作权限不足',

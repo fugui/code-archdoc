@@ -112,19 +112,29 @@ type RefDocListQuery struct {
 
 // ReferenceDocSummaryVO 参考文档列表视图对象。
 type ReferenceDocSummaryVO struct {
-	ID              uint      `json:"id"`
-	Title           string    `json:"title"`
-	DocKind         string    `json:"doc_kind"`
-	Description     string    `json:"description"`
-	OwnerScopeKey   string    `json:"owner_scope_key"`
-	OwnerScopeLevel string    `json:"owner_scope_level"`
-	OwnerScopeLabel string    `json:"owner_scope_label"`
-	CurrentVersion  int       `json:"current_version"`
-	EstimatedTokens int       `json:"estimated_tokens"`
-	Status          string    `json:"status"`
-	BindingCount    int       `json:"binding_count"`
-	CanEdit         bool      `json:"can_edit"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	ID              uint       `json:"id"`
+	Title           string     `json:"title"`
+	DocKind         string     `json:"doc_kind"`
+	Description     string     `json:"description"`
+	OwnerScopeKey   string     `json:"owner_scope_key"`
+	OwnerScopeLevel string     `json:"owner_scope_level"`
+	OwnerScopeLabel string     `json:"owner_scope_label"`
+	CurrentVersion  int        `json:"current_version"`
+	EstimatedTokens int        `json:"estimated_tokens"`
+	Status          string     `json:"status"`
+	BindingCount    int        `json:"binding_count"`
+	Origin          string     `json:"origin"`
+	SourceRepoID    *uint      `json:"source_repo_id,omitempty"`
+	SourceRepoName  string     `json:"source_repo_name,omitempty"`
+	SourceRef       string     `json:"source_ref,omitempty"`
+	SourcePath      string     `json:"source_path,omitempty"`
+	SourceCommitSHA string     `json:"source_commit_sha,omitempty"`
+	LastSyncedAt    *time.Time `json:"last_synced_at,omitempty"`
+	LastMRURL       string     `json:"last_mr_url,omitempty"`
+	LastMRIID       int64      `json:"last_mr_iid,omitempty"`
+	LastMRBranch    string     `json:"last_mr_branch,omitempty"`
+	CanEdit         bool       `json:"can_edit"`
+	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
 // ReferenceDocListResponse 分页响应。
@@ -179,6 +189,16 @@ type ReferenceDocDetailVO struct {
 	DeclaredTerms     []string             `json:"declared_terms"`
 	ContentMD         string               `json:"content_md"`
 	Bindings          []RefDocBindingVO    `json:"bindings"`
+	Origin            string               `json:"origin"`
+	SourceRepoID      *uint                `json:"source_repo_id,omitempty"`
+	SourceRepoName    string               `json:"source_repo_name,omitempty"`
+	SourceRef         string               `json:"source_ref,omitempty"`
+	SourcePath        string               `json:"source_path,omitempty"`
+	SourceCommitSHA   string               `json:"source_commit_sha,omitempty"`
+	LastSyncedAt      *time.Time           `json:"last_synced_at,omitempty"`
+	LastMRURL         string               `json:"last_mr_url,omitempty"`
+	LastMRIID         int64                `json:"last_mr_iid,omitempty"`
+	LastMRBranch      string               `json:"last_mr_branch,omitempty"`
 	CanEdit           bool                 `json:"can_edit"`
 	CreatedBy         uint                 `json:"created_by"`
 	UpdatedBy         uint                 `json:"updated_by"`
@@ -203,6 +223,16 @@ type EffectiveRefDocItemVO struct {
 	SourceScopeLabel    string               `json:"source_scope_label"`
 	InheritToChildren   bool                 `json:"inherit_to_children"`
 	DocTypeSlugs        []string             `json:"doc_type_slugs"`
+	Origin              string               `json:"origin"`
+	SourceRepoID        *uint                `json:"source_repo_id,omitempty"`
+	SourceRepoName      string               `json:"source_repo_name,omitempty"`
+	SourceRef           string               `json:"source_ref,omitempty"`
+	SourcePath          string               `json:"source_path,omitempty"`
+	SourceCommitSHA     string               `json:"source_commit_sha,omitempty"`
+	LastSyncedAt        *time.Time           `json:"last_synced_at,omitempty"`
+	LastMRURL           string               `json:"last_mr_url,omitempty"`
+	LastMRIID           int64                `json:"last_mr_iid,omitempty"`
+	LastMRBranch        string               `json:"last_mr_branch,omitempty"`
 	CanEdit             bool                 `json:"can_edit"`
 	CanUnbind           bool                 `json:"can_unbind"`
 }
@@ -914,6 +944,16 @@ func (s *RefDocService) ListRefDocs(ctx context.Context, query RefDocListQuery, 
 	for i := range docs {
 		d := &docs[i]
 		canEdit, _ := s.checkDocOwnerWritePermission(ctx, user, d)
+		srcRepoName := ""
+		if d.SourceRepoID != nil && labels != nil {
+			if r, ok := labels.repoByID[*d.SourceRepoID]; ok {
+				srcRepoName = r.Name
+			}
+		}
+		origin := d.Origin
+		if origin == "" {
+			origin = models.RefDocOriginManual
+		}
 		items = append(items, ReferenceDocSummaryVO{
 			ID:              d.ID,
 			Title:           d.Title,
@@ -926,6 +966,16 @@ func (s *RefDocService) ListRefDocs(ctx context.Context, query RefDocListQuery, 
 			EstimatedTokens: d.EstimatedTokens,
 			Status:          d.Status,
 			BindingCount:    len(bindingsMap[d.ID]),
+			Origin:          origin,
+			SourceRepoID:    d.SourceRepoID,
+			SourceRepoName:  srcRepoName,
+			SourceRef:       d.SourceRef,
+			SourcePath:      d.SourcePath,
+			SourceCommitSHA: d.SourceCommitSHA,
+			LastSyncedAt:    d.LastSyncedAt,
+			LastMRURL:       d.LastMRURL,
+			LastMRIID:       d.LastMRIID,
+			LastMRBranch:    d.LastMRBranch,
 			CanEdit:         canEdit,
 			UpdatedAt:       d.UpdatedAt,
 		})
@@ -1399,6 +1449,16 @@ func (s *RefDocService) ResolveEffectiveRefDocs(
 			canUnbind, _ = s.checkBindingWritePermission(ctx, user, p.binding)
 		}
 
+		srcRepoName := ""
+		if p.doc.SourceRepoID != nil && labels != nil {
+			if r, ok := labels.repoByID[*p.doc.SourceRepoID]; ok {
+				srcRepoName = r.Name
+			}
+		}
+		origin := p.doc.Origin
+		if origin == "" {
+			origin = models.RefDocOriginManual
+		}
 		items = append(items, EffectiveRefDocItemVO{
 			DocID:               p.doc.ID,
 			BindingID:           p.binding.ID,
@@ -1415,6 +1475,16 @@ func (s *RefDocService) ResolveEffectiveRefDocs(
 			SourceScopeLabel:    srcLabel,
 			InheritToChildren:   p.binding.InheritToChildren,
 			DocTypeSlugs:        nonNilStrings(p.slugs),
+			Origin:              origin,
+			SourceRepoID:        p.doc.SourceRepoID,
+			SourceRepoName:      srcRepoName,
+			SourceRef:           p.doc.SourceRef,
+			SourcePath:          p.doc.SourcePath,
+			SourceCommitSHA:     p.doc.SourceCommitSHA,
+			LastSyncedAt:        p.doc.LastSyncedAt,
+			LastMRURL:           p.doc.LastMRURL,
+			LastMRIID:           p.doc.LastMRIID,
+			LastMRBranch:        p.doc.LastMRBranch,
 			CanEdit:             canEdit,
 			CanUnbind:           canUnbind,
 		})
@@ -1553,6 +1623,16 @@ func (s *RefDocService) buildDetailVO(
 		})
 	}
 
+	srcRepoName := ""
+	if doc.SourceRepoID != nil && labels != nil {
+		if r, ok := labels.repoByID[*doc.SourceRepoID]; ok {
+			srcRepoName = r.Name
+		}
+	}
+	origin := doc.Origin
+	if origin == "" {
+		origin = models.RefDocOriginManual
+	}
 	return &ReferenceDocDetailVO{
 		ID:                doc.ID,
 		Title:             doc.Title,
@@ -1579,6 +1659,16 @@ func (s *RefDocService) buildDetailVO(
 		DeclaredTerms:     terms,
 		ContentMD:         contentMD,
 		Bindings:          bindingVOs,
+		Origin:            origin,
+		SourceRepoID:      doc.SourceRepoID,
+		SourceRepoName:    srcRepoName,
+		SourceRef:         doc.SourceRef,
+		SourcePath:        doc.SourcePath,
+		SourceCommitSHA:   doc.SourceCommitSHA,
+		LastSyncedAt:      doc.LastSyncedAt,
+		LastMRURL:         doc.LastMRURL,
+		LastMRIID:         doc.LastMRIID,
+		LastMRBranch:      doc.LastMRBranch,
 		CanEdit:           canEdit,
 		CreatedBy:         doc.CreatedBy,
 		UpdatedBy:         doc.UpdatedBy,

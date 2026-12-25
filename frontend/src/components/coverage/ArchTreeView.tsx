@@ -8,6 +8,7 @@ import {
   FileCode,
   Folder,
   FolderOpen,
+  GitBranch,
   Layers,
   Loader2,
 } from 'lucide-react';
@@ -209,6 +210,22 @@ export const ArchTreeView: React.FC<ArchTreeViewProps> = ({
                             <BookOpen size={12} />
                             <span>{formatArchNodeRefDocBadgeText(node) || '参考文档'}</span>
                           </button>
+                        )}
+                        {node.doc_repo && (
+                          <span
+                            className={`code-badge ${
+                              node.doc_repo.is_inherited ? 'code-badge--muted' : 'code-badge--info'
+                            }`}
+                            title={`文档仓：${node.doc_repo.repo_name} (${node.doc_repo.effective_branch}) ${
+                              node.doc_repo.doc_root_path ? '/' + node.doc_repo.doc_root_path : ''
+                            }${node.doc_repo.is_inherited ? ' [继承]' : ''}`}
+                          >
+                            <GitBranch size={11} />
+                            <span>
+                              {node.doc_repo.repo_name}
+                              {node.doc_repo.is_inherited ? ' (继承)' : ''}
+                            </span>
+                          </span>
                         )}
                       </div>
                     </td>

@@ -6,7 +6,9 @@ import {
   BookOpen,
   Check,
   Edit3,
+  ExternalLink,
   FileCode2,
+  GitPullRequest,
   History,
   Link2,
   Loader2,
@@ -29,6 +31,7 @@ import {
 } from '../api/refDocs';
 import { listDocTypes } from '../api/repos';
 import RefDocConflictMergeModal from '../components/refdoc/RefDocConflictMergeModal';
+import SubmitRefDocMRModal from '../components/refdoc/SubmitRefDocMRModal';
 import RefDocRefinePanel, {
   type RefDocMemoryTurn,
 } from '../components/refdoc/RefDocRefinePanel';
@@ -154,6 +157,7 @@ export const RefDocStudioPage: React.FC = () => {
   } | null>(null);
 
   // 409 版本冲突弹窗状态
+  const [mrModalOpen, setMrModalOpen] = useState<boolean>(false);
   const [conflictModal, setConflictModal] = useState<{
     open: boolean;
     serverVersion: number;
@@ -777,7 +781,18 @@ export const RefDocStudioPage: React.FC = () => {
 
               <button
                 type="button"
-                className="btn btn-primary btn-small"
+                className={`btn btn-small ${doc.origin === 'git_synced' ? 'btn-primary' : 'btn-secondary'}`}
+                disabled={saving}
+                onClick={() => setMrModalOpen(true)}
+                title="将当前精修内容以机器人分支提交 MR 到对应文档仓"
+              >
+                <GitPullRequest size={13} />
+                <span>提交 MR 到文档仓</span>
+              </button>
+
+              <button
+                type="button"
+                className={`btn btn-small ${doc.origin === 'git_synced' ? 'btn-secondary' : 'btn-primary'}`}
                 disabled={saving || !hasAnyDirty}
                 onClick={() => void handleSaveAll()}
               >
@@ -788,6 +803,18 @@ export const RefDocStudioPage: React.FC = () => {
                     : '保存元信息'}
                 </span>
               </button>
+              {doc.last_mr_url && (
+                <a
+                  href={doc.last_mr_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="code-archdoc-refdoc-link"
+                  title={`最近 MR 分支：${doc.last_mr_branch || ''}`}
+                >
+                  <ExternalLink size={12} />
+                  <span>MR !{doc.last_mr_iid}</span>
+                </a>
+              )}
             </>
           )}
 
@@ -1313,6 +1340,30 @@ export const RefDocStudioPage: React.FC = () => {
           </aside>
         )}
       </div>
+
+      {/* 提交 MR 到文档仓弹窗 */}
+      <SubmitRefDocMRModal
+        open={mrModalOpen}
+        doc={doc}
+        draftContent={draftContent}
+        hasContentDirty={hasContentDirty}
+        onClose={() => setMrModalOpen(false)}
+        onSubmitted={(res) => {
+          setDoc((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  last_mr_url: res.mr_url,
+                  last_mr_iid: res.mr_iid,
+                  last_mr_branch: res.source_branch,
+                }
+              : prev,
+          );
+          if (res.local_version && res.local_version > doc.current_version) {
+            void fetchDoc();
+          }
+        }}
+      />
 
       {/* 409 VERSION_CONFLICT 合并冲突弹窗 */}
       <RefDocConflictMergeModal

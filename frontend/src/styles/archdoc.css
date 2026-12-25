@@ -1524,3 +1524,152 @@ body {
   color: var(--color-text-primary);
   line-height: 1.6;
 }
+
+/* ── ADR-12 Phase 1（M18）：作用域文档仓、表单与提 MR 弹窗样式 ── */
+
+.code-archdoc-docrepo-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.65rem 1.25rem;
+  border-bottom: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-muted);
+  font-size: 0.8rem;
+  color: var(--color-text-primary);
+}
+
+.code-archdoc-docrepo-bar-info {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.code-archdoc-docrepo-bar-info > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.code-archdoc-docrepo-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-top: 0.35rem;
+  font-size: 0.74rem;
+  color: var(--color-text-muted);
+}
+
+.code-archdoc-docrepo-card-meta code {
+  font-family: var(--font-family-mono);
+  word-break: break-all;
+}
+
+.code-archdoc-docrepo-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.code-archdoc-form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.code-archdoc-form-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.code-archdoc-form-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.code-archdoc-form-select {
+  width: 100%;
+  min-height: 36px;
+  padding: 0.4rem 0.65rem;
+}
+
+.code-archdoc-form-hint {
+  font-size: 0.74rem;
+  color: var(--color-text-muted);
+  line-height: 1.45;
+}
+
+.code-archdoc-checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.82rem;
+  color: var(--color-text-primary);
+  cursor: pointer;
+}
+
+.code-archdoc-docrepo-warn-check {
+  padding: 0.6rem 0.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-warning);
+  background: var(--color-bg-muted);
+  color: var(--color-warning);
+}
+
+.code-archdoc-docrepo-inherit-note {
+  padding: 0.65rem 0.85rem;
+  border-radius: var(--radius-md);
+  background: var(--color-bg-muted);
+  border: 1px solid var(--color-border-subtle);
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+}
+
+.code-archdoc-docrepo-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  width: 100%;
+}
+
+.code-archdoc-docrepo-result {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  font-size: 0.88rem;
+  line-height: 1.6;
+  color: var(--color-text-primary);
+}
+
+.code-archdoc-docrepo-result-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.75rem 0.9rem;
+  border-radius: var(--radius-md);
+  background: var(--color-bg-muted);
+  border: 1px solid var(--color-border-subtle);
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+}
+
+.code-archdoc-danger-text {
+  color: var(--color-danger);
+}
+
+@media (max-width: 640px) {
+  .code-archdoc-form-row {
+    grid-template-columns: 1fr;
+  }
+}

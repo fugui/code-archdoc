@@ -7,9 +7,11 @@ import {
   Edit3,
   ExternalLink,
   FilePlus2,
+  GitBranch,
   Link2,
   Loader2,
   Plus,
+  RefreshCw,
   RotateCcw,
   Trash2,
   Unlink,
@@ -17,6 +19,7 @@ import {
 } from 'lucide-react';
 import { Drawer, EmptyState, useConfirm, useToast } from '@code/common';
 import { useModuleUser } from '../../context/ModuleUserContext';
+import { getEffectiveDocRepo, syncScopeDocRepo } from '../../api/docRepos';
 import {
   createRefDoc,
   createRefDocBinding,
@@ -30,6 +33,7 @@ import {
 import type {
   ArchTreeNodeVO,
   DocTypeSummaryVO,
+  EffectiveDocRepoVO,
   EffectiveRefDocVO,
   EffectiveRefDocsResponse,
   RefDocKind,
@@ -46,6 +50,7 @@ import {
 } from '../../utils/refDocUtils';
 import { buildRefDocStudioPath } from '../../utils/urlQuery';
 import SectionMarkdownRenderer from '../studio/SectionMarkdownRenderer';
+import DocRepoConfigModal from './DocRepoConfigModal';
 
 export type RefDocDrawerTarget =
   | { mode: 'system'; label: string }
@@ -86,6 +91,9 @@ export const RefDocDrawer: React.FC<RefDocDrawerProps> = ({
   const [loading, setLoading] = useState<boolean>(false);
   const [effectiveData, setEffectiveData] = useState<EffectiveRefDocsResponse | null>(null);
   const [systemDocs, setSystemDocs] = useState<ReferenceDocSummaryVO[]>([]);
+  const [effectiveDocRepo, setEffectiveDocRepo] = useState<EffectiveDocRepoVO | null>(null);
+  const [docRepoModalOpen, setDocRepoModalOpen] = useState<boolean>(false);
+  const [syncingDocRepo, setSyncingDocRepo] = useState<boolean>(false);
 
   // Detail / Edit state
   const [detailDoc, setDetailDoc] = useState<ReferenceDocDetailVO | null>(null);
@@ -165,6 +173,19 @@ export const RefDocDrawer: React.FC<RefDocDrawerProps> = ({
     }
   }, [target, scopeMeta, showToast]);
 
+  const loadDocRepo = useCallback(async () => {
+    if (!scopeMeta) return;
+    try {
+      const effRepo = await getEffectiveDocRepo({
+        scope_level: scopeMeta.scopeLevel,
+        arch_element_id: scopeMeta.archElementID,
+      });
+      setEffectiveDocRepo(effRepo);
+    } catch {
+      setEffectiveDocRepo(null);
+    }
+  }, [scopeMeta]);
+
   useEffect(() => {
     if (!open || !target) return;
     setViewMode('list');
@@ -173,7 +194,32 @@ export const RefDocDrawer: React.FC<RefDocDrawerProps> = ({
     setCreateConfirmRedact(false);
     setEditConfirmRedact(false);
     void loadList();
-  }, [open, target, loadList]);
+    void loadDocRepo();
+  }, [open, target, loadList, loadDocRepo]);
+
+  const handleSyncFromGit = async () => {
+    if (!scopeMeta) return;
+    setSyncingDocRepo(true);
+    try {
+      const res = await syncScopeDocRepo({
+        scope_level: scopeMeta.scopeLevel,
+        arch_element_id: scopeMeta.archElementID,
+      });
+      const skipNote = res.skipped_files.length > 0 ? `，跳过 ${res.skipped_files.length} 个文件` : '';
+      showToast(
+        `Git 同步完成（${res.branch}@${res.commit_sha.slice(0, 7)}）：新增 ${res.created_count} / 更新 ${res.updated_count} / 不变 ${res.unchanged_count} / 归档 ${res.archived_count}${skipNote}`,
+        'success',
+      );
+      await loadList();
+      await loadDocRepo();
+      onChanged();
+    } catch (err: unknown) {
+      const formatted = formatApiError(err, '从 Git 同步文档失败');
+      showToast(`${formatted.title}：${formatted.message}`, 'error');
+    } finally {
+      setSyncingDocRepo(false);
+    }
+  };
 
   const openDetail = async (docId: number, version?: number) => {
     setViewMode('detail');
@@ -425,6 +471,60 @@ export const RefDocDrawer: React.FC<RefDocDrawerProps> = ({
       }
     >
 
+        <div className="code-archdoc-docrepo-bar">
+          <div className="code-archdoc-docrepo-bar-info">
+            <GitBranch size={14} />
+            {effectiveDocRepo?.configured ? (
+              <span>
+                <strong>{effectiveDocRepo.repo_name}</strong>
+                <span className="text-muted"> · {effectiveDocRepo.effective_branch}</span>
+                {effectiveDocRepo.effective_root_path && (
+                  <code className="code-archdoc-mono">/{effectiveDocRepo.effective_root_path}</code>
+                )}
+                {effectiveDocRepo.is_inherited && (
+                  <span className="code-badge code-badge--muted">
+                    继承自 {effectiveDocRepo.source_scope_label}
+                  </span>
+                )}
+                {effectiveDocRepo.last_sync_status === 'success' && effectiveDocRepo.last_synced_commit && (
+                  <span className="code-badge code-badge--success">
+                    {effectiveDocRepo.last_synced_commit.slice(0, 7)}
+                  </span>
+                )}
+                {effectiveDocRepo.last_sync_status === 'failed' && (
+                  <span className="code-badge code-badge--danger" title={effectiveDocRepo.last_sync_error}>
+                    同步失败
+                  </span>
+                )}
+              </span>
+            ) : (
+              <span className="text-muted">尚未绑定 Git 文档仓（可配置仓库用于存档、拉取与提 MR）</span>
+            )}
+          </div>
+          <div className="flex-center gap-xs">
+            {effectiveDocRepo?.can_sync && effectiveDocRepo.configured && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-small"
+                disabled={syncingDocRepo}
+                onClick={() => void handleSyncFromGit()}
+              >
+                <RefreshCw size={12} className={syncingDocRepo ? 'code-archdoc-spin' : ''} />
+                <span>从 Git 同步</span>
+              </button>
+            )}
+            {effectiveDocRepo?.can_configure && (
+              <button
+                type="button"
+                className="code-archdoc-ghost-btn"
+                onClick={() => setDocRepoModalOpen(true)}
+              >
+                <span>{effectiveDocRepo.has_explicit_binding ? '管理文档仓' : '配置文档仓'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
         <div className="code-archdoc-refdoc-toolbar">
           {viewMode !== 'list' ? (
             <button
@@ -496,12 +596,33 @@ export const RefDocDrawer: React.FC<RefDocDrawerProps> = ({
                         <span className="code-badge code-badge--info">
                           {formatRefDocTokenBadge(d.estimated_tokens)}
                         </span>
+                        {d.origin === 'git_synced' && (
+                          <span className="code-badge code-badge--primary" title={d.source_path}>
+                            Git 同步
+                          </span>
+                        )}
                         {d.status === 'archived' && (
                           <span className="code-badge code-badge--warning">已归档</span>
                         )}
                       </div>
                     </div>
                     {d.summary_md && <p className="code-archdoc-refdoc-summary">{d.summary_md}</p>}
+                    {(d.source_path || d.last_mr_url) && (
+                      <div className="code-archdoc-docrepo-card-meta">
+                        {d.source_path && (
+                          <code>
+                            {d.source_repo_name ? `${d.source_repo_name}:` : ''}
+                            {d.source_path}
+                            {d.source_commit_sha ? `@${d.source_commit_sha.slice(0, 7)}` : ''}
+                          </code>
+                        )}
+                        {d.last_mr_url && (
+                          <a href={d.last_mr_url} target="_blank" rel="noreferrer" className="code-archdoc-refdoc-link">
+                            <ExternalLink size={11} /> MR !{d.last_mr_iid}
+                          </a>
+                        )}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -539,6 +660,11 @@ export const RefDocDrawer: React.FC<RefDocDrawerProps> = ({
                             {it.is_home && (
                               <span className="code-badge code-badge--primary">主归属</span>
                             )}
+                            {it.origin === 'git_synced' && (
+                              <span className="code-badge code-badge--success" title={it.source_path}>
+                                Git 同步
+                              </span>
+                            )}
                             {it.can_unbind && (
                               <button
                                 type="button"
@@ -554,6 +680,22 @@ export const RefDocDrawer: React.FC<RefDocDrawerProps> = ({
                         </div>
                         {it.summary_md && (
                           <p className="code-archdoc-refdoc-summary">{it.summary_md}</p>
+                        )}
+                        {(it.source_path || it.last_mr_url) && (
+                          <div className="code-archdoc-docrepo-card-meta">
+                            {it.source_path && (
+                              <code>
+                                {it.source_repo_name ? `${it.source_repo_name}:` : ''}
+                                {it.source_path}
+                                {it.source_commit_sha ? `@${it.source_commit_sha.slice(0, 7)}` : ''}
+                              </code>
+                            )}
+                            {it.last_mr_url && (
+                              <a href={it.last_mr_url} target="_blank" rel="noreferrer" className="code-archdoc-refdoc-link">
+                                <ExternalLink size={11} /> MR !{it.last_mr_iid}
+                              </a>
+                            )}
+                          </div>
                         )}
                       </div>
                     ))}
@@ -985,6 +1127,18 @@ export const RefDocDrawer: React.FC<RefDocDrawerProps> = ({
             ) : null
           )}
         </div>
+      <DocRepoConfigModal
+        open={docRepoModalOpen}
+        scopeLevel={scopeMeta.scopeLevel}
+        archElementId={scopeMeta.archElementID}
+        scopeLabel={scopeMeta.title}
+        currentEffective={effectiveDocRepo}
+        onClose={() => setDocRepoModalOpen(false)}
+        onSaved={() => {
+          void loadDocRepo();
+          onChanged();
+        }}
+      />
     </Drawer>
   );
 };

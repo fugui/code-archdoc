@@ -1028,6 +1028,15 @@ func (r *stubRefDocRepo) ListAllActiveDocsAndBindings(_ context.Context) ([]mode
 	return r.docs, r.bindings, nil
 }
 func (r *stubRefDocRepo) PurgeDoc(_ context.Context, _ uint) error { return nil }
+func (r *stubRefDocRepo) FindByGitSource(_ context.Context, _ uint, _ string) (*models.ReferenceDoc, error) {
+	return nil, models.ErrNotFound
+}
+func (r *stubRefDocRepo) ListGitSyncedByScope(_ context.Context, _ string, _ uint) ([]models.ReferenceDoc, error) {
+	return nil, nil
+}
+func (r *stubRefDocRepo) UpdateMRInfo(_ context.Context, _ uint, _ string, _ int64, _ string) error {
+	return nil
+}
 
 func TestChatAskAndRefineRefDocInjection_T_ADR10_13(t *testing.T) {
 	ctx := context.Background()

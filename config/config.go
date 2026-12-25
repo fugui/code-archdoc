@@ -249,11 +249,20 @@ func (s EmbeddingSection) IsEnabled() bool {
 	return strings.TrimSpace(s.BaseURL) != ""
 }
 
-// CodeArtsSection 定义内网 CodeArts（基于 GitLab v4 自研版）API 配置（ADR-14）
+// CodeArtsSection 定义内网 CodeArts（基于 GitLab v4 自研版）API 配置（ADR-12 / ADR-14）
 type CodeArtsSection struct {
-	BaseURL        string `yaml:"base_url"`        // 如 https://codearts.internal/api/v4（支持环境变量 CODEARTS_BASE_URL）
-	Token          string `yaml:"token"`           // Bot PRIVATE-TOKEN（支持环境变量 CODEARTS_TOKEN，严禁写入日志）
-	TimeoutSeconds int    `yaml:"timeout_seconds"` // 默认 30
+	BaseURL            string `yaml:"base_url"`             // 如 https://codearts.internal/api/v4（支持环境变量 CODEARTS_BASE_URL）
+	Token              string `yaml:"token"`                // 平台统一默认 Bot PRIVATE-TOKEN（支持环境变量 CODEARTS_TOKEN，严禁写入日志）
+	TokenEncryptionKey string `yaml:"token_encryption_key"` // 仓库级独立 Token AES-256-GCM 加密密钥（支持环境变量 CODEARTS_TOKEN_ENCRYPTION_KEY；留空回退 jwt_secret）
+	TimeoutSeconds     int    `yaml:"timeout_seconds"`      // 默认 30
+}
+
+// EffectiveTokenEncryptionSecret 返回仓库级 Git 授权 Token 的加密主密钥（优先使用显式配置，留空回退 jwt_secret）。
+func (s CodeArtsSection) EffectiveTokenEncryptionSecret(jwtSecret string) string {
+	if k := strings.TrimSpace(s.TokenEncryptionKey); k != "" {
+		return k
+	}
+	return strings.TrimSpace(jwtSecret)
 }
 
 // MCPSection 定义独立只读 MCP Server 运行配置（ADR-14）
@@ -467,14 +476,18 @@ func applyDefaults() error {
 		AppConfig.Embedding.BatchSize = 16
 	}
 
-	// CodeArts 配置默认值与环境变量覆盖（ADR-14）
+	// CodeArts 配置默认值与环境变量覆盖（ADR-12 / ADR-14）
 	if envURL := strings.TrimSpace(os.Getenv("CODEARTS_BASE_URL")); envURL != "" {
 		AppConfig.CodeArts.BaseURL = envURL
 	}
 	if envTok := strings.TrimSpace(os.Getenv("CODEARTS_TOKEN")); envTok != "" {
 		AppConfig.CodeArts.Token = envTok
 	}
+	if envEncKey := strings.TrimSpace(os.Getenv("CODEARTS_TOKEN_ENCRYPTION_KEY")); envEncKey != "" {
+		AppConfig.CodeArts.TokenEncryptionKey = envEncKey
+	}
 	AppConfig.CodeArts.BaseURL = strings.TrimSpace(AppConfig.CodeArts.BaseURL)
+	AppConfig.CodeArts.TokenEncryptionKey = strings.TrimSpace(AppConfig.CodeArts.TokenEncryptionKey)
 	if AppConfig.CodeArts.TimeoutSeconds <= 0 {
 		AppConfig.CodeArts.TimeoutSeconds = 30
 	}

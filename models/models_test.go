@@ -13,10 +13,10 @@ import (
 	"gorm.io/datatypes"
 )
 
-func TestAll22TablesPrefixAndAutoMigrate(t *testing.T) {
+func TestAll24TablesPrefixAndAutoMigrate(t *testing.T) {
 	ownModels := AllOwnModels()
-	if len(ownModels) != 22 {
-		t.Fatalf("期望自有 GORM 模型数量为 22，实际为 %d", len(ownModels))
+	if len(ownModels) != 24 {
+		t.Fatalf("期望自有 GORM 模型数量为 24，实际为 %d", len(ownModels))
 	}
 
 	seen := make(map[string]bool, len(ownModels))
@@ -478,5 +478,49 @@ func TestReferenceDocStoreOptimisticLockAndBindings(t *testing.T) {
 	}
 	if _, err := store.GetByID(ctx, doc.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("PurgeDoc 后期望返回 ErrNotFound，实际: %v", err)
+	}
+
+	// 验证 DocRepoStore 基础 CRUD 与 docs_only 排除查询
+	docRepoStore := NewDocRepoStore(db)
+	prodID := uint(10)
+	b := &ScopeDocRepoBinding{
+		ScopeKey:      "arch:10",
+		ScopeLevel:    RefDocScopeProduct,
+		ArchElementID: &prodID,
+		RepoID:        99,
+		DocRootPath:   "docs",
+		SyncMode:      DocRepoSyncModeGitSSOT,
+		RepoRole:      DocRepoRoleDocsOnly,
+		AutoIndex:     true,
+	}
+	if err := docRepoStore.UpsertScopeBinding(ctx, b); err != nil {
+		t.Fatalf("UpsertScopeBinding 失败: %v", err)
+	}
+	gotB, err := docRepoStore.GetScopeBinding(ctx, "arch:10")
+	if err != nil || gotB.RepoID != 99 || gotB.DocRootPath != "docs" {
+		t.Fatalf("GetScopeBinding 结果异常: %+v err=%v", gotB, err)
+	}
+	docsOnly, err := docRepoStore.ListDocsOnlyRepoIDs(ctx)
+	if err != nil || !docsOnly[99] {
+		t.Fatalf("ListDocsOnlyRepoIDs 未包含 99: %+v err=%v", docsOnly, err)
+	}
+	auth := &RepoGitAuth{
+		RepoID:      99,
+		TokenEnc:    "enc-placeholder",
+		TokenMasked: "****1234",
+		IsEnabled:   true,
+	}
+	if err := docRepoStore.UpsertRepoGitAuth(ctx, auth); err != nil {
+		t.Fatalf("UpsertRepoGitAuth 失败: %v", err)
+	}
+	gotAuth, err := docRepoStore.GetRepoGitAuth(ctx, 99)
+	if err != nil || gotAuth.TokenMasked != "****1234" {
+		t.Fatalf("GetRepoGitAuth 结果异常: %+v err=%v", gotAuth, err)
+	}
+	if err := docRepoStore.DeleteRepoGitAuth(ctx, 99); err != nil {
+		t.Fatalf("DeleteRepoGitAuth 失败: %v", err)
+	}
+	if err := docRepoStore.DeleteScopeBinding(ctx, "arch:10"); err != nil {
+		t.Fatalf("DeleteScopeBinding 失败: %v", err)
 	}
 }

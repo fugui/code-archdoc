@@ -106,10 +106,11 @@ embedding:
   timeout_seconds: 30                   # 单批请求超时（秒，默认 30）
   batch_size: 16                        # 单次批量向量化切片数（默认 16）
 
-# ── CodeArts (基于 GitLab v4 自研版) 平台 API 配置 (ADR-14) ──
+# ── CodeArts (基于 GitLab v4 自研版) 平台 API 配置 (ADR-12 / ADR-14) ──
 codearts:
   base_url: ""                          # 如 https://codearts.internal/api/v4（支持环境变量 CODEARTS_BASE_URL）
-  token: ""                             # Bot PRIVATE-TOKEN（强烈建议通过环境变量 CODEARTS_TOKEN 注入）
+  token: ""                             # 平台统一默认 Bot PRIVATE-TOKEN（强烈建议通过环境变量 CODEARTS_TOKEN 注入）
+  token_encryption_key: ""              # 可选：仓库级独立 Token 的 AES-256-GCM 加密主密钥（支持 CODEARTS_TOKEN_ENCRYPTION_KEY；留空回退 auth.jwt_secret）
   timeout_seconds: 30                   # 单次 API 超时（秒，默认 30）
 
 # ── 只读 MCP Server 运行配置 (ADR-14: cmd/archdoc-mcp) ──

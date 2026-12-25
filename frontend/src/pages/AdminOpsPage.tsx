@@ -2,15 +2,31 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   CheckCircle2,
+  GitBranch,
   HardDrive,
+  KeyRound,
   Loader2,
+  Plus,
   RefreshCw,
   Trash2,
 } from 'lucide-react';
-import { EmptyState, useConfirm, useToast } from '@code/common';
+import { EmptyState, Modal, useConfirm, useToast } from '@code/common';
 import { getAdminStorageStats, triggerAdminStorageReap } from '../api/admin';
+import {
+  deleteRepoGitAuth,
+  getGitAuthOverview,
+  listCandidateDocRepos,
+  testRepoGitAuth,
+  upsertRepoGitAuth,
+} from '../api/docRepos';
 import { useModuleUser } from '../context/ModuleUserContext';
-import type { ReapResultVO, StorageStatsVO } from '../types';
+import type {
+  CandidateDocRepoVO,
+  GitAuthOverviewVO,
+  ReapResultVO,
+  RepoGitAuthVO,
+  StorageStatsVO,
+} from '../types';
 import { formatApiError } from '../utils/errorMessages';
 import './AdminOpsPage.css';
 
@@ -35,6 +51,29 @@ export const AdminOpsPage: React.FC = () => {
   const [stats, setStats] = useState<StorageStatsVO | null>(null);
   const [lastReapResult, setLastReapResult] = useState<ReapResultVO | null>(null);
 
+  // ADR-12 双轨 Git 写凭据管理状态
+  const [gitAuthOverview, setGitAuthOverview] = useState<GitAuthOverviewVO | null>(null);
+  const [candidateRepos, setCandidateRepos] = useState<CandidateDocRepoVO[]>([]);
+  const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
+  const [editingRepoId, setEditingRepoId] = useState<string>('');
+  const [authBaseUrl, setAuthBaseUrl] = useState<string>('');
+  const [authProjectId, setAuthProjectId] = useState<string>('');
+  const [authToken, setAuthToken] = useState<string>('');
+  const [authNote, setAuthNote] = useState<string>('');
+  const [authEnabled, setAuthEnabled] = useState<boolean>(true);
+  const [savingAuth, setSavingAuth] = useState<boolean>(false);
+  const [testingRepoId, setTestingRepoId] = useState<number | null>(null);
+
+  const loadGitAuth = useCallback(async () => {
+    try {
+      const [ov, repos] = await Promise.all([getGitAuthOverview(), listCandidateDocRepos()]);
+      setGitAuthOverview(ov);
+      setCandidateRepos(repos);
+    } catch {
+      // 不阻断存储监控面板渲染
+    }
+  }, []);
+
   const loadStats = useCallback(async () => {
     setLoading(true);
     try {
@@ -50,7 +89,90 @@ export const AdminOpsPage: React.FC = () => {
   useEffect(() => {
     if (!user?.is_module_admin) return;
     void loadStats();
-  }, [user?.is_module_admin, loadStats]);
+    void loadGitAuth();
+  }, [user?.is_module_admin, loadStats, loadGitAuth]);
+
+  const openCreateAuthModal = () => {
+    setEditingRepoId('');
+    setAuthBaseUrl('');
+    setAuthProjectId('');
+    setAuthToken('');
+    setAuthNote('');
+    setAuthEnabled(true);
+    setAuthModalOpen(true);
+  };
+
+  const openEditAuthModal = (item: RepoGitAuthVO) => {
+    setEditingRepoId(String(item.repo_id));
+    setAuthBaseUrl(item.base_url_override);
+    setAuthProjectId(item.project_id_override);
+    setAuthToken('');
+    setAuthNote(item.auth_note);
+    setAuthEnabled(item.is_enabled);
+    setAuthModalOpen(true);
+  };
+
+  const handleSaveRepoAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const numericId = Number.parseInt(editingRepoId, 10);
+    if (!numericId || numericId <= 0) {
+      showToast('请选择要绑定独立授权的仓库', 'warning');
+      return;
+    }
+    setSavingAuth(true);
+    try {
+      await upsertRepoGitAuth(numericId, {
+        base_url_override: authBaseUrl.trim(),
+        project_id_override: authProjectId.trim(),
+        token: authToken.trim(),
+        auth_note: authNote.trim(),
+        is_enabled: authEnabled,
+      });
+      showToast('仓库级 CodeArts 写授权已加密保存', 'success');
+      setAuthModalOpen(false);
+      await loadGitAuth();
+    } catch (err: unknown) {
+      showToast(formatApiError(err, '保存仓库 Git 授权失败').message, 'error');
+    } finally {
+      setSavingAuth(false);
+    }
+  };
+
+  const handleTestRepoAuth = async (repoId: number) => {
+    setTestingRepoId(repoId);
+    try {
+      const res = await testRepoGitAuth(repoId);
+      if (res.reachable) {
+        showToast(
+          `连通正常（来源：${res.auth_source === 'repo_override' ? '仓库独立授权' : '平台统一授权'}）`,
+          'success',
+        );
+      } else {
+        showToast(res.error_message || '鉴权或网络探测失败', 'error');
+      }
+    } catch (err: unknown) {
+      showToast(formatApiError(err, '探测 Git 授权失败').message, 'error');
+    } finally {
+      setTestingRepoId(null);
+    }
+  };
+
+  const handleDeleteRepoAuth = async (repoId: number, repoName: string) => {
+    const ok = await confirm({
+      title: '移除仓库独立写授权',
+      content: `移除后仓库「${repoName}」将回退使用平台统一默认 CodeArts Token，是否继续？`,
+      confirmText: '确认移除',
+      type: 'warning',
+    });
+    if (!ok) return;
+    try {
+      await deleteRepoGitAuth(repoId);
+      showToast('已移除仓库独立授权', 'success');
+      await loadGitAuth();
+    } catch (err: unknown) {
+      showToast(formatApiError(err, '移除仓库 Git 授权失败').message, 'error');
+    }
+  };
 
   const handleManualReap = async () => {
     const ok = await confirm({
@@ -274,8 +396,241 @@ export const AdminOpsPage: React.FC = () => {
               调度器按 <strong>HighQ : LowQ = 4 : 1</strong> 加权公平调度，确保后台仓库轮询保鲜任务不会阻塞开发者的交互式文档生成与局部精修；LRU 回收默认在容量达到配额 90% 时自动触发并回落至 75%。
             </div>
           </div>
+
+          <div className="code-card code-archdoc-ops-panel code-archdoc-ops-panel--full">
+            <div className="code-archdoc-ops-panel-head">
+              <h2 className="code-archdoc-ops-panel-title">
+                <KeyRound size={17} />
+                <span>Git 平台与仓库级写授权（双轨 CodeArts Token）</span>
+              </h2>
+              <button
+                type="button"
+                className="btn btn-primary btn-small"
+                onClick={openCreateAuthModal}
+              >
+                <Plus size={14} />
+                <span>新增仓库独立授权</span>
+              </button>
+            </div>
+
+            <div className="code-archdoc-ops-note">
+              <strong>平台统一默认凭据：</strong>
+              {gitAuthOverview?.platform_configured ? (
+                <>
+                  <span className="code-badge code-badge--success">已配置</span>{' '}
+                  <code>{gitAuthOverview.platform_base_url}</code> · Token{' '}
+                  <code>{gitAuthOverview.platform_token_masked}</code>
+                </>
+              ) : (
+                <>
+                  <span className="code-badge code-badge--warning">未配置</span>{' '}
+                  可通过环境变量 <code>CODEARTS_BASE_URL</code> / <code>CODEARTS_TOKEN</code> 注入统一默认授权；仓库级独立授权优先级更高且采用 AES-256-GCM 密文落库。
+                </>
+              )}
+            </div>
+
+            {!gitAuthOverview?.repo_overrides?.length ? (
+              <div className="text-muted">暂无仓库级独立授权覆盖（所有仓库默认回退使用平台统一凭据）。</div>
+            ) : (
+              <div className="code-archdoc-ops-auth-table-wrap">
+                <table className="code-table">
+                  <thead>
+                    <tr>
+                      <th>仓库名称</th>
+                      <th>Project ID</th>
+                      <th>独立令牌（脱敏）</th>
+                      <th>状态</th>
+                      <th>备注</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {gitAuthOverview.repo_overrides.map((item) => (
+                      <tr key={item.id}>
+                        <td>
+                          <span className="flex-center gap-xs">
+                            <GitBranch size={13} />
+                            <strong>{item.repo_name || `#${item.repo_id}`}</strong>
+                          </span>
+                        </td>
+                        <td>
+                          <code>{item.project_id_override || item.project_id || '-'}</code>
+                        </td>
+                        <td>
+                          <code>{item.token_masked || '沿用平台默认'}</code>
+                        </td>
+                        <td>
+                          <span
+                            className={`code-badge ${
+                              item.is_enabled ? 'code-badge--success' : 'code-badge--muted'
+                            }`}
+                          >
+                            {item.is_enabled ? '已启用' : '已停用'}
+                          </span>
+                        </td>
+                        <td>{item.auth_note || '-'}</td>
+                        <td>
+                          <div className="flex-center gap-xs">
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-small"
+                              disabled={testingRepoId === item.repo_id}
+                              onClick={() => void handleTestRepoAuth(item.repo_id)}
+                            >
+                              {testingRepoId === item.repo_id ? '探测中...' : '测试'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-small"
+                              onClick={() => openEditAuthModal(item)}
+                            >
+                              编辑
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-text btn-small code-archdoc-danger-text"
+                              onClick={() => void handleDeleteRepoAuth(item.repo_id, item.repo_name)}
+                            >
+                              移除
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       )}
+
+      <Modal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        width="520px"
+        destroyOnClose
+        title="配置仓库级独立 CodeArts 写授权"
+        footer={
+          <div className="flex-center gap-sm">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={savingAuth}
+              onClick={() => setAuthModalOpen(false)}
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              form="repo-git-auth-form"
+              className="btn btn-primary"
+              disabled={savingAuth}
+            >
+              {savingAuth && <Loader2 size={14} className="code-archdoc-spin" />}
+              <span>加密保存</span>
+            </button>
+          </div>
+        }
+      >
+        <form
+          id="repo-git-auth-form"
+          className="code-archdoc-docrepo-form"
+          onSubmit={(e) => void handleSaveRepoAuth(e)}
+        >
+          <div className="code-archdoc-form-field">
+            <label className="code-archdoc-form-label" htmlFor="git-auth-repo">
+              目标代码仓
+            </label>
+            <select
+              id="git-auth-repo"
+              className="code-select code-archdoc-form-select"
+              value={editingRepoId}
+              onChange={(e) => setEditingRepoId(e.target.value)}
+              disabled={savingAuth}
+              required
+            >
+              <option value="">请选择代码仓</option>
+              {candidateRepos.map((repo) => (
+                <option key={repo.id} value={String(repo.id)}>
+                  {repo.name} {repo.is_docs_only ? '(纯文档仓)' : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="code-archdoc-form-field">
+            <label className="code-archdoc-form-label" htmlFor="git-auth-token">
+              独立 PRIVATE-TOKEN（留空表示保留原密文）
+            </label>
+            <input
+              id="git-auth-token"
+              type="password"
+              className="code-input"
+              placeholder="输入新 Token（保存后仅脱敏展示）"
+              value={authToken}
+              onChange={(e) => setAuthToken(e.target.value)}
+              disabled={savingAuth}
+            />
+          </div>
+
+          <div className="code-archdoc-form-row">
+            <div className="code-archdoc-form-field">
+              <label className="code-archdoc-form-label" htmlFor="git-auth-project">
+                Project ID 覆盖（可选）
+              </label>
+              <input
+                id="git-auth-project"
+                type="text"
+                className="code-input"
+                placeholder="默认读取仓库台账 project_id"
+                value={authProjectId}
+                onChange={(e) => setAuthProjectId(e.target.value)}
+                disabled={savingAuth}
+              />
+            </div>
+            <div className="code-archdoc-form-field">
+              <label className="code-archdoc-form-label" htmlFor="git-auth-base">
+                API Base URL 覆盖（可选）
+              </label>
+              <input
+                id="git-auth-base"
+                type="text"
+                className="code-input"
+                placeholder="默认沿用平台 CODEARTS_BASE_URL"
+                value={authBaseUrl}
+                onChange={(e) => setAuthBaseUrl(e.target.value)}
+                disabled={savingAuth}
+              />
+            </div>
+          </div>
+
+          <div className="code-archdoc-form-field">
+            <label className="code-archdoc-form-label" htmlFor="git-auth-note">
+              授权备注（可选）
+            </label>
+            <input
+              id="git-auth-note"
+              type="text"
+              className="code-input"
+              placeholder="如：产品 A 文档仓专用 Bot"
+              value={authNote}
+              onChange={(e) => setAuthNote(e.target.value)}
+              disabled={savingAuth}
+            />
+          </div>
+
+          <label className="code-archdoc-checkbox-row">
+            <input
+              type="checkbox"
+              checked={authEnabled}
+              onChange={(e) => setAuthEnabled(e.target.checked)}
+              disabled={savingAuth}
+            />
+            <span>启用此仓库独立授权（停用时自动回退平台统一默认授权）</span>
+          </label>
+        </form>
+      </Modal>
     </div>
   );
 };

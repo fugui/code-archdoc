@@ -16,6 +16,9 @@ var (
 	ErrVersionConflict        = errors.New("参考文档版本号已过期，请刷新后重试")
 	ErrAlreadyBound           = errors.New("该参考文档已绑定至当前作用域")
 	ErrHomeBindingProtected   = errors.New("活跃参考文档的归属主绑定不可直接解绑，请先归档或转移归属")
+	ErrDocRepoNotConfigured   = errors.New("当前架构作用域及其上级均未配置文档 Git 仓库")
+	ErrGitAuthNotConfigured   = errors.New("未配置有效的 CodeArts 访问凭据（平台默认或仓库级授权）")
+	ErrGitProviderFailed      = errors.New("调用 CodeArts 平台 API 失败")
 )
 
 // FacetName 枚举（9 大 Canonical Code IR 分片 + 第 10 个派生分片 module_context）
@@ -385,4 +388,43 @@ func IsValidRefDocKind(kind string) bool {
 
 func IsValidRefDocStatus(status string) bool {
 	return status == RefDocStatusActive || status == RefDocStatusArchived
+}
+
+// ADR-12 Phase 1（M18）：参考文档来源与作用域文档仓枚举
+const (
+	RefDocOriginManual    = "manual"
+	RefDocOriginGitSynced = "git_synced"
+
+	DocRepoSyncModeGitSSOT    = "git_ssot"
+	DocRepoSyncModePlatformMR = "platform_mr"
+
+	DocRepoRoleDocsOnly = "docs_only"
+	DocRepoRoleMixed    = "mixed"
+
+	DocRepoSyncStatusNever   = "never"
+	DocRepoSyncStatusSuccess = "success"
+	DocRepoSyncStatusFailed  = "failed"
+
+	GitProviderCodeArts = "codearts"
+)
+
+func IsValidRefDocOrigin(origin string) bool {
+	return origin == RefDocOriginManual || origin == RefDocOriginGitSynced
+}
+
+func IsValidDocRepoSyncMode(mode string) bool {
+	return mode == DocRepoSyncModeGitSSOT || mode == DocRepoSyncModePlatformMR
+}
+
+func IsValidDocRepoRole(role string) bool {
+	return role == DocRepoRoleDocsOnly || role == DocRepoRoleMixed
+}
+
+func IsValidDocRepoScopeLevel(level string) bool {
+	switch strings.TrimSpace(level) {
+	case RefDocScopeSystem, RefDocScopeProduct, RefDocScopeSubsystem, RefDocScopeGroup:
+		return true
+	default:
+		return false
+	}
 }

@@ -45,7 +45,8 @@ docs/
 │   ├── 15-m14-dual-engine-doc-generation.md                # 【M14 作战卡】单文档粒度拆单、Native 加固与 OpenCode 双引擎文档反推 (ADR-08)
 │   ├── 16-m15-arch-tree-primary-view.md                    # 【M15 作战卡】架构文档全景主视图树表化重构与未关联代码仓定位收敛 (ADR-09)
 │   ├── 17-m16-arch-reference-docs-and-context-injection.md # 【M16 作战卡】基于架构树层级的 Markdown 参考文档组织与双引擎上下文引用 (ADR-10)
-│   └── 18-m17-ref-doc-refine-studio.md                     # 【M17 作战卡】架构参考文档精修工作台（一期轻量方案）(ADR-11)
+│   ├── 18-m17-ref-doc-refine-studio.md                     # 【M17 作战卡】架构参考文档精修工作台（一期轻量方案）(ADR-11)
+│   └── 19-m18-scope-doc-repos-and-refdoc-git-sync.md       # 【M18 作战卡】多产品四级树作用域文档仓、双轨 Git 凭据与 RefDoc 提 MR 闭环 (ADR-12)
 ├── 05-adr/          # 架构决策记录 (ADR)：重大技术选型与权衡记录 (Architecture Decision Records)
 │   ├── 01-microfrontend-and-table-prefix-isolation.md # ADR-01：微前端集成、共享库表前缀隔离与 TDD 测试策略
 │   ├── 02-cpp-parser-and-code-ir-storage.md           # ADR-02：C/C++ tree-sitter 容错解析与 Code IR 压缩分片存储选型
@@ -58,7 +59,7 @@ docs/
 │   ├── 09-arch-tree-primary-view-and-unassigned-repos.md # ADR-09：架构文档全景主视图树表化重构与未关联代码仓定位收敛
 │   ├── 10-arch-reference-docs-and-context-injection.md  # ADR-10：基于架构树层级的 Markdown 参考文档组织与双引擎上下文引用架构
 │   ├── 11-ref-doc-refine-studio.md                      # ADR-11：架构参考文档精修工作台（一期轻量方案）架构设计
-│   ├── 12-git-backed-document-versioning-and-branching.md # ADR-12 [Proposed/待评审]：文档 Git 化托管、Git-first 与 Graduate to Git 移交、多分支基线、联邦架构仓接入与 Release Manifest 演进
+│   ├── 12-git-backed-document-versioning-and-branching.md # ADR-12 [Accepted]：多产品四级树作用域文档仓、双轨凭据与 RefDoc 提 MR 闭环（Phase 1/M18 已冻结实施）
 │   ├── 13-index-layer-and-lightweight-graph.md         # ADR-13 [Accepted]：PG 只读索引 7 表、qwen-embedding / pgvector RRF 混合检索、Recursive CTE 图谱与无状态 CLI
 │   └── 14-mcp-server-and-codearts-mr-gate.md           # ADR-14 [Accepted]：只读 MCP Server (3 核心工具)、CodeArts GitLab v4 适配与三步走 MR 门禁
 └── 06-ops/          # 交付、运维与使用指南：双模联调、隔离测试、生产部署与宣讲底稿归档

@@ -89,6 +89,14 @@ func main() {
 	reviewStore := models.NewReviewCommentStore(models.DB)
 	moduleStore := models.NewModuleStore(models.DB)
 	refDocStore := models.NewReferenceDocStore(models.DB)
+	docRepoStore := models.NewDocRepoStore(models.DB)
+
+	var indexStore *models.IndexStore
+	if pgvec, idxErr := models.SetupIndexSchema(models.DB); idxErr != nil {
+		log.Printf("[%s] 提示: 初始化 ADR-13 索引表结构未完成（同步将跳过自动建索引）: %v", config.ServiceName, idxErr)
+	} else {
+		indexStore = models.NewIndexStore(models.DB, pgvec)
+	}
 
 	rbacSvc := services.NewRBACService(masterStore)
 	refDocSvc, err := services.NewRefDocService(
@@ -102,9 +110,19 @@ func main() {
 		log.Fatalf("[%s] 初始化参考文档服务失败: %v", config.ServiceName, err)
 	}
 	refDocSvc.WithRefineEngine(govStore, llmClient)
+	docRepoSvc := services.NewDocRepoService(
+		docRepoStore,
+		refDocStore,
+		refDocSvc,
+		masterStore,
+		rbacSvc,
+		config.AppConfig.Storage.SandboxDir(),
+	).WithMaxDocBytes(config.AppConfig.Storage.EffectiveRefDocMaxBytes()).
+		WithIndexStore(indexStore)
 	repoSvc := services.NewRepoService(masterStore, docStore, snapStore, taskStore, driftStore, rbacSvc).
 		WithModuleRepo(moduleStore).
-		WithRefDocRepo(refDocStore)
+		WithRefDocRepo(refDocStore).
+		WithDocRepoBindingRepo(docRepoStore)
 	llmSvc := services.NewLLMConfigService(govStore).
 		WithDocTypeRepo(docTypeStore).
 		WithUserAgent(llmUserAgent)
@@ -241,6 +259,7 @@ func main() {
 		WithBranchService(branchSvc).
 		WithModuleService(moduleSvc).
 		WithRefDocService(refDocSvc).
+		WithDocRepoService(docRepoSvc).
 		WithDocumentServices(revSvc, previewSvc, publishSvc).
 		WithChatService(chatSvc).
 		WithReviewCommentService(reviewSvc).

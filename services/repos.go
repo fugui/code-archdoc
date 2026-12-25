@@ -39,6 +39,23 @@ type ReferenceDocRepo interface {
 	UpdateBinding(ctx context.Context, docID, bindingID uint, updates map[string]any) (*models.ReferenceDocBinding, error)
 	DeleteBinding(ctx context.Context, docID, bindingID uint) error
 	PurgeDoc(ctx context.Context, docID uint) error
+	FindByGitSource(ctx context.Context, sourceRepoID uint, sourcePath string) (*models.ReferenceDoc, error)
+	ListGitSyncedByScope(ctx context.Context, ownerScopeKey string, sourceRepoID uint) ([]models.ReferenceDoc, error)
+	UpdateMRInfo(ctx context.Context, docID uint, mrURL string, mrIID int64, mrBranch string) error
+}
+
+// DocRepoBindingRepo 管理 archdoc_scope_doc_repos 与 archdoc_repo_git_auths（ADR-12 Phase 1）
+type DocRepoBindingRepo interface {
+	GetScopeBinding(ctx context.Context, scopeKey string) (*models.ScopeDocRepoBinding, error)
+	ListScopeBindings(ctx context.Context) ([]models.ScopeDocRepoBinding, error)
+	UpsertScopeBinding(ctx context.Context, b *models.ScopeDocRepoBinding) error
+	DeleteScopeBinding(ctx context.Context, scopeKey string) error
+	UpdateSyncStatus(ctx context.Context, scopeKey, status, commitSHA string, syncedCount int, syncErr string, syncedAt *time.Time) error
+	ListDocsOnlyRepoIDs(ctx context.Context) (map[uint]bool, error)
+	GetRepoGitAuth(ctx context.Context, repoID uint) (*models.RepoGitAuth, error)
+	ListRepoGitAuths(ctx context.Context) ([]models.RepoGitAuth, error)
+	UpsertRepoGitAuth(ctx context.Context, auth *models.RepoGitAuth) error
+	DeleteRepoGitAuth(ctx context.Context, repoID uint) error
 }
 
 // DocTypeRepo 管理 archdoc_doc_types 与 archdoc_doc_type_revisions

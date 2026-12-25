@@ -149,6 +149,15 @@
   color: var(--color-text-secondary);
 }
 
+.code-archdoc-ops-panel--full {
+  grid-column: 1 / -1;
+}
+
+.code-archdoc-ops-auth-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
 @media (max-width: 960px) {
   .code-archdoc-ops-grid,
   .code-archdoc-ops-kv-grid {

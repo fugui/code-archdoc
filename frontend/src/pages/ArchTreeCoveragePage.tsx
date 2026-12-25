@@ -301,7 +301,10 @@ export const ArchTreeCoveragePage: React.FC = () => {
             }
           >
             <BookOpen size={14} />
-            <span>全局参考文档 ({summary.system_ref_doc_count ?? 0})</span>
+            <span>
+              全局参考文档 ({summary.system_ref_doc_count ?? 0})
+              {archTreeData?.global_doc_repo ? ` · ${archTreeData.global_doc_repo.repo_name}` : ''}
+            </span>
           </button>
           <button
             type="button"
