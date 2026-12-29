@@ -34,28 +34,34 @@ type RefDocCitation struct {
 	Stale        bool   `json:"stale"`
 }
 
-// CitedAnchorCandidate L2 模型输出的候选证据引用。
+// CitedAnchorCandidate 模型输出的候选证据引用（ADR-15 D-4 支持可选 1-based 闭区间行号）。
 type CitedAnchorCandidate struct {
-	Scope      string `json:"scope,omitempty"` // "" (默认 module) | "repo"
+	Scope      string `json:"scope,omitempty"` // "" (默认 module) | "repo" | "ref_doc"
 	FilePath   string `json:"file_path"`
 	SymbolKind string `json:"symbol_kind,omitempty"`
 	FQSymbol   string `json:"fq_symbol,omitempty"`
+	LineStart  int    `json:"line_start,omitempty"`
+	LineEnd    int    `json:"line_end,omitempty"`
 	Reason     string `json:"reason,omitempty"`
 }
 
-// EvidenceAnchor 规范化跨提交稳定证据锚点（严格对齐 ADR-03 §2.1 & ADR-04 D-3）。
+// EvidenceAnchor 规范化跨提交稳定证据锚点（对齐 ADR-03 §2.1、ADR-04 D-3 与 ADR-15 D-4 四级证据）。
 type EvidenceAnchor struct {
 	AnchorID           string `json:"anchor_id"`
 	AnchorKey          string `json:"anchor_key"`
-	Scope              string `json:"scope,omitempty"` // "" (默认 module) | "repo"
+	Scope              string `json:"scope,omitempty"` // "" (默认 module) | "repo" | "module_doc"
 	FilePath           string `json:"file_path"`
 	SymbolKind         string `json:"symbol_kind"`
 	FQSymbol           string `json:"fq_symbol"`
+	EvidenceLevel      string `json:"evidence_level,omitempty"`    // exact_contract | text_match | file_exists | unverified
+	SnippetHash        string `json:"snippet_hash,omitempty"`      // 归一化原文片段哈希
+	SnippetHashAlgo    string `json:"snippet_hash_algo,omitempty"` // sha256_lf_v1
 	ContentFingerprint string `json:"content_fingerprint"`
 	CommitSHA          string `json:"commit_sha"`
 	LineStart          int    `json:"line_start"`
 	LineEnd            int    `json:"line_end"`
 	Confidence         string `json:"confidence"` // exact | heuristic
+	Reason             string `json:"reason,omitempty"`
 }
 
 // IRIndex 对 L1 Code IR 构建多维度倒排索引，支撑证据对齐与 Gate 1 存在性校验。

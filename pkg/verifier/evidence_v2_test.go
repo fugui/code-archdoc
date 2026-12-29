@@ -1,0 +1,248 @@
+package verifier_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"code-archdoc/pkg/doctype"
+	"code-archdoc/pkg/repomap"
+	"code-archdoc/pkg/verifier"
+)
+
+func TestFourLevelEvidenceVerificationAndSnippetHash(t *testing.T) {
+	repoRoot := t.TempDir()
+	modRoot := filepath.Join(repoRoot, "order")
+	payRoot := filepath.Join(repoRoot, "pay")
+	secretRoot := filepath.Join(repoRoot, "billing")
+	for _, d := range []string{modRoot, payRoot, secretRoot} {
+		if err := os.MkdirAll(d, 0750); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	protoContent := `syntax = "proto3";
+package order.v1;
+service OrderService {
+  rpc CreateOrder (CreateReq) returns (CreateResp);
+}
+message CreateReq { string id = 1; }
+message CreateResp { bool ok = 1; }
+`
+	cppContent := "namespace order {\r\nclass OrderHandler {\r\npublic:\r\n  void HandleUnique() {}\r\n  void DupName() {}\r\n};\r\nvoid DupName() {}\r\n}\r\n"
+	payProto := "syntax = \"proto3\";\npackage pay;\nmessage PayReq { int64 amt = 1; }\n"
+	billingFile := "package billing\nfunc SecretFunc() {}\n"
+
+	if err := os.WriteFile(filepath.Join(modRoot, "order.proto"), []byte(protoContent), 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modRoot, "handler.cpp"), []byte(cppContent), 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(payRoot, "pay.proto"), []byte(payProto), 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(secretRoot, "secret.go"), []byte(billingFile), 0640); err != nil {
+		t.Fatal(err)
+	}
+
+	// 构建纯 Go RepoMap（含 order.proto 精确契约）
+	pRes, err := repomap.ParseProtoFile(context.Background(), "order.proto", []byte(protoContent))
+	if err != nil || pRes.Contract == nil {
+		t.Fatalf("解析 proto 失败: %v", err)
+	}
+	rm := &repomap.RepoMap{
+		ScopePath: "order",
+		Files: []repomap.FileSummary{
+			{RelPath: "order.proto", Language: "proto", LOC: 7},
+			{RelPath: "handler.cpp", Language: "cpp", LOC: 8},
+		},
+		ProtoContracts: []repomap.ProtoFileContract{*pRes.Contract},
+		CrossModuleBoundary: &repomap.CrossModuleBoundary{
+			TargetModule:        "order",
+			AuthorizedRepoFiles: []string{"pay/pay.proto"},
+		},
+	}
+
+	v := verifier.New()
+	res := v.Verify(verifier.VerifyInput{
+		CommitSHA: "abc1234567890",
+		RepoMap:   rm,
+		ScopeRoot: modRoot,
+		RepoRoot:  repoRoot,
+		Slots: []doctype.SlotSpec{
+			{SlotID: "sec1", Title: "1. 接口", Ownership: "auto", Required: true, MinChars: 10},
+		},
+		Policy: &doctype.VerifyPolicy{StrictSymbolCheck: false},
+		Sections: []verifier.SectionInput{
+			{
+				SlotID:   "sec1",
+				Title:    "1. 接口",
+				Markdown: "订单服务通过 `order.proto` 暴露接口，并在 `handler.cpp` 中实现核心处理逻辑，同时依赖 `pay/pay.proto`。",
+				CitedAnchors: []verifier.CitedAnchorCandidate{
+					// 1. 精确契约 exact_contract
+					{FilePath: "order.proto", SymbolKind: "proto_rpc", FQSymbol: "order.v1.OrderService/CreateOrder"},
+					// 2. 文本命中 text_match（带显式行区间，且源码为 CRLF，验证 snippet_hash 归一化）
+					{FilePath: "handler.cpp", SymbolKind: "function", FQSymbol: "HandleUnique", LineStart: 4, LineEnd: 4},
+					// 3. 文件存在 file_exists（含授权 repo 白名单文件）
+					{Scope: "repo", FilePath: "pay/pay.proto", SymbolKind: "file"},
+					// 4. 歧义多处命中 -> 必须判 unverified，绝不静默取首个命中
+					{FilePath: "handler.cpp", SymbolKind: "function", FQSymbol: "DupName"},
+					// 5. 未授权跨模块 scope=repo -> 必须标 error 阻断 can_approve
+					{Scope: "repo", FilePath: "billing/secret.go", SymbolKind: "function", FQSymbol: "SecretFunc"},
+				},
+			},
+		},
+	})
+
+	evs := res.SectionEvidences["sec1"]
+	levelByKey := make(map[string]verifier.EvidenceAnchor)
+	for _, e := range evs {
+		levelByKey[e.FilePath+"#"+e.FQSymbol] = e
+	}
+
+	exactEv, ok := levelByKey["order.proto#order.v1.OrderService/CreateOrder"]
+	if !ok || exactEv.EvidenceLevel != verifier.EvidenceLevelExactContract {
+		t.Fatalf("期望 exact_contract，实际 %+v", exactEv)
+	}
+
+	textEv, ok := levelByKey["handler.cpp#HandleUnique"]
+	if !ok || textEv.EvidenceLevel != verifier.EvidenceLevelTextMatch {
+		t.Fatalf("期望 text_match，实际 %+v", textEv)
+	}
+	wantHash := verifier.ComputeSnippetHash("  void HandleUnique() {}")
+	if textEv.SnippetHash != wantHash || textEv.SnippetHashAlgo != verifier.SnippetHashAlgoV1 {
+		t.Fatalf("CRLF 归一化 snippet_hash 不匹配: got=(%s,%s) want=(%s,%s)",
+			textEv.SnippetHash, textEv.SnippetHashAlgo, wantHash, verifier.SnippetHashAlgoV1)
+	}
+
+	fileEv, ok := levelByKey["pay/pay.proto#"]
+	if !ok || fileEv.EvidenceLevel != verifier.EvidenceLevelFileExists {
+		t.Fatalf("期望授权白名单文件为 file_exists，实际 %+v", fileEv)
+	}
+
+	// 验证歧义符号未被自动降级为首个命中
+	if _, leaked := levelByKey["handler.cpp#DupName"]; leaked {
+		t.Fatalf("歧义多处命中 DupName 不应被自动采信为已验证锚点")
+	}
+
+	// 验证未授权 scope=repo 必触发 error 并阻断 can_approve
+	if res.Report.CanApprove {
+		t.Fatal("存在未授权 scope=repo 跨模块引用时 CanApprove 必须为 false")
+	}
+	foundUnauth := false
+	foundAmbiguous := false
+	for _, u := range res.Report.UnverifiedRefs {
+		if u.Value == "SecretFunc" && u.Severity == "error" {
+			foundUnauth = true
+		}
+		if u.Value == "DupName" {
+			foundAmbiguous = true
+		}
+	}
+	if !foundUnauth || !foundAmbiguous {
+		t.Fatalf("未检出预期告警: unauth=%v ambiguous=%v refs=%+v", foundUnauth, foundAmbiguous, res.Report.UnverifiedRefs)
+	}
+}
+
+func TestProtoWithDiagnosticsNeverExactContract(t *testing.T) {
+	modRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(modRoot, "broken.proto"), []byte("service BrokenSvc { rpc Run"), 0640); err != nil {
+		t.Fatal(err)
+	}
+	rm := &repomap.RepoMap{
+		Files: []repomap.FileSummary{{RelPath: "broken.proto", Language: "proto", LOC: 1}},
+		ParseDiagnostics: []repomap.ParseDiagnostic{
+			{FilePath: "broken.proto", Message: "syntax error"},
+		},
+	}
+
+	res := verifier.New().Verify(verifier.VerifyInput{
+		CommitSHA: "deadbeef",
+		RepoMap:   rm,
+		ScopeRoot: modRoot,
+		Slots:     []doctype.SlotSpec{{SlotID: "s1", Title: "1", Ownership: "auto", Required: true, MinChars: 5}},
+		Sections: []verifier.SectionInput{{
+			SlotID:   "s1",
+			Markdown: "描述 `broken.proto` 接口。",
+			CitedAnchors: []verifier.CitedAnchorCandidate{
+				{FilePath: "broken.proto", SymbolKind: "proto_service", FQSymbol: "BrokenSvc"},
+			},
+		}},
+	})
+	for _, ev := range res.SectionEvidences["s1"] {
+		if ev.EvidenceLevel == verifier.EvidenceLevelExactContract {
+			t.Fatalf("含解析诊断的 proto 绝不得报告为 exact_contract: %+v", ev)
+		}
+	}
+}
+
+func TestGate4CannotBeDisabledAndCrossChunkStreamSecretDetection(t *testing.T) {
+	falseVal := false
+	v := verifier.New()
+	res := v.Verify(verifier.VerifyInput{
+		CommitSHA: "abc123",
+		Slots:     []doctype.SlotSpec{{SlotID: "s1", Title: "1", Ownership: "auto", Required: true, MinChars: 10}},
+		Policy: &doctype.VerifyPolicy{
+			BlockOnSecretLeak: &falseVal, // 尝试关闭 Gate 4 -> 必须被强制忽略
+		},
+		Sections: []verifier.SectionInput{{
+			SlotID:   "s1",
+			Markdown: "示例配置如下，切勿泄露：\napi_key = \"sk-1234567890abcdef1234567890abcdef\"\n",
+		}},
+	})
+	if res.Report.BlockerCount == 0 || res.Report.CanApprove {
+		t.Fatalf("Gate 4 不可关闭：即使传入 block_on_secret_leak=false 也必须阻断！report=%+v", res.Report)
+	}
+
+	// 跨 SSE 分片流式凭据检测：将凭据从中间切开到两个连续分片
+	streamScanner := verifier.NewStreamSecretScanner(nil)
+	chunks := []string{
+		"这里是正常的技术说明内容，",
+		"下面是配置片段：token = \"ghp_1234567890",
+		"abcdef1234567890abcdef123456\"，请妥善保管。",
+	}
+	totalFound := 0
+	for _, ch := range chunks {
+		findings := streamScanner.Feed(ch)
+		totalFound += len(findings)
+	}
+	totalFound += len(streamScanner.Flush())
+	if totalFound == 0 || !streamScanner.HasBlocked() {
+		t.Fatal("跨 SSE 分片拼接的明文凭据未被 StreamSecretScanner 拦截！")
+	}
+}
+
+func TestSafeJoinPreventsSymlinkEscapeInEvidenceCheck(t *testing.T) {
+	outside := t.TempDir()
+	outsideFile := filepath.Join(outside, "passwd.txt")
+	if err := os.WriteFile(outsideFile, []byte("root:x:0:0"), 0640); err != nil {
+		t.Fatal(err)
+	}
+	modRoot := t.TempDir()
+	if err := os.Symlink(outsideFile, filepath.Join(modRoot, "leak.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	rm := &repomap.RepoMap{
+		Files: []repomap.FileSummary{{RelPath: "leak.txt", Language: "other", LOC: 1}},
+	}
+	res := verifier.New().Verify(verifier.VerifyInput{
+		CommitSHA: "abc123",
+		RepoMap:   rm,
+		ScopeRoot: modRoot,
+		Slots:     []doctype.SlotSpec{{SlotID: "s1", Title: "1", Ownership: "auto", Required: true, MinChars: 5}},
+		Sections: []verifier.SectionInput{{
+			SlotID:   "s1",
+			Markdown: "普通正文内容满足长度要求。",
+			CitedAnchors: []verifier.CitedAnchorCandidate{
+				{FilePath: "leak.txt", SymbolKind: "file"},
+				{FilePath: "../escape.txt", SymbolKind: "file"},
+			},
+		}},
+	})
+	if res.Report.CanApprove {
+		t.Fatal("沙箱外符号链接或目录穿越证据必须阻断 CanApprove")
+	}
+}

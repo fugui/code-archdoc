@@ -5,6 +5,7 @@ import (
 
 	"code-archdoc/pkg/codeir"
 	"code-archdoc/pkg/doctype"
+	"code-archdoc/pkg/repomap"
 	"code-archdoc/pkg/security"
 )
 
@@ -18,15 +19,20 @@ type SectionInput struct {
 
 // VerifyInput Verifier 四重确定性门禁完整入参。
 type VerifyInput struct {
-	CommitSHA         string
-	IR                *codeir.CodeIRBundle
-	ModuleContext     *codeir.ModuleContextFacet // 可选：子模块跨模块外部引用白名单（支撑 scope="repo" 校验）
-	ModuleDigests     []codeir.ModuleDigestInput // 可选：整仓汇总引用的子模块摘要集合（支撑 symbol_kind="module_doc" 校验）
-	ActiveRefDocs     []RefDocSpec               // 可选：当次生效的架构参考文档快照（ADR-10）
-	HistoricalRefDocs []RefDocSpec               // 可选：上一修订已引用但可能已解绑的历史参考文档集合（ADR-10）
-	Slots             []doctype.SlotSpec
-	Policy            *doctype.VerifyPolicy
-	Sections          []SectionInput
+	CommitSHA           string
+	RepoMap             *repomap.RepoMap           // ADR-15 D-4：纯 Go 轻量地图（含 Proto 契约与跨模块白名单）
+	ScopeRoot           string                     // ADR-15 D-4：当前目标范围的物理只读根目录（用于 SafeJoin + snippet_hash）
+	RepoRoot            string                     // ADR-15 D-4：整仓物理根目录（用于验证授权 scope="repo" 文件）
+	AuthorizedRepoFiles []string                   // 可选额外授权的 repo 级白名单文件
+	ModuleDigestsV2     []ModuleDigestSpec         // ADR-15：整仓汇总引用的子模块摘要集合（零 codeir 依赖）
+	IR                  *codeir.CodeIRBundle       // Deprecated(ADR-15): Wave B3 删除
+	ModuleContext       *codeir.ModuleContextFacet // Deprecated(ADR-15): Wave B3 删除
+	ModuleDigests       []codeir.ModuleDigestInput // Deprecated(ADR-15): Wave B3 删除
+	ActiveRefDocs       []RefDocSpec               // 可选：当次生效的架构参考文档快照（ADR-10）
+	HistoricalRefDocs   []RefDocSpec               // 可选：上一修订已引用但可能已解绑的历史参考文档集合（ADR-10）
+	Slots               []doctype.SlotSpec
+	Policy              *doctype.VerifyPolicy
+	Sections            []SectionInput
 }
 
 // SectionVerifierSummary 单章节维度的校验计数汇总（对齐 models.SectionVerifierSummary）。
@@ -117,13 +123,18 @@ func (v *Verifier) Verify(input VerifyInput) *VerifyResult {
 			sectionRefCitations[sec.SlotID] = refCits
 		}
 
-		// 0b. 源码证据锚点对齐
-		aligned, unmatched := AlignCandidates(idx, input.CommitSHA, codeCands)
-
-		// Gate 1: 符号与文件路径存在性校验（含 DeclaredTerms 降级为 external_term warning）
-		unverified, extraAnchors := RunSymbolGateWithTerms(idx, input.CommitSHA, sec.SlotID, sec.Markdown, unmatched, policy, declaredTerms)
+		// 0b & Gate 1: 四级证据对齐与符号/路径作用域校验
+		var allAnchors []EvidenceAnchor
+		var unverified []UnverifiedRef
+		if input.IR == nil && (input.RepoMap != nil || strings.TrimSpace(input.ScopeRoot) != "" || len(input.ModuleDigestsV2) > 0) {
+			allAnchors, unverified = verifySectionWithRepoMap(input, sec, codeCands, policy, declaredTerms)
+		} else {
+			aligned, unmatched := AlignCandidates(idx, input.CommitSHA, codeCands)
+			var extraAnchors []EvidenceAnchor
+			unverified, extraAnchors = RunSymbolGateWithTerms(idx, input.CommitSHA, sec.SlotID, sec.Markdown, unmatched, policy, declaredTerms)
+			allAnchors = mergeAnchors(aligned, extraAnchors)
+		}
 		unverified = append(unverified, refUnverified...)
-		allAnchors := mergeAnchors(aligned, extraAnchors)
 		sectionEvidences[sec.SlotID] = allAnchors
 
 		for _, u := range unverified {
@@ -149,18 +160,13 @@ func (v *Verifier) Verify(input VerifyInput) *VerifyResult {
 			}
 		}
 
-		// Gate 4: 独立凭据防泄漏硬门禁
-		blockOnSecret := policy.BlockOnSecretLeak == nil || *policy.BlockOnSecretLeak
+		// Gate 4: 独立凭据防泄漏硬门禁（ADR-15 D-4：强制不可关闭，忽略任何模板级 false 配置）
 		secrets := RunSecretGate(v.redactor, sec.SlotID, sec.Markdown)
 		for _, sf := range secrets {
 			report.SecretFindings = append(report.SecretFindings, sf)
-			if blockOnSecret {
-				summary.SecretBlockers++
-				summary.HasBlocker = true
-				report.BlockerCount++
-			} else {
-				report.WarningCount++
-			}
+			summary.SecretBlockers++
+			summary.HasBlocker = true
+			report.BlockerCount++
 		}
 
 		sectionSummaries[sec.SlotID] = summary

@@ -1,0 +1,579 @@
+package verifier
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+
+	"code-archdoc/pkg/doctype"
+	"code-archdoc/pkg/repomap"
+	"code-archdoc/pkg/sandbox"
+)
+
+const (
+	// 四级证据等级常量（ADR-15 D-4）
+	EvidenceLevelExactContract = "exact_contract"
+	EvidenceLevelTextMatch     = "text_match"
+	EvidenceLevelFileExists    = "file_exists"
+	EvidenceLevelUnverified    = "unverified"
+
+	// SnippetHashAlgoV1 归一化片段哈希算法版本：统一 CRLF->LF，保留缩进与空行，取 sha256 前 16 位十六进制。
+	SnippetHashAlgoV1 = "sha256_lf_v1"
+)
+
+// ModuleDigestSpec 描述供整仓汇总核验的模块摘要元数据（零 pkg/codeir 依赖）。
+type ModuleDigestSpec struct {
+	Subdirectory  string
+	DocTypeSlug   string
+	SlotID        string
+	Source        string
+	ContentSHA256 string
+}
+
+// ComputeSnippetHash 计算引用源码原文的归一化哈希（统一 CRLF->LF，保留缩进与空行）。
+func ComputeSnippetHash(snippet string) string {
+	norm := strings.ReplaceAll(snippet, "\r\n", "\n")
+	sum := sha256.Sum256([]byte(norm))
+	return "sha256:" + hex.EncodeToString(sum[:])[:16]
+}
+
+type protoContractIndex struct {
+	diagFiles map[string]bool
+	byKey     map[string]protoExactHit
+}
+
+type protoExactHit struct {
+	filePath    string
+	symbolKind  string
+	fqSymbol    string
+	lineStart   int
+	lineEnd     int
+	fingerprint string
+}
+
+func buildProtoContractIndex(rm *repomap.RepoMap) *protoContractIndex {
+	idx := &protoContractIndex{
+		diagFiles: make(map[string]bool),
+		byKey:     make(map[string]protoExactHit),
+	}
+	if rm == nil {
+		return idx
+	}
+	for _, d := range rm.ParseDiagnostics {
+		fp := normalizeCleanRel(d.FilePath)
+		if fp != "" {
+			idx.diagFiles[fp] = true
+		}
+	}
+	for _, pf := range rm.ProtoContracts {
+		fp := normalizeCleanRel(pf.FilePath)
+		if idx.diagFiles[fp] {
+			continue
+		}
+		for _, svc := range pf.Services {
+			hit := protoExactHit{
+				filePath:    fp,
+				symbolKind:  "proto_service",
+				fqSymbol:    svc.FullName,
+				lineStart:   svc.Span.LineStart,
+				lineEnd:     svc.Span.LineEnd,
+				fingerprint: svc.ContentFingerprint,
+			}
+			idx.byKey[svc.FullName] = hit
+			idx.byKey[fp+"#"+svc.FullName] = hit
+			idx.byKey[fp+"#"+svc.Name] = hit
+			for _, rpc := range svc.RPCs {
+				rpcFQ := svc.FullName + "/" + rpc.MethodName
+				rpcHit := protoExactHit{
+					filePath:    fp,
+					symbolKind:  "proto_rpc",
+					fqSymbol:    rpcFQ,
+					lineStart:   rpc.Span.LineStart,
+					lineEnd:     rpc.Span.LineEnd,
+					fingerprint: rpc.ContentFingerprint,
+				}
+				idx.byKey[rpcFQ] = rpcHit
+				idx.byKey[fp+"#"+rpcFQ] = rpcHit
+				idx.byKey[fp+"#"+rpc.MethodName] = rpcHit
+			}
+		}
+		for _, msg := range pf.Messages {
+			hit := protoExactHit{
+				filePath:    fp,
+				symbolKind:  "proto_message",
+				fqSymbol:    msg.FullName,
+				lineStart:   msg.Span.LineStart,
+				lineEnd:     msg.Span.LineEnd,
+				fingerprint: msg.ContentFingerprint,
+			}
+			idx.byKey[msg.FullName] = hit
+			idx.byKey[fp+"#"+msg.FullName] = hit
+			idx.byKey[fp+"#"+msg.Name] = hit
+		}
+		for _, en := range pf.Enums {
+			hit := protoExactHit{
+				filePath:    fp,
+				symbolKind:  "proto_enum",
+				fqSymbol:    en.FullName,
+				lineStart:   en.Span.LineStart,
+				lineEnd:     en.Span.LineEnd,
+				fingerprint: en.ContentFingerprint,
+			}
+			idx.byKey[en.FullName] = hit
+			idx.byKey[fp+"#"+en.FullName] = hit
+			idx.byKey[fp+"#"+en.Name] = hit
+		}
+	}
+	return idx
+}
+
+func verifySectionWithRepoMap(
+	input VerifyInput,
+	sec SectionInput,
+	codeCands []CitedAnchorCandidate,
+	policy doctype.VerifyPolicy,
+	declaredTerms map[string]bool,
+) ([]EvidenceAnchor, []UnverifiedRef) {
+	defaultSev := "warning"
+	if policy.StrictSymbolCheck {
+		defaultSev = "error"
+	}
+
+	protoIdx := buildProtoContractIndex(input.RepoMap)
+
+	// 构建授权仓库白名单（scope="repo"）
+	authRepoFiles := make(map[string]bool)
+	for _, f := range input.AuthorizedRepoFiles {
+		if nf := normalizeCleanRel(f); nf != "" {
+			authRepoFiles[nf] = true
+		}
+	}
+	if input.RepoMap != nil && input.RepoMap.CrossModuleBoundary != nil {
+		for _, f := range input.RepoMap.CrossModuleBoundary.AuthorizedRepoFiles {
+			if nf := normalizeCleanRel(f); nf != "" {
+				authRepoFiles[nf] = true
+			}
+		}
+	}
+
+	// 构建范围已知文件索引
+	knownScopeFiles := make(map[string]bool)
+	if input.RepoMap != nil {
+		for _, f := range input.RepoMap.Files {
+			if nf := normalizeCleanRel(f.RelPath); nf != "" {
+				knownScopeFiles[nf] = true
+			}
+		}
+	}
+
+	// 模块摘要索引（支持 symbol_kind="module_doc"）
+	digestBySub := make(map[string]ModuleDigestSpec)
+	for _, d := range input.ModuleDigestsV2 {
+		if ns := normalizeCleanRel(d.Subdirectory); ns != "" {
+			digestBySub[ns] = d
+		}
+	}
+	for _, d := range input.ModuleDigests {
+		if ns := normalizeCleanRel(d.ModulePath); ns != "" {
+			if _, exists := digestBySub[ns]; !exists {
+				digestBySub[ns] = ModuleDigestSpec{
+					Subdirectory:  ns,
+					Source:        d.Source,
+					ContentSHA256: d.ContentSHA256,
+				}
+			}
+		}
+	}
+
+	var anchors []EvidenceAnchor
+	var unverified []UnverifiedRef
+	seenAnchor := make(map[string]bool)
+	seenIssue := make(map[string]bool)
+
+	addAnchor := func(a EvidenceAnchor) {
+		if a.AnchorKey == "" {
+			a.AnchorKey = buildAnchorKey(a.Scope, a.FilePath, a.SymbolKind, a.FQSymbol)
+		}
+		if a.AnchorID == "" {
+			a.AnchorID = hashShort(a.AnchorKey)
+		}
+		if !seenAnchor[a.AnchorKey] {
+			seenAnchor[a.AnchorKey] = true
+			anchors = append(anchors, a)
+		}
+	}
+	addIssue := func(refKind, val, sev string) {
+		key := refKind + "::" + val
+		if seenIssue[key] {
+			return
+		}
+		seenIssue[key] = true
+		unverified = append(unverified, UnverifiedRef{
+			SlotID:   sec.SlotID,
+			RefKind:  refKind,
+			Value:    val,
+			Severity: sev,
+		})
+	}
+
+	// 1. 逐条核验模型输出的候选证据锚点
+	for _, cand := range codeCands {
+		scope := strings.TrimSpace(cand.Scope)
+		symKind := strings.TrimSpace(cand.SymbolKind)
+		fqSym := strings.TrimSpace(cand.FQSymbol)
+		rawPath := strings.TrimSpace(cand.FilePath)
+
+		// 1a. 模块摘要引用（module_doc）
+		if symKind == "module_doc" {
+			sub := normalizeCleanRel(fqSym)
+			if sub == "" {
+				sub = normalizeCleanRel(rawPath)
+			}
+			if d, ok := digestBySub[sub]; ok {
+				addAnchor(EvidenceAnchor{
+					Scope:              "module_doc",
+					FilePath:           sub,
+					SymbolKind:         "module_doc",
+					FQSymbol:           sub,
+					EvidenceLevel:      EvidenceLevelExactContract,
+					ContentFingerprint: d.ContentSHA256,
+					CommitSHA:          input.CommitSHA,
+					Confidence:         "exact",
+				})
+			} else {
+				addIssue("symbol", nonEmpty(fqSym, rawPath), "error")
+			}
+			continue
+		}
+
+		// 1b. 路径安全与越权边界检查（SafeJoin + EvalSymlinks）
+		if strings.Contains(rawPath, "..") || strings.HasPrefix(rawPath, "/") || strings.ContainsRune(rawPath, '\\') || strings.ContainsRune(rawPath, '\x00') {
+			addIssue("file_path", rawPath, "error")
+			continue
+		}
+		cleanPath := normalizeCleanRel(rawPath)
+		if cleanPath == "" {
+			if fqSym != "" {
+				addIssue("symbol", fqSym, defaultSev)
+			}
+			continue
+		}
+
+		// scope="repo" 必须命中授权白名单，未授权跨模块引用恒判 error 阻断审批
+		baseRoot := input.ScopeRoot
+		if scope == "repo" {
+			if !authRepoFiles[cleanPath] {
+				val := nonEmpty(fqSym, cleanPath)
+				kind := "file_path"
+				if fqSym != "" {
+					kind = "symbol"
+				}
+				addIssue(kind, val, "error")
+				continue
+			}
+			if strings.TrimSpace(input.RepoRoot) != "" {
+				baseRoot = input.RepoRoot
+			}
+		}
+
+		// 若有物理根目录，执行 SafeJoin + EvalSymlinks 验证真实存在且无符号链接逃逸
+		var fileLines []string
+		fileReadable := false
+		if strings.TrimSpace(baseRoot) != "" {
+			safeAbs, joinErr := sandbox.SafeJoin(baseRoot, cleanPath)
+			if joinErr != nil {
+				addIssue("file_path", cleanPath, "error")
+				continue
+			}
+			// 额外对文件本身执行 EvalSymlinks 防目标符号链接指向沙箱外
+			realRoot, rootErr := filepath.EvalSymlinks(baseRoot)
+			realFile, fileErr := filepath.EvalSymlinks(safeAbs)
+			if rootErr != nil || fileErr != nil {
+				// 文件不存在
+				val := nonEmpty(fqSym, cleanPath)
+				kind := "file_path"
+				if fqSym != "" {
+					kind = "symbol"
+				}
+				sev := defaultSev
+				if scope == "repo" {
+					sev = "error"
+				}
+				addIssue(kind, val, sev)
+				continue
+			}
+			relCheck, relErr := filepath.Rel(realRoot, realFile)
+			if relErr != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) || filepath.IsAbs(relCheck) {
+				addIssue("file_path", cleanPath, "error")
+				continue
+			}
+			st, stErr := os.Stat(realFile)
+			if stErr != nil || st.IsDir() {
+				addIssue("file_path", cleanPath, defaultSev)
+				continue
+			}
+			rawBytes, readErr := os.ReadFile(realFile)
+			if readErr == nil {
+				fileReadable = true
+				normContent := strings.ReplaceAll(string(rawBytes), "\r\n", "\n")
+				fileLines = strings.Split(normContent, "\n")
+			}
+		} else {
+			// 无物理目录时回退到 RepoMap 文件清单核查
+			if scope != "repo" && !knownScopeFiles[cleanPath] {
+				addIssue("file_path", cleanPath, defaultSev)
+				continue
+			}
+		}
+
+		// 1c. Level 1: 精确 Proto 契约核查（解析有诊断时严禁报 exact_contract）
+		if fqSym != "" && !protoIdx.diagFiles[cleanPath] {
+			if hit, ok := lookupProtoExact(protoIdx, cleanPath, fqSym); ok {
+				snippetHash := ""
+				snippetAlgo := ""
+				if fileReadable && hit.lineStart >= 1 && hit.lineEnd >= hit.lineStart && hit.lineEnd <= len(fileLines) {
+					snippetHash = ComputeSnippetHash(strings.Join(fileLines[hit.lineStart-1:hit.lineEnd], "\n"))
+					snippetAlgo = SnippetHashAlgoV1
+				}
+				addAnchor(EvidenceAnchor{
+					Scope:              scope,
+					FilePath:           cleanPath,
+					SymbolKind:         hit.symbolKind,
+					FQSymbol:           hit.fqSymbol,
+					EvidenceLevel:      EvidenceLevelExactContract,
+					SnippetHash:        snippetHash,
+					SnippetHashAlgo:    snippetAlgo,
+					ContentFingerprint: hit.fingerprint,
+					CommitSHA:          input.CommitSHA,
+					LineStart:          hit.lineStart,
+					LineEnd:            hit.lineEnd,
+					Confidence:         "exact",
+				})
+				continue
+			}
+		}
+
+		// 1d. Level 3: 纯文件级引用（无符号）
+		if fqSym == "" {
+			addAnchor(EvidenceAnchor{
+				Scope:         scope,
+				FilePath:      cleanPath,
+				SymbolKind:    "file",
+				FQSymbol:      "",
+				EvidenceLevel: EvidenceLevelFileExists,
+				CommitSHA:     input.CommitSHA,
+				LineStart:     cand.LineStart,
+				LineEnd:       cand.LineEnd,
+				Confidence:    "exact",
+			})
+			continue
+		}
+
+		// 1e. Level 2: 文本命中核查（含显式行区间或唯一命中检索，多处歧义判 unverified 绝不自动取首个）
+		if fileReadable {
+			matchedStart, matchedEnd, snippet, reason := matchTextEvidenceInLines(fileLines, fqSym, cand.LineStart, cand.LineEnd)
+			if reason == "" {
+				addAnchor(EvidenceAnchor{
+					Scope:           scope,
+					FilePath:        cleanPath,
+					SymbolKind:      nonEmpty(symKind, "symbol"),
+					FQSymbol:        fqSym,
+					EvidenceLevel:   EvidenceLevelTextMatch,
+					SnippetHash:     ComputeSnippetHash(snippet),
+					SnippetHashAlgo: SnippetHashAlgoV1,
+					CommitSHA:       input.CommitSHA,
+					LineStart:       matchedStart,
+					LineEnd:         matchedEnd,
+					Confidence:      "heuristic",
+				})
+				continue
+			}
+			// 明确原因未通过 -> unverified（若命中 DeclaredTerms 降级 warning）
+			if declaredTerms != nil && declaredTerms[fqSym] {
+				addIssue("external_term", fqSym, "warning")
+			} else {
+				addIssue("symbol", fqSym, defaultSev)
+			}
+			continue
+		}
+
+		// 无物理内容可读且非精确契约 -> unverified
+		if declaredTerms != nil && declaredTerms[fqSym] {
+			addIssue("external_term", fqSym, "warning")
+		} else {
+			addIssue("symbol", fqSym, defaultSev)
+		}
+	}
+
+	// 2. 正文内联反引号文件路径扫描（验证真实存在性）
+	cleanedMD := reFencedBlock.ReplaceAllString(sec.Markdown, "")
+	for _, m := range reInlineCode.FindAllStringSubmatch(cleanedMD, -1) {
+		tok := strings.TrimSpace(m[1])
+		if tok == "" || strings.ContainsAny(tok, " \t") ||
+			strings.HasPrefix(tok, "http://") || strings.HasPrefix(tok, "https://") ||
+			strings.HasPrefix(tok, "-") || strings.HasPrefix(tok, "/") ||
+			strings.HasPrefix(tok, "[REDACTED") || strings.HasPrefix(tok, "${") ||
+			strings.Contains(tok, "://") {
+			continue
+		}
+		normPath := strings.TrimPrefix(tok, "./")
+		if pOnly, hasLine := splitPathLineSuffix(normPath); hasLine {
+			normPath = pOnly
+		}
+		if reKnownFilePath.MatchString(normPath) {
+			if knownScopeFiles[normPath] {
+				addAnchor(EvidenceAnchor{
+					FilePath:      normPath,
+					SymbolKind:    "file",
+					EvidenceLevel: EvidenceLevelFileExists,
+					CommitSHA:     input.CommitSHA,
+					Confidence:    "exact",
+				})
+			} else if authRepoFiles[normPath] {
+				addAnchor(EvidenceAnchor{
+					Scope:         "repo",
+					FilePath:      normPath,
+					SymbolKind:    "file",
+					EvidenceLevel: EvidenceLevelFileExists,
+					CommitSHA:     input.CommitSHA,
+					Confidence:    "exact",
+				})
+			} else if strings.TrimSpace(input.ScopeRoot) != "" {
+				if safeAbs, err := sandbox.SafeJoin(input.ScopeRoot, normPath); err == nil {
+					if st, stErr := os.Stat(safeAbs); stErr == nil && !st.IsDir() {
+						addAnchor(EvidenceAnchor{
+							FilePath:      normPath,
+							SymbolKind:    "file",
+							EvidenceLevel: EvidenceLevelFileExists,
+							CommitSHA:     input.CommitSHA,
+							Confidence:    "exact",
+						})
+						continue
+					}
+				}
+				addIssue("file_path", normPath, defaultSev)
+			} else {
+				addIssue("file_path", normPath, defaultSev)
+			}
+			continue
+		}
+		if reCamelClass.MatchString(tok) && !commonTechTerms[tok] && hasAtLeastTwoUpperHumps(tok) {
+			if declaredTerms != nil && declaredTerms[tok] {
+				addIssue("external_term", tok, "warning")
+			}
+		}
+	}
+
+	return anchors, unverified
+}
+
+func lookupProtoExact(idx *protoContractIndex, cleanPath, fqSym string) (protoExactHit, bool) {
+	if idx == nil {
+		return protoExactHit{}, false
+	}
+	if hit, ok := idx.byKey[cleanPath+"#"+fqSym]; ok {
+		return hit, true
+	}
+	if hit, ok := idx.byKey[fqSym]; ok && hit.filePath == cleanPath {
+		return hit, true
+	}
+	return protoExactHit{}, false
+}
+
+// matchTextEvidenceInLines 在文件行切片中校验引用文本：
+// - 提供显式 1-based 闭区间 [lineStart..lineEnd] 时：验证范围合法且范围内包含全名（或唯一短名）；
+// - 未提供行区间时：优先全文件查找全名，仅当全文件唯一命中（count==1）时通过；多处命中返回 ambiguous_multiple_matches，绝不自动取首个命中。
+func matchTextEvidenceInLines(lines []string, fqSym string, lineStart, lineEnd int) (int, int, string, string) {
+	if len(lines) == 0 {
+		return 0, 0, "", "empty_file"
+	}
+	shortSym := extractShortSymbolName(fqSym)
+
+	if lineStart > 0 {
+		if lineEnd <= 0 {
+			lineEnd = lineStart
+		}
+		if lineStart > lineEnd || lineStart > len(lines) || lineEnd > len(lines) {
+			return 0, 0, "", "line_range_out_of_bounds"
+		}
+		snippet := strings.Join(lines[lineStart-1:lineEnd], "\n")
+		if strings.Contains(snippet, fqSym) || (shortSym != "" && strings.Contains(snippet, shortSym)) {
+			return lineStart, lineEnd, snippet, ""
+		}
+		return 0, 0, "", "text_not_found_in_range"
+	}
+
+	// 全文件检索：先匹配全名，再匹配短名；仅当命中数严格为 1 时判为唯一命中
+	if hits := findSymbolMatchingLines(lines, fqSym); len(hits) == 1 {
+		ln := hits[0]
+		return ln, ln, lines[ln-1], ""
+	} else if len(hits) > 1 {
+		return 0, 0, "", "ambiguous_multiple_matches"
+	}
+
+	if shortSym != "" && shortSym != fqSym {
+		if hits := findSymbolMatchingLines(lines, shortSym); len(hits) == 1 {
+			ln := hits[0]
+			return ln, ln, lines[ln-1], ""
+		} else if len(hits) > 1 {
+			return 0, 0, "", "ambiguous_multiple_matches"
+		}
+	}
+	return 0, 0, "", "text_not_found"
+}
+
+func findSymbolMatchingLines(lines []string, token string) []int {
+	if token == "" {
+		return nil
+	}
+	var hits []int
+	for idx, line := range lines {
+		// 跳过纯注释行：注释不单独证明定义存在（ADR-15 D-4）
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "/*") {
+			continue
+		}
+		if strings.Contains(line, token) {
+			hits = append(hits, idx+1)
+		}
+	}
+	return hits
+}
+
+func extractShortSymbolName(fq string) string {
+	s := strings.TrimSpace(fq)
+	for _, sep := range []string{"::", "/", "."} {
+		if idx := strings.LastIndex(s, sep); idx >= 0 && idx+len(sep) < len(s) {
+			s = s[idx+len(sep):]
+		}
+	}
+	return s
+}
+
+func normalizeCleanRel(p string) string {
+	s := strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
+	s = strings.TrimPrefix(path.Clean(s), "./")
+	s = strings.TrimPrefix(s, "/")
+	if s == "" || s == "." || strings.HasPrefix(s, "..") {
+		return ""
+	}
+	return s
+}
+
+func buildAnchorKey(scope, filePath, symKind, fqSym string) string {
+	if scope != "" {
+		return fmt.Sprintf("%s:%s#%s:%s", scope, filePath, symKind, fqSym)
+	}
+	return fmt.Sprintf("%s#%s:%s", filePath, symKind, fqSym)
+}
+
+func nonEmpty(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return a
+	}
+	return b
+}
