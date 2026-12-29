@@ -1,10 +1,10 @@
 # 代码设计文档反推 (`code-archdoc`) HTTP & SSE 接口与权限契约规范
 
 - **文档编号**：`01-http-api-contract.md`
-- **文档版本**：v1.8.0 (ADR-11 演进：新增 3 个参考文档精修与版本历史接口至 82 Endpoints，新增 `TOKEN_BUDGET_EXCEEDED` 422 映射，核查对齐 `refDocs.ts`)
-- **编制日期**：2026-11-24
+- **文档版本**：v2.0.0 (采纳 ADR-15：收敛单一 OpenCode 引擎、移除全部业务配额错误码与预算字段、冻结 DocType v2 / 四级证据 / 任务实时事件流契约)
+- **编制日期**：2026-12-29
 - **归属阶段**：阶段三：接口与数据契约冻结 (`03-api`)
-- **上游基线**：[`docs/01-features/01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v0.11.0)、[`docs/02-design/01-system-architecture.md`](../02-design/01-system-architecture.md) (v1.3.0) ~ [`04-workbench-and-security.md`](../02-design/04-workbench-and-security.md) (v1.6.0) ~ [`05-database-schema.md`](../02-design/05-database-schema.md) (v1.5.0)、[`ADR-01`](../05-adr/01-microfrontend-and-table-prefix-isolation.md) ~ [`ADR-11`](../05-adr/11-ref-doc-refine-studio.md)
+- **上游基线**：[`docs/01-features/01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v0.12.0)、[`docs/02-design/02-extraction-and-generation-engine.md`](../02-design/02-extraction-and-generation-engine.md) (v2.0.0)、[`03-doctype-drift-and-publishing.md`](../02-design/03-doctype-drift-and-publishing.md) (v2.0.0)、[`05-database-schema.md`](../02-design/05-database-schema.md) (v2.0.0)、[`ADR-15`](../05-adr/15-agent-first-generation-and-ir-simplification.md)
 - **配套契约**：[`02-data-model-and-dto-contract.md`](./02-data-model-and-dto-contract.md)（JSONB Schema、枚举状态机、仓储接口与 TypeScript 类型字典）
 
 ---
@@ -60,7 +60,7 @@
 | `400` | `INVALID_SUBDIR` | `subdirectory` 含 `..`、`\x00`、`\` 或前导 `/`（`SC-06`） |
 | `400` | `INVALID_SLUG` | `DocType` `slug` 不满足 `^[a-z0-9][a-z0-9_-]{1,62}$`（`SC-08`） |
 | `400` | `DOC_TYPE_INACTIVE` | 触发生成时勾选了已停用或不存在的 `DocType` |
-| `400` | `ENGINE_UNAVAILABLE` | 请求显式指定 `engine="opencode"` 但服务端未启用（`opencode.enabled=false`）或未检测到可用 OpenCode CLI，`details: {"engine": "opencode", "reason": "..."}` |
+| `503` / `400` | `ENGINE_UNAVAILABLE` | 常驻 `opencode serve` 未启动或缺失可用 `opencode` 运行时（ADR-15 收敛为单一 OpenCode 执行引擎），`details: {"agent_runner": "opencode", "reason": "..."}` |
 | `400` | `HOME_BINDING_PROTECTED` | 试图直接 `DELETE` `active` 状态参考文档的 `is_home=true` 归属主绑定，指引改用归档或归属转移（`ADR-10`） |
 | `401` | `UNAUTHORIZED` | 缺失或无效 JWT |
 | `403` | `FORBIDDEN` | 非负责人操作范围资源、子目录负责人越权（`SC-12`）、非归属方修改参考文档、非管理员调用管理接口（`SC-01`） |
@@ -76,8 +76,7 @@
 | `422` | `INLINE_BASE64_IMAGE` | 参考文档包含单块 `> 4 KB` 内嵌 Base64 图片（`data:image/...;base64,`），`details: {"line_offset": 12, "max_base64_bytes": 4096}` |
 | `422` | `SECRET_DETECTED` | 参考文档命中硬阻断凭据（`pem_private_key` / `token_prefix` / `url_credential`），不可通过 `redact_and_save` 绕过，`details: {"findings": [...]}` |
 | `422` | `SECRET_CONFIRM_REQUIRED` | 参考文档未命中硬凭据但命中可确认脱敏项（`key_blacklist` / `high_entropy`）且未传入 `redact_and_save=true`，`details: {"findings": [...]}` |
-| `422` | `VERIFIER_BLOCKED` | 发布时目标修订未通过 Verifier 硬门禁（如命中明文凭据泄漏 `blocker_count > 0`），`details: {"verifier_report": {...}}`（`SC-04`） |
-| `422` | `TOKEN_BUDGET_EXCEEDED` | 参考文档 `POST /api/ref-docs/:id/refine` `full` 模式超出安全上下文预算上限（`ADR-11`），`details: {"estimated_tokens": 22500, "max_full_refine_tokens": 16000, "suggested_scope": "section"}`（生成任务预算超限则写入任务 `error_code`） |
+| `422` | `VERIFIER_BLOCKED` | 发布/直编/提案未通过 Verifier 强制不可关闭 Gate 4 凭据硬门禁（`blocker_count > 0`），`details: {"verifier_report": {...}}`（`SC-04`、`SC-26`） |
 | `429` | `QUEUE_FULL` | 调度队列或单用户并发达到上限，`details: {"retry_after_seconds": 10}` |
 | `502` | `REMOTE_BRANCH_FETCH_FAILED` | 查询或校验 Git 远端分支失败（远端不可达、超时或鉴权异常，输出已脱敏） |
 | `500` | `INTERNAL_ERROR` | 服务端内部未预期异常（严禁泄露明文 `APIKey` 或底层密码） |
@@ -1534,7 +1533,7 @@ data: {"message_id":88,"prompt_tokens":3200,"cached_prompt_tokens":1900,"complet
      - `scope_type`：`selection` | `section` | `full`；`section` 模式必填 `section_id` 且须在动态解析的 `TOC` 中存在（当首个标题 `start_line > 1` 时兼容前端合成导言标识 `section_id == "__preamble__"`，对应 `1 .. toc[0].start_line - 1`）；`selection` 模式必填 `selection.start_line`/`end_line`（`1 <= start_line <= end_line <= line_count`）。
      - `preset_action`：`""` | `polish` | `mermaid` | `refresh_summary`；传入合法 `preset_action` 时 `prompt` 可为空（后端补齐默认中文指令），两者皆空返 `400 INVALID_PARAM`。
      - `draft_content_md`：当 `mode == "ask"` 且 `!canEdit`（只读用户）时**强制忽略**并仅读取磁盘 `v<current_version>.md`；当 `canEdit` 且传入非空草稿时校验 UTF-8 与 `<= maxBytes`（超限返 `413 PAYLOAD_TOO_LARGE`），并以 `refdoc.ParseTOC` 动态重算 TOC。
-     - `full` 模式预算熔断：当 `scope_type == "full"`、`mode == "revise"` 且 `preset_action != "refresh_summary"` 时，若正文 Token 超过上限 `min(max(llmCfg.MaxTokensPerTask/2, 4000), 16000)`，直接返 **`422 TOKEN_BUDGET_EXCEEDED`**（`details: {"estimated_tokens": ..., "max_full_refine_tokens": ..., "suggested_scope": "section"}`，0 次 LLM 请求）。
+     - `full` 模式大文档处理（ADR-15 更新）：移除 `422 TOKEN_BUDGET_EXCEEDED` 业务配额拒单；当整篇正文超出单次模型上下文窗口时，自动按章节分块执行并合并提案。
      - 未配置可用 LLM 模型时返 `400 INVALID_PARAM`（复用 `ErrChatLLMNotConfigured`）。
    - **响应 (`200 OK`)**：
      ```json
@@ -1593,3 +1592,37 @@ data: {"message_id":88,"prompt_tokens":3200,"cached_prompt_tokens":1900,"complet
 2. `createRefDoc`（multipart）：表单元信息字段键名统一为 `payload`（匹配 `c.PostForm("payload")`）；
 3. `purgeRefDoc`：请求路径为 `DELETE /admin/ref-docs/${docId}/purge`，响应类型为 `{ purged_id: number }`；
 4. `updateRefDocBinding`：HTTP 方法统一为 `PATCH /ref-docs/${docId}/bindings/${bindingId}`。
+
+---
+
+## 12. ADR-15 契约收敛与增量变更（`M19`，Clean-Slate 重构冻结）
+
+> 本节覆盖前述章节中与 [`ADR-15`](../05-adr/15-agent-first-generation-and-ir-simplification.md) 存在冲突的旧契约字段（如双引擎选择、IR 分片订阅、Token/文件/批次预算拒单），以本节为准。
+
+### 12.1 任务与引擎接口收敛
+1. **移除双引擎选择与业务配额错误码**：
+   - `POST /api/tasks/generate`、`POST /api/tasks/generate-batch` 与 `POST /api/documents/:id/incremental-refresh` **不再接收双引擎切换逻辑**（默认且唯一执行器为 `agent_runner = "opencode"`；若旧客户端透传 `engine` 字段可安全忽略或校验非 `native`）；
+   - 彻底废除 `TOKEN_BUDGET_EXCEEDED`、`BATCH_TOKEN_BUDGET_EXCEEDED`、`FILE_BUDGET_EXCEEDED` 错误码；任务不再返回 `estimated_tokens` 与 `budget_advice`；
+   - `GET /api/tasks/:task_id` 返回 `agent_runner`、`run_attempt_id`、`agent_session_id`、`base_revision_no`、槽位逐批落盘进度（`completed_slots / total_slots`）与实时执行事件摘要；
+   - 新增/升级 **`GET /api/tasks/:task_id/events` (`JWT` / `ScopeWrite`，SSE)**：实时向 `TaskCenterPage` 推送该任务在 `opencode serve` 中的步骤进展、工具读取摘要、已完成槽位进度与终态事件（事件文本经跨片段 Gate 4 凭据阻断过滤）；
+   - `GET /api/engines`（或 `GET /api/agent/health`）收敛为返回单常驻 `opencode serve` 托管实例健康状态（`agent_runner: "opencode"`、`available`、`version`、`instance_gen`、`reason`），严禁暴露本地端口、Basic Auth 密码或 `/api/config` 内容。
+2. **管理员模型配置收敛（`F-14`）**：
+   - `POST /api/admin/llm-configs` 与 `PUT /api/admin/llm-configs/:id` **移除** `max_tokens_per_task`、`max_files_per_task` 请求与响应字段；
+   - 模型配置创建/更新/切换默认后异步通知常驻 `opencode serve` 管理器在活跃任务结束后优雅重启加载最新配置；响应与审计仍强制脱敏 `api_key_masked = "sk-****..."`。
+
+### 12.2 `DocType` 蓝图 v2 接口契约（`F-03`、`F-32`、`F-39`）
+- `GET /api/doc-types`、`GET /api/doc-types/:slug`、`POST /api/admin/doc-types`、`PUT /api/admin/doc-types/:slug`：
+  - `meta` 声明 `schema_version: 2`，**移除** `ir_facets`、`repo_ir_facets`、`context_inputs`；
+  - 每个 `slot` 移除 `ir_facets`、`token_budget`、`enable_source_tools`、`max_tool_rounds`，将 `instruction_hint` 升级为 `instruction`，新增 `acceptance_criteria: string[]` 与 `focus_globs: string[]`（包含前导 `/` 或 `..` 时返 `400 INVALID_PARAM`）；
+  - `verify_policy` 移除/忽略 `block_on_secret_leak: false`（服务端始终强制执行 Gate 4 凭据硬拦截）。
+
+### 12.3 四级证据、无 AST 漂移与 Canvas Studio 同 Session 精修
+1. **`GET /api/documents/:id`**：
+   - 章节 `evidences[]` 扩展 `evidence_level`（`exact_contract` | `text_match` | `file_exists` | `unverified`）、`line_start`、`line_end`、`snippet_hash`、`snippet_hash_algo`；
+   - 章节附带对应模板槽位的 `acceptance_criteria: string[]` 供人工审阅核对。
+2. **`POST /api/documents/:id/chat/messages` (`ScopeWrite`，SSE)**：
+   - 统一经单常驻 `opencode serve` 承接，优先复用 `ChatSession.AgentSessionID`（校验 `instance_gen`、`base_commit_sha`、`ref_docs_digest`、操作者与权限），手工直编后自动注入最新基线对齐，不满足条件时透明新建会话；
+   - SSE 流式 `delta` 经跨片段缓冲 Gate 4 扫描，命中明文凭据即刻中断并推送安全阻断告警；未采纳提案同样强制执行 Gate 4 拦截。
+3. **`GET /api/drifts`**：
+   - Code Drift 槽位明细支持无 AST 原因枚举（`file_removed`、`file_modified`、`snippet_modified`、`snippet_removed`、`relocation_ambiguous`、`proto_contract_changed`、`external_contract_modified`、`external_contract_removed`、`module_digest_changed`、`module_scope_changed`）；
+   - Spec Drift 槽位明细支持 v2 原因枚举（`slot_added`、`slot_removed`、`slot_modified`、`min_chars_reverify`、`prompt_changed`）。

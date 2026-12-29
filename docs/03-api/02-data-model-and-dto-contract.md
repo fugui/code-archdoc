@@ -1,10 +1,10 @@
 # 代码设计文档反推 (`code-archdoc`) 数据模型冻结与前后端 DTO 契约
 
 - **文档编号**：`02-data-model-and-dto-contract.md`
-- **文档版本**：v1.7.0 (ADR-04 ~ ADR-11 Frozen Contract)
-- **编制日期**：2026-11-24
+- **文档版本**：v2.0.0 (ADR-15 Clean-Slate 冻结：删除 `archdoc_code_ir_facets` 与预算 DTO，新增 DocType v2 / 四级证据 / Agent 配置与实时流 DTO)
+- **编制日期**：2026-12-29
 - **归属阶段**：阶段三：接口与数据契约冻结 (`03-api`)
-- **上游基线**：[`docs/02-design/05-database-schema.md`](../02-design/05-database-schema.md) (v1.5.0)、[`01-http-api-contract.md`](./01-http-api-contract.md) (v1.8.0)、[`ADR-05`](../05-adr/05-doctype-blueprint-dual-mode-editor.md) ~ [`ADR-11`](../05-adr/11-ref-doc-refine-studio.md)
+- **上游基线**：[`docs/02-design/05-database-schema.md`](../02-design/05-database-schema.md) (v2.0.0)、[`01-http-api-contract.md`](./01-http-api-contract.md) (v2.0.0)、[`ADR-15`](../05-adr/15-agent-first-generation-and-ir-simplification.md)
 
 > **文档定位**：阶段二 [`05-database-schema.md`](../02-design/05-database-schema.md) 已冻结 16 张 `archdoc_*` 表的 GORM Struct 与 ER 图；本文档进一步冻结阶段四编码所需的**表级索引/约束与数据不变量、12 组 JSONB 内部强类型 Schema、全局枚举与状态机合法转移矩阵、`services/` 依赖倒置仓储接口、`config.yaml` 扩展配置模型，以及前端 TypeScript 零 `any` 接口字典**。
 
@@ -18,8 +18,8 @@
 | :-: | :--- | :--- | :--- | :--- |
 | 1 | `archdoc_doc_types` | `(slug)` | `(is_active)`, `(latest_revision_id)` | 无已发布引用时可物理删；否则 `409` 改停用 |
 | 2 | `archdoc_doc_type_revisions` | `(doc_type_id, revision_no)` | `(doc_type_slug)`, `(aggregate_hash)` | 不可变追加，永不物理删除 |
-| 3 | `archdoc_repo_snapshots` | `(repo_id, subdirectory, ref_name, commit_sha, ir_schema_version)` | `(last_accessed_at)` | 元数据保留；缓存文件可 LRU 回收 |
-| 4 | `archdoc_code_ir_facets` | `(snapshot_id, facet_name)` | `(last_accessed_at)`, `(evicted_at)` | 文件可回收并标 `evicted_at`，元数据保留 |
+| 3 | `archdoc_repo_snapshots` | `(repo_id, subdirectory, ref_name, commit_sha)` | `(last_accessed_at)` | 轻量 RepoMap 快照，元数据保留 |
+| 4 | ~~`archdoc_code_ir_facets`~~ | *(ADR-15 已删除)* | *(ADR-15 已删除)* | 随 `ir_cache/` 彻底清理，启动幂等 `DROP TABLE IF EXISTS` |
 | 5 | `archdoc_gen_tasks` | `PK (id)` | `(repo_id, subdirectory)`, `(status)`, `(priority)`, `(target_document_id)`, `(triggered_by)`, `(created_at)` | 不可变审计轨迹，永不物理删除 |
 | 6 | `archdoc_gen_slot_tasks` | `(task_id, doc_type_slug, slot_id)` | `(document_id)`, `(status)` | 随主任务保留，支撑重试与 P1 断点恢复 |
 | 7 | `archdoc_documents` | `(repo_id, subdirectory, ref_name, doc_type_slug)` | `(status)`, `(doc_type_slug)`, `(published_commit_sha)` | 撤回退回 `draft`，逻辑主记录不删 |
@@ -1563,11 +1563,7 @@ type RefDocDiffResponse struct {
 	RemovedLines int    `json:"removed_lines"`
 }
 
-// RefDocTokenBudgetExceededError 对应 HTTP 422 TOKEN_BUDGET_EXCEEDED。
-type RefDocTokenBudgetExceededError struct {
-	EstimatedTokens     int
-	MaxFullRefineTokens int
-}
+// RefDocTokenBudgetExceededError 已按 ADR-15 废除（取消业务配额拒单；大篇 full 精修按章节分块执行）
 ```
 
 ### 14.4 前端 TypeScript 强类型与纯函数契约 (`frontend/src/types/` & `utils/refDocStudioUtils.ts`)
@@ -1692,4 +1688,131 @@ export function computeAbsoluteSelectionLines(
 export function hasUnsavedRefDocDraft(savedContent: string, draftContent: string): boolean;
 export function mergeRefDocRefineProposal(currentDraft: string, proposal: RefineRefDocResponse): string;
 export function classifyRefDocDiffLine(line: string): string;
+```
+
+---
+
+## 15. ADR-15 增量 DTO、配置与前端契约冻结（`M19`）
+
+### 15.1 `config.yaml` 增量与清理契约
+- **移除**：`storage.ir_cache`、`storage.ir_cache_max_mb`、`scheduler.max_tokens_per_batch`、旧 `opencode.enabled`（双引擎切换开关）。
+- **新增 / 收敛 (`agent.opencode`)**：
+  ```yaml
+  agent:
+    opencode:
+      binary_path: ""                # 留空自动探测 PATH / ~/.opencode/bin / /usr/local/bin
+      hostname: "127.0.0.1"          # 强制仅本机回环监听
+      port: 0                        # 0 表示启动时自动分配空闲高端口
+      task_timeout_seconds: 7200     # 单任务总时长硬上限（默认 2 小时）
+      idle_timeout_seconds: 1200     # 单轮无进展看门狗（默认 20 分钟）
+      max_concurrency: 2             # 并发生成会话上限（同一会话内严格串行）
+      health_interval_seconds: 30    # /api/info 定期健康探测周期
+      restart_grace_seconds: 5       # SIGTERM 优雅重启强杀兜底时间
+  storage:
+    sandbox_views_dir: "./data/sandbox_views"  # 子模块无 .git 只读导出视图目录
+  ```
+
+### 15.2 Go 核心 DTO 冻结（`pkg/doctype`、`pkg/verifier`、`pkg/agent`、`pkg/drift`）
+
+```go
+// pkg/doctype — DocType v2 蓝图槽位契约
+type SlotSpecV2 struct {
+	SlotID             string   `json:"slot_id"`
+	Title              string   `json:"title"`
+	Ownership          string   `json:"ownership"`                     // auto | hybrid | locked
+	Required           bool     `json:"required"`
+	MinChars           int      `json:"min_chars,omitempty"`
+	Instruction        string   `json:"instruction,omitempty"`         // 升级自 instruction_hint
+	AcceptanceCriteria []string `json:"acceptance_criteria,omitempty"` // 面向人工审阅人的验收清单
+	FocusGlobs         []string `json:"focus_globs,omitempty"`         // 可选相对路径提示（拒绝对路径与 ..）
+}
+
+// pkg/verifier — 四级证据锚点契约
+type EvidenceLevel string
+
+const (
+	EvidenceLevelExactContract EvidenceLevel = "exact_contract"
+	EvidenceLevelTextMatch     EvidenceLevel = "text_match"
+	EvidenceLevelFileExists    EvidenceLevel = "file_exists"
+	EvidenceLevelUnverified    EvidenceLevel = "unverified"
+)
+
+type EvidenceAnchorV2 struct {
+	AnchorKey       string        `json:"anchor_key"`
+	Scope           string        `json:"scope,omitempty"`             // ""(module) | "repo" | "module_doc"
+	FilePath        string        `json:"file_path"`
+	SymbolKind      string        `json:"symbol_kind,omitempty"`
+	FQSymbol        string        `json:"fq_symbol,omitempty"`
+	LineStart       int           `json:"line_start,omitempty"`
+	LineEnd         int           `json:"line_end,omitempty"`
+	EvidenceLevel   EvidenceLevel `json:"evidence_level"`
+	SnippetHash     string        `json:"snippet_hash,omitempty"`
+	SnippetHashAlgo string        `json:"snippet_hash_algo,omitempty"` // "sha256_lf_v1"
+	Fingerprint     string        `json:"content_fingerprint,omitempty"`
+	CommitSHA       string        `json:"commit_sha,omitempty"`
+	Reason          string        `json:"reason,omitempty"`
+}
+
+// pkg/agent — 实时事件与健康状态 DTO
+type AgentEvent struct {
+	InstanceGen  int64     `json:"instance_gen"`
+	SessionID    string    `json:"session_id"`
+	PromptMsgID  string    `json:"prompt_msg_id"`
+	RunAttemptID string    `json:"run_attempt_id"`
+	Type         string    `json:"type"` // step | tool | delta | slot_done | usage | succeeded | failed | interrupted
+	SlotID       string    `json:"slot_id,omitempty"`
+	StepKey      string    `json:"step_key,omitempty"`
+	ToolName     string    `json:"tool_name,omitempty"`
+	Summary      string    `json:"summary,omitempty"`
+	DeltaText    string    `json:"delta_text,omitempty"`
+	Usage        *StepUsage `json:"usage,omitempty"`
+	Timestamp    time.Time `json:"timestamp"`
+}
+```
+
+### 15.3 前端 TypeScript 强类型契约变更（`frontend/src/types/`）
+
+```typescript
+// DocType v2（移除 ir_facets / repo_ir_facets / context_inputs / token_budget / enable_source_tools / max_tool_rounds）
+export interface DocTypeSlotSpec {
+  slot_id: string;
+  title: string;
+  ownership: 'auto' | 'hybrid' | 'locked';
+  required: boolean;
+  min_chars?: number;
+  instruction?: string;
+  acceptance_criteria?: string[];
+  focus_globs?: string[];
+}
+
+export interface DocTypeMetaV2 {
+  schema_version: 2;
+  name: string;
+  display_name: string;
+  description?: string;
+  is_active: boolean;
+  is_builtin?: boolean;
+  preferred_model?: string;
+  timeout_seconds?: number;
+  scope_profile?: ScopeProfile;
+  module_digest_source?: ModuleDigestSource;
+  slots: DocTypeSlotSpec[];
+  verify_policy?: Omit<VerifyPolicy, 'block_on_secret_leak'>;
+}
+
+// EvidenceAnchor 扩展四级证据字段
+export type EvidenceLevel = 'exact_contract' | 'text_match' | 'file_exists' | 'unverified';
+
+// LLMConfig（移除 max_tokens_per_task / max_files_per_task）
+// GenerateTaskPayload / BatchGeneratePayload（移除 engine 选择器；后端默认 opencode）
+// TaskEventStreamItem（供 TaskCenterPage 与 Canvas Studio Chat 消费实时步骤/工具/槽位进度）
+export interface TaskEventStreamItem {
+  type: 'step' | 'tool' | 'delta' | 'slot_done' | 'usage' | 'succeeded' | 'failed' | 'interrupted';
+  slot_id?: string;
+  tool_name?: string;
+  summary?: string;
+  completed_slots?: number;
+  total_slots?: number;
+  timestamp: string;
+}
 ```
