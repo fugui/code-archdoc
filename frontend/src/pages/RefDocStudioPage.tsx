@@ -78,7 +78,7 @@ const DOC_KIND_OPTIONS: Array<{ value: RefDocKind; label: string }> = [
   { value: 'arch_design', label: '架构设计' },
   { value: 'domain_glossary', label: '领域术语' },
   { value: 'interface_spec', label: '接口契约' },
-  { value: 'adr_constraint', label: 'ADR 约束' },
+  { value: 'adr_constraint', label: '架构决策约束' },
   { value: 'other', label: '其他参考' },
 ];
 
@@ -981,7 +981,7 @@ export const RefDocStudioPage: React.FC = () => {
               </div>
 
               <div className="code-archdoc-field">
-                <label className="code-archdoc-field-label">L0 摘要</label>
+                <label className="code-archdoc-field-label">文档摘要</label>
                 {doc.summary_stale && (
                   <div className="code-archdoc-alert code-archdoc-alert--warning">
                     <AlertTriangle size={14} />

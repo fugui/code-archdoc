@@ -50,30 +50,30 @@ auth:
       - "profile"
       - "email"
 
-# ── 本地受控存储与磁盘配额治理配置 (F-02 / F-11 / F-27) ──
+# ── 本地受控存储与磁盘配额治理配置 ──
 storage:
   data_dir: "./data"                    # 统一根数据目录（生产推荐 /var/lib/code-archdoc，自动划分 sandbox_dir/ ir_cache/ doc_types/ publish_dir/）
   publish_dir: ""                       # 可选覆盖已审批定稿 Markdown 发布目录（留空默认 <data_dir>/publish_dir；需与 code-bench 同机或共享挂载并保证目录 0755 可读）
   sandbox_max_mb: 20480                 # Git 沙箱磁盘上限（生产推荐 20480 MB = 20 GB，超出触发受活跃租约保护的 LRU 回收）
   ir_cache_max_mb: 10240                # Code IR 压缩分片缓存上限（生产推荐 10240 MB = 10 GB）
-  max_file_bytes: 1048576               # L1 降噪单文件体积上限（默认 1 MB，过滤超大单文件与二进制）
-  ref_doc_max_bytes: 524288             # 架构参考 Markdown 文档单篇体积上限（默认 512 KB，ADR-10）
+  max_file_bytes: 1048576               # 代码静态分析单文件体积上限（默认 1 MB，过滤超大单文件与二进制）
+  ref_doc_max_bytes: 524288             # 架构参考 Markdown 文档单篇体积上限（默认 512 KB）
   reap_interval_mins: 10                # 后台磁盘配额巡检周期（分钟，生产推荐 10~15）
 
-# ── 任务调度与 LLM 并发控制配置 (F-05 / F-27) ──
+# ── 任务调度与 LLM 并发控制配置 ──
 scheduler:
   max_llm_concurrency: 8                # 全局 LLM 并发调用信号量上限（按内网推理集群吞吐建议 6~16）
   max_user_concurrency: 2               # 单用户最大并发生成任务数（防止单人占满队列）
   interactive_queue_cap: 64             # 交互式高优队列容量（单仓生成 / 增量刷新，4:1 优先于批量队列）
   batch_queue_cap: 256                  # 批量低优队列容量（队列满返回 429 QUEUE_FULL）
-  max_tokens_per_batch: 1000000         # 批量生成预估 Token 前置熔断上限（ADR-04 D-5）
+  max_tokens_per_batch: 1000000         # 批量生成预估 Token 前置熔断上限
 
-# ── 整仓基线抽取与超大仓降级阈值配置 (ADR-04 D-2) ──
+# ── 整仓基线抽取与超大仓降级阈值配置 ──
 extract:
   max_repo_files: 50000                 # 整仓基线抽取有效文件数上限，超出降级为按子目录独立抽取
   max_repo_duration_seconds: 600        # 整仓基线抽取耗时上限（秒），默认 10 分钟
 
-# ── 远端变更轻量巡检与漂移重算配置 (F-12 / F-25) ──
+# ── 远端变更轻量巡检与漂移重算配置 ──
 drift:
   poll_enabled: true                    # 是否启用后台 git ls-remote 周期巡检（仅巡检含已发布文档的活跃仓库）
   poll_interval_minutes: 15             # 巡检周期（分钟，生产推荐 15~30）
@@ -85,7 +85,7 @@ llm:
   first_byte_timeout_seconds: 90        # Native 流式首包等待超时（秒，默认 90）
   idle_timeout_seconds: 60              # Native 流式帧间空闲超时（秒，默认 60）
 
-# ── OpenCode 深度 Agent 双引擎配置 (ADR-08) ──
+# ── OpenCode 深度 Agent 双引擎配置 ──
 opencode:
   enabled: true                         # 总开关，false 时禁止选择 opencode 引擎
   binary_path: ""                       # 可选显式 CLI 路径；留空自动按 PATH -> ~/.opencode/bin/opencode -> /usr/local/bin/opencode 查找
@@ -96,7 +96,7 @@ opencode:
   continuation_enabled: true            # 是否允许 --session 断点续跑（默认 true）
   continuation_max_seconds: 180         # 续跑阶段预算上限（秒，默认 180）
 
-# ── 索引层 Embedding 模型配置 (ADR-13，OpenAI Compatible /v1/embeddings) ──
+# ── 索引层 Embedding 模型配置（OpenAI Compatible /v1/embeddings）──
 embedding:
   enabled: false                        # 留空或设为 false 时仅使用词法/全文 + 图谱检索（可随时回填）
   base_url: ""                          # 内网 Embedding 服务地址（支持环境变量 EMBEDDING_BASE_URL）
@@ -106,14 +106,14 @@ embedding:
   timeout_seconds: 30                   # 单批请求超时（秒，默认 30）
   batch_size: 16                        # 单次批量向量化切片数（默认 16）
 
-# ── CodeArts (基于 GitLab v4 自研版) 平台 API 配置 (ADR-12 / ADR-14) ──
+# ── CodeArts（基于 GitLab v4 自研版）平台 API 配置 ──
 codearts:
   base_url: ""                          # 如 https://codearts.internal/api/v4（支持环境变量 CODEARTS_BASE_URL）
   token: ""                             # 平台统一默认 Bot PRIVATE-TOKEN（强烈建议通过环境变量 CODEARTS_TOKEN 注入）
   token_encryption_key: ""              # 可选：仓库级独立 Token 的 AES-256-GCM 加密主密钥（支持 CODEARTS_TOKEN_ENCRYPTION_KEY；留空回退 auth.jwt_secret）
   timeout_seconds: 30                   # 单次 API 超时（秒，默认 30）
 
-# ── 只读 MCP Server 运行配置 (ADR-14: cmd/archdoc-mcp) ──
+# ── 只读 MCP Server 运行配置（cmd/archdoc-mcp）──
 mcp:
   addr: ":8101"                         # HTTP Streamable 模式监听地址（stdio 模式忽略）
   default_top_k: 8                      # search_architecture 默认返回条数（上限 30）

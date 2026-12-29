@@ -401,7 +401,7 @@ export const AdminOpsPage: React.FC = () => {
             <div className="code-archdoc-ops-panel-head">
               <h2 className="code-archdoc-ops-panel-title">
                 <KeyRound size={17} />
-                <span>Git 平台与仓库级写授权（双轨 CodeArts Token）</span>
+                <span>Git 平台与仓库级写授权（平台默认 / 仓库独立 Token）</span>
               </h2>
               <button
                 type="button"

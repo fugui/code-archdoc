@@ -245,7 +245,7 @@ export const RefDocRefinePanel: React.FC<RefDocRefinePanelProps> = ({
               className="btn btn-secondary btn-small"
               disabled={submitting}
               onClick={() => void onRunRefine('refresh_summary')}
-              title="非破坏性提炼 L0 摘要与领域术语，不修改正文"
+              title="在不修改正文的前提下，提炼文档摘要与领域术语"
             >
               <Tag size={12} />
               <span>提炼摘要与术语</span>
@@ -459,7 +459,7 @@ export const RefDocRefinePanel: React.FC<RefDocRefinePanelProps> = ({
                   <div className="code-archdoc-refstudio-summary-suggestion">
                     {resp.suggested_summary_md && (
                       <div>
-                        <strong>建议 L0 摘要：</strong>
+                        <strong>建议文档摘要：</strong>
                         <span>{resp.suggested_summary_md}</span>
                       </div>
                     )}

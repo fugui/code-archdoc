@@ -75,7 +75,7 @@ const SLUG_REGEX = /^[a-z0-9][a-z0-9_-]{1,62}$/;
 const SLOT_ID_REGEX = /^[a-z][a-z0-9_]{1,48}$/;
 
 const DEFAULT_GENERATION_PROMPT =
-  '你是资深企业级软件架构师。请严格基于 L1 Code IR 事实撰写清晰、准确、零幻觉的技术设计文档。';
+  '你是资深企业级软件架构师。请严格基于代码静态抽取事实 (Code IR) 撰写清晰、准确、零幻觉的技术设计文档。';
 
 const DEFAULT_VERIFY_POLICY: VerifyPolicyConfig = {
   strict_symbol_check: false,
@@ -831,7 +831,7 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
       subtitle={
         isCreate
           ? '蓝图融合编排：提交后自动编译 template.md + slots[] 并原子落盘 4 份目录资产'
-          : `当前修订 Rev v${loadedDetail?.latest_revision_no ?? 1} · 目录 SSOT 原子落盘并自动保留未知扩展字段`
+          : `当前修订 v${loadedDetail?.latest_revision_no ?? 1} · 模板目录原子落盘并自动保留自定义扩展字段`
       }
       extra={
         <button
@@ -1004,7 +1004,7 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
                       spellCheck={false}
                       value={genPromptMD}
                       onChange={(e) => setGenPromptMD(e.target.value)}
-                      placeholder="系统级生成指令与风格约束（与下方各槽位 instruction_hint 协同注入 L2）..."
+                      placeholder="系统级生成指令与风格约束（与下方各槽位 instruction_hint 协同注入模型提示词）..."
                     />
                   )}
                 </div>

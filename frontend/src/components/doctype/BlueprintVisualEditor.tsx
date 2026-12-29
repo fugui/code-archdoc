@@ -505,7 +505,7 @@ export const BlueprintVisualEditor: React.FC<BlueprintVisualEditorProps> = ({
                       <AlertTriangle size={13} />
                       <span>
                         已订阅较重分片（symbols / runtime_primitives），建议将 Token 预算设为{' '}
-                        <code>10000</code> 以上，避免 L2 上下文被截断。
+                        <code>10000</code> 以上，避免模型生成上下文被截断。
                       </span>
                     </div>
                   )}

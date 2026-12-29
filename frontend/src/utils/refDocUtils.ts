@@ -10,7 +10,7 @@ export const REF_DOC_KIND_LABELS: Record<RefDocKind, string> = {
   arch_design: '架构设计',
   domain_glossary: '领域术语',
   interface_spec: '接口契约',
-  adr_constraint: 'ADR 约束',
+  adr_constraint: '架构决策约束',
   other: '其他参考',
 };
 

@@ -287,8 +287,8 @@ export const DocRepoConfigModal: React.FC<DocRepoConfigModalProps> = ({
               onChange={(e) => setSyncMode(e.target.value as DocRepoSyncMode)}
               disabled={saving}
             >
-              <option value="git_ssot">Git SSOT（拉取镜像 + 精修提 MR）</option>
-              <option value="platform_mr">过渡期平台精修提 MR</option>
+              <option value="git_ssot">以 Git 仓为主（拉取同步 + 精修提 MR）</option>
+              <option value="platform_mr">平台协作精修（站内编辑 + 按需提 MR）</option>
             </select>
           </div>
           <div className="code-archdoc-form-field">
@@ -315,7 +315,7 @@ export const DocRepoConfigModal: React.FC<DocRepoConfigModalProps> = ({
             onChange={(e) => setAutoIndex(e.target.checked)}
             disabled={saving}
           />
-          <span>从 Git 同步时联动执行 ADR-13 索引与轻量图谱增量更新</span>
+          <span>从 Git 同步时自动增量更新全文检索索引与依赖关系图谱</span>
         </label>
 
         {currentEffective?.is_inherited && !currentEffective.has_explicit_binding && (

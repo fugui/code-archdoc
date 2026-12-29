@@ -93,7 +93,7 @@ func main() {
 
 	var indexStore *models.IndexStore
 	if pgvec, idxErr := models.SetupIndexSchema(models.DB); idxErr != nil {
-		log.Printf("[%s] 提示: 初始化 ADR-13 索引表结构未完成（同步将跳过自动建索引）: %v", config.ServiceName, idxErr)
+		log.Printf("[%s] 提示: 初始化文档检索与图谱索引表结构未完成（同步将跳过自动建索引）: %v", config.ServiceName, idxErr)
 	} else {
 		indexStore = models.NewIndexStore(models.DB, pgvec)
 	}

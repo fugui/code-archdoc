@@ -550,7 +550,7 @@ func (s *SnapshotService) syncAndExtractOnce(
 		MaxFileBytes: s.maxFileBytes,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("L1 Code IR 抽取失败: %w", err)
+		return nil, fmt.Errorf("Code IR 抽取失败: %w", err)
 	}
 	if normSubdir == "" && s.onBaseExtracted != nil {
 		s.onBaseExtracted(ctx, repo.ID, commitSHA, &irBundle.Tree)

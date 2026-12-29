@@ -76,7 +76,7 @@ const CONTEXT_INPUT_OPTIONS: ReadonlyArray<{
   {
     value: 'code_ir',
     label: 'code_ir (基础静态代码 IR)',
-    hint: '显式声明注入 L1 规范分片（默认均开启）',
+    hint: '显式声明注入代码静态抽取分片（默认均开启）',
   },
   {
     value: 'module_context',

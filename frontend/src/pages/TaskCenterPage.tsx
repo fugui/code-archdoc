@@ -995,7 +995,7 @@ export const TaskCenterPage: React.FC = () => {
                 <div className="code-archdoc-task-launch-mode-body">
                   <span className="code-archdoc-task-launch-mode-title">批量分层编排</span>
                   <span className="code-archdoc-task-launch-mode-desc">
-                    并发生成多子模块文档，阶段二自动汇总整仓架构
+                    并发生成多子模块文档，完成后自动汇总整仓架构
                   </span>
                 </div>
               </label>

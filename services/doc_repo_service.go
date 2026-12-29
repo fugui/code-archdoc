@@ -1475,12 +1475,12 @@ func (s *DocRepoService) pullAndSyncMarkdownDocs(
 			MaxFileBytes: s.maxDocBytes,
 		})
 		if idxErr != nil {
-			log.Printf("[DocRepoService] ADR-13 自动抽取失败 (repo=%s): %v", repo.Name, idxErr)
+			log.Printf("[DocRepoService] 文档检索索引自动抽取失败 (repo=%s): %v", repo.Name, idxErr)
 			result.IndexWarning = "自动抽取索引失败：" + idxErr.Error()
 		} else {
 			docs, chunks, nodes, edges := convertIndexSnapshotToModels(idxSnap)
 			if repErr := s.indexStore.ReplaceRepoSnapshot(ctx, repo.Name, commitSHA, docs, chunks, nodes, edges); repErr != nil {
-				log.Printf("[DocRepoService] ADR-13 索引入库失败 (repo=%s): %v", repo.Name, repErr)
+				log.Printf("[DocRepoService] 文档检索索引入库失败 (repo=%s): %v", repo.Name, repErr)
 				result.IndexWarning = "索引写入失败：" + repErr.Error()
 			} else {
 				result.IndexedDocs = len(docs)

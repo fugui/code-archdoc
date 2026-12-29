@@ -863,7 +863,7 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
             {batchMode && (
               <div className="code-archdoc-batch-panel">
                 <div className="code-archdoc-batch-panel-head">
-                  <span className="code-archdoc-field-label">批量目标范围（阶段 1 子模块并发 → 阶段 2 整仓上卷）</span>
+                  <span className="code-archdoc-field-label">批量目标范围（先并发生成子模块，再汇总整仓）</span>
                   <div className="code-archdoc-batch-toggles">
                     <label className="code-archdoc-radio-label">
                       <input
@@ -879,7 +879,7 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
                         checked={includeRepoScope}
                         onChange={(e) => setIncludeRepoScope(e.target.checked)}
                       />
-                      <span>阶段 2 同步生成整仓总览文档</span>
+                      <span>子模块完成后同步生成整仓总览文档</span>
                     </label>
                   </div>
                 </div>
