@@ -215,7 +215,7 @@ acceptance_criteria:
 | 维度 | 目标规则 |
 | :--- | :--- |
 | 取消业务配额熔断 | 移除 [单任务预估](../../services/generation_service.go)、[整批预估](../../services/batch_generation.go) 与 [参考文档全文精修预算拒单](../../services/ref_doc_refine_service.go#L275-L281)；删除 `max_tokens_per_task`、`scheduler.max_tokens_per_batch`、`max_files_per_task` 及 `TOKEN_BUDGET_EXCEEDED` / `BATCH_TOKEN_BUDGET_EXCEEDED` / `FILE_BUDGET_EXCEEDED` 错误码；超出单次上下文窗口时按章节分块处理 |
-| **保留兜底总时长硬上限** | 单任务默认总超时 **`2 小时`（`7200s`，配置可调）**；同时保留单轮**无进展看门狗**（默认 `180s` 内该会话无任何有效事件/进展即触发 `interrupt` 判定卡死），防止死循环永久占死槽位。超时停止时尽可能保存已完成并通过检查的槽位 |
+| **保留兜底总时长硬上限** | 单任务默认总超时 **`2 小时`（`7200s`，配置可调）**；同时保留单轮**无进展看门狗**（默认 **`20 分钟`（`1200s`，配置可调）**内该会话无任何有效事件/进展即触发 `interrupt` 判定卡死，适配内网慢速模型推理），防止死循环永久占死槽位。超时停止时尽可能保存已完成并通过检查的槽位 |
 | 用量仅供观测（防双计） | `session.step.*`、`session.tool.*` 与 `session.usage.updated` 分开展示；累计读数仅覆盖会话当前值，单次运行按去重后的已完成步骤统计（缺步时用起止差值核对，严禁累加两种来源）；统计写入失败不影响任务结果 |
 
 ### 5.2 极简内网读码与凭据边界
@@ -235,7 +235,7 @@ acceptance_criteria:
 | **OQ-1** | 执行引擎 | **Accepted** | **Pure OpenCode** 统一反推生成、增量刷新与 Canvas Studio 精修；一次切换，不并跑双引擎（`ADR-11` 无仓精修保留极简直连客户端） |
 | **OQ-2** | 会话接力 | **Accepted** | 同实例、同提交、同操作者条件下优先复用 `agent_session_id`；重启/变更/冲突时自动无感重建 |
 | **OQ-3** | 部署形态 | **Accepted** | **单托管常驻 `opencode serve`**（`127.0.0.1` + Basic Auth），通过 `POST /api/session` 的 `location.directory` 服务全部受管仓库；不做多仓进程池与 OS 挂载隔离 |
-| **OQ-4** | 用量与超时 | **Accepted** | 取消全部 Token / 费用 / 步数业务配额；默认 **`2 小时`（`7200s`）总时长硬上限** + `180s` 无进展看门狗 |
+| **OQ-4** | 用量与超时 | **Accepted** | 取消全部 Token / 费用 / 步数业务配额；默认 **`2 小时`（`7200s`）总时长硬上限** + **`20 分钟`（`1200s`）无进展看门狗**（均配置可调） |
 | **OQ-5** | 安全边界 | **Accepted** | 内网模型原生只读直读源码原文，不做进模前 MCP 读码适配与复杂脱敏；靠只读权限、禁 `.env*`、禁暴露 `/api/config` 与出口 **Verifier Gate 4** 硬阻断守住底线 |
 | **OQ-6** | Git-first 衔接 | **Accepted** | 复用 Frontmatter 1.0 与目标渲染；业务仓 MR 移交继续按 [ADR-12 Phase 2](./12-git-backed-document-versioning-and-branching.md) 独立推进 |
 
@@ -246,7 +246,7 @@ acceptance_criteria:
 按 **Wave A → Wave B → Wave C** 一次性完成 Clean-Slate 重构，不保留过渡期双引擎：
 
 - **Wave A（底座与规范）**：冻结 `DocType` v2 与 5 个内置模板；落地纯 Go `pkg/repomap/`、`extractor_proto.go` 复用与轻量跨模块边界；落地四级证据 `pkg/verifier/`（Gate 1~4）与无 AST `pkg/drift/`。
-- **Wave B（单常驻 OpenCode 与瘦身）**：实现 `pkg/agent/` 与单常驻 `OpenCodeServeClient`（`location.directory`、`/model`、`/event` SSE 分流、`/interrupt`、`2h` 超时与 `180s` 无进展探测、用量去重）；切换生成与 Canvas Studio 精修统一走 OpenCode；移除业务配额熔断；一次性删除 `archdoc_code_ir_facets`、CGO `treesitter/`、`slice.go` 及废弃的 `pkg/llm/` 生成/精修代码。
+- **Wave B（单常驻 OpenCode 与瘦身）**：实现 `pkg/agent/` 与单常驻 `OpenCodeServeClient`（`location.directory`、`/model`、`/event` SSE 分流、`/interrupt`、`2h` 超时与 `20m` 无进展探测、用量去重）；切换生成与 Canvas Studio 精修统一走 OpenCode；移除业务配额熔断；一次性删除 `archdoc_code_ir_facets`、CGO `treesitter/`、`slice.go` 及废弃的 `pkg/llm/` 生成/精修代码。
 - **Wave C（极简前端、构建与全量验证）**：重构 `DocTypeEditorDrawer`、`GenerateTaskModal`（移除引擎选择器与预算预检提示）、`TaskCenterPage` 与 `Canvas Studio Chat`；退役 [分片订阅指南](../06-ops/02-code-ir-facets-subscription-guide.md)；更新 [Makefile](../../Makefile) 取消服务端强制 CGO 要求。
 
 **核心验收标准**：
