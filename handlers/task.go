@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"code-archdoc/config"
 	"code-archdoc/models"
@@ -474,4 +476,101 @@ func (h *AppHandlers) RetrySlotTask(c *gin.Context) {
 	)
 
 	c.JSON(http.StatusAccepted, vo)
+}
+
+// StreamTaskEvents 推送运行中任务的实时步骤、只读工具调用摘要与槽位进度 SSE 事件流（GET /api/tasks/:task_id/events，需 ScopeWrite）。
+func (h *AppHandlers) StreamTaskEvents(c *gin.Context) {
+	taskIDVal, err := strconv.ParseUint(c.Param("task_id"), 10, 64)
+	if err != nil || taskIDVal == 0 {
+		WriteError(c, http.StatusBadRequest, ErrCodeInvalidParam, "task_id 参数非法", nil)
+		return
+	}
+	taskID := uint(taskIDVal)
+
+	repoID, subdir, err := h.genSvc.GetTaskScope(c.Request.Context(), taskID)
+	if err != nil {
+		if errors.Is(err, models.ErrNotFound) {
+			WriteError(c, http.StatusNotFound, ErrCodeNotFound, "目标任务不存在", nil)
+			return
+		}
+		WriteError(c, http.StatusInternalServerError, ErrCodeInternalError, "查询任务归属范围失败", nil)
+		return
+	}
+
+	if _, _, ok := h.CheckScopeWriteOrAbort(c, repoID, subdir); !ok {
+		return
+	}
+
+	detail, err := h.genSvc.GetTaskDetail(c.Request.Context(), taskID)
+	if err != nil {
+		WriteError(c, http.StatusInternalServerError, ErrCodeInternalError, "查询任务详情失败", nil)
+		return
+	}
+
+	w := c.Writer
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+
+	flusher, canFlush := w.(http.Flusher)
+	sendSSE := func(event string, payload any) bool {
+		raw, mErr := json.Marshal(payload)
+		if mErr != nil {
+			return true
+		}
+		if _, wErr := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, string(raw)); wErr != nil {
+			return false
+		}
+		if canFlush {
+			flusher.Flush()
+		}
+		return true
+	}
+
+	if !sendSSE("snapshot", detail) {
+		return
+	}
+
+	history, ch, unsub := h.genSvc.EventHub().Subscribe(taskID)
+	defer unsub()
+
+	for _, ev := range history {
+		if !sendSSE(ev.Type, ev) {
+			return
+		}
+	}
+
+	// 若任务已终态则回放完历史事件后直接结束 SSE 流
+	if detail.Status == models.TaskStatusReady || detail.Status == models.TaskStatusFailed || detail.Status == models.TaskStatusCanceled {
+		return
+	}
+
+	heartbeat := time.NewTicker(20 * time.Second)
+	defer heartbeat.Stop()
+
+	for {
+		select {
+		case <-c.Request.Context().Done():
+			return
+		case <-heartbeat.C:
+			if _, wErr := fmt.Fprint(w, ": ping\n\n"); wErr != nil {
+				return
+			}
+			if canFlush {
+				flusher.Flush()
+			}
+		case ev, ok := <-ch:
+			if !ok {
+				return
+			}
+			if !sendSSE(ev.Type, ev) {
+				return
+			}
+			if ev.Type == "succeeded" || ev.Type == "failed" || ev.Type == "interrupted" {
+				return
+			}
+		}
+	}
 }

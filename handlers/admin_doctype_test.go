@@ -526,12 +526,10 @@ func TestCreateDocTypeWithGovernancePoliciesAndSourceTools(t *testing.T) {
 				"title":               "1. 核心并发与源码调用链",
 				"ownership":           "auto",
 				"required":            true,
-				"ir_facets":           []string{"tree", "deps", "symbols", "http_routes"},
-				"token_budget":        10000,
 				"min_chars":           40,
-				"enable_source_tools": true,
-				"max_tool_rounds":     4,
-				"instruction_hint":    "调用只读源码工具核实关键链路。",
+				"instruction":         "调用只读源码工具核实关键链路。",
+				"acceptance_criteria": []string{"列出核心并发入口与调用链"},
+				"focus_globs":         []string{"services/**/*.go"},
 			},
 		},
 		"template_md":          "# 治理增强架构文档\n\n## 1. 核心并发与源码调用链\n<!-- slot:runtime_flow -->\n",
@@ -544,7 +542,7 @@ func TestCreateDocTypeWithGovernancePoliciesAndSourceTools(t *testing.T) {
 		t.Fatalf("合法高级策略创建应返回 201，实际 %d: %s", wCreate.Code, wCreate.Body.String())
 	}
 
-	// 回读 GET /api/doc-types/:slug 校验 detail.slots、latest_revision.slots_snapshot 与 meta 高级策略无损保留
+	// 回读 GET /api/doc-types/:slug 校验 ADR-15 v2 槽位字段（instruction / acceptance_criteria / focus_globs）与策略无损保留
 	wDetail := doAdminDocTypeReq(env.router, http.MethodGet, "/api/doc-types/governed-arch", env.adminTok, nil)
 	if wDetail.Code != http.StatusOK {
 		t.Fatalf("GET 详情失败: %d %s", wDetail.Code, wDetail.Body.String())
@@ -553,15 +551,14 @@ func TestCreateDocTypeWithGovernancePoliciesAndSourceTools(t *testing.T) {
 	if err := json.Unmarshal(wDetail.Body.Bytes(), &detail); err != nil {
 		t.Fatalf("解析详情 JSON 失败: %v", err)
 	}
-	if len(detail.Slots) != 1 || !detail.Slots[0].EnableSourceTools || detail.Slots[0].MaxToolRounds != 4 {
-		t.Fatalf("detail.slots 丢失源码工具配置: %+v", detail.Slots)
+	if len(detail.Slots) != 1 || detail.Slots[0].Instruction != "调用只读源码工具核实关键链路。" ||
+		len(detail.Slots[0].AcceptanceCriteria) != 1 || len(detail.Slots[0].FocusGlobs) != 1 {
+		t.Fatalf("detail.slots 丢失 ADR-15 v2 字段: %+v", detail.Slots)
 	}
 	if detail.LatestRevision == nil || len(detail.LatestRevision.SlotsSnapshot) != 1 ||
-		!detail.LatestRevision.SlotsSnapshot[0].EnableSourceTools || detail.LatestRevision.SlotsSnapshot[0].MaxToolRounds != 4 {
-		t.Fatalf("latest_revision.slots_snapshot 丢失源码工具配置: %+v", detail.LatestRevision)
-	}
-	if len(detail.Meta.RepoIRFacets) != 3 || len(detail.Meta.ContextInputs) != 3 {
-		t.Fatalf("meta.repo_ir_facets 或 context_inputs 未完整透传: repo=%+v ctx=%+v", detail.Meta.RepoIRFacets, detail.Meta.ContextInputs)
+		detail.LatestRevision.SlotsSnapshot[0].Instruction != "调用只读源码工具核实关键链路。" ||
+		len(detail.LatestRevision.SlotsSnapshot[0].AcceptanceCriteria) != 1 {
+		t.Fatalf("latest_revision.slots_snapshot 丢失 ADR-15 v2 字段: %+v", detail.LatestRevision)
 	}
 	if detail.Meta.ModuleDigestSource == nil || detail.Meta.ModuleDigestSource.SlotID != "runtime_flow" || detail.Meta.ModuleDigestSource.MaxChars != 600 {
 		t.Fatalf("meta.module_digest_source 未完整透传: %+v", detail.Meta.ModuleDigestSource)
@@ -582,27 +579,36 @@ func TestCreateDocTypeWithGovernancePoliciesAndSourceTools(t *testing.T) {
 	if err := json.Unmarshal(metaBytes, &diskMeta); err != nil {
 		t.Fatalf("解析磁盘 meta.json 失败: %v", err)
 	}
-	if len(diskMeta.RepoIRFacets) != 3 || len(diskMeta.ContextInputs) != 3 || !diskMeta.Slots[0].EnableSourceTools || diskMeta.Slots[0].MaxToolRounds != 4 {
-		t.Fatalf("磁盘 meta.json 字段未完整保留: %+v", diskMeta)
+	if diskMeta.SchemaVersion != doctype.CurrentSchemaVersion ||
+		diskMeta.Slots[0].Instruction != "调用只读源码工具核实关键链路。" ||
+		len(diskMeta.Slots[0].AcceptanceCriteria) != 1 ||
+		len(diskMeta.Slots[0].FocusGlobs) != 1 {
+		t.Fatalf("磁盘 meta.json v2 字段未完整保留: %+v", diskMeta)
 	}
 
-	// 非法 repo_ir_facets 请求应返回 400 且无磁盘目录残留
+	// 非法 focus_globs（包含路径穿越 ..）请求应返回 400 且无磁盘目录残留
 	invalidPayload := map[string]any{
-		"slug":                 "invalid-repo-facet",
-		"display_name":         "非法分片测试",
-		"timeout_seconds":      300,
-		"ir_facets":            []string{"tree"},
-		"repo_ir_facets":       []string{"not_a_facet"},
-		"slots":                validPayload["slots"],
+		"slug":            "invalid-focus-glob",
+		"display_name":    "非法路径提示测试",
+		"timeout_seconds": 300,
+		"slots": []map[string]any{{
+			"slot_id":     "runtime_flow",
+			"title":       "1. 核心链路",
+			"ownership":   "auto",
+			"required":    true,
+			"min_chars":   40,
+			"instruction": "核实关键链路。",
+			"focus_globs": []string{"../etc/passwd"},
+		}},
 		"template_md":          validPayload["template_md"],
 		"generation_prompt_md": "指令",
 		"refine_prompt_md":     "",
 	}
 	wBad := doAdminDocTypeReq(env.router, http.MethodPost, "/api/admin/doc-types", env.adminTok, invalidPayload)
 	if wBad.Code != http.StatusBadRequest {
-		t.Fatalf("非法 repo_ir_facets 应返回 400，实际 %d: %s", wBad.Code, wBad.Body.String())
+		t.Fatalf("非法 focus_globs 应返回 400，实际 %d: %s", wBad.Code, wBad.Body.String())
 	}
-	if _, statErr := os.Stat(filepath.Join(env.docTypesDir, "invalid-repo-facet")); !os.IsNotExist(statErr) {
+	if _, statErr := os.Stat(filepath.Join(env.docTypesDir, "invalid-focus-glob")); !os.IsNotExist(statErr) {
 		t.Fatalf("非法请求不应残留磁盘目录，实际 stat err=%v", statErr)
 	}
 }

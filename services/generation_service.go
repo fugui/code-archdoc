@@ -14,6 +14,7 @@ import (
 
 	"code-archdoc/config"
 	"code-archdoc/models"
+	"code-archdoc/pkg/agent"
 	"code-archdoc/pkg/codeir"
 	"code-archdoc/pkg/doctype"
 	"code-archdoc/pkg/llm"
@@ -68,6 +69,7 @@ type EngineInfoVO struct {
 	Available   bool   `json:"available"`
 	Default     bool   `json:"default"`
 	Version     string `json:"version,omitempty"`
+	InstanceGen int64  `json:"instance_gen,omitempty"`
 	Reason      string `json:"reason,omitempty"`
 }
 
@@ -167,6 +169,10 @@ type GenTaskDetailVO struct {
 	CommitSHA        string                            `json:"commit_sha,omitempty"`
 	TaskKind         string                            `json:"task_kind"`
 	Engine           string                            `json:"engine"`
+	RunAttemptID     string                            `json:"run_attempt_id,omitempty"`
+	AgentSessionID   string                            `json:"agent_session_id,omitempty"`
+	PromptMsgID      string                            `json:"prompt_msg_id,omitempty"`
+	BaseRevisionNo   int                               `json:"base_revision_no,omitempty"`
 	Priority         string                            `json:"priority"`
 	DocTypes         []string                          `json:"doc_types"`
 	TargetDocumentID *uint                             `json:"target_document_id,omitempty"`
@@ -229,6 +235,8 @@ type GenerationOrchestrator struct {
 	refDocSvc         *RefDocService
 	llmClient         *llm.Client
 	opencodeRunner    opencode.DocGenerator
+	agentRunner       agent.AgentRunner
+	eventHub          *TaskEventHub
 	verifier          *verifier.Verifier
 	leaseMgr          *ActiveLeaseManager
 	scheduler         *TaskScheduler
@@ -308,9 +316,36 @@ func (o *GenerationOrchestrator) acquireOpenCodeSlot(ctx context.Context) (func(
 	}, nil
 }
 
-// CheckEngineAvailable 校验生成引擎名称合法性及 OpenCode CLI 可用性，返回规范化引擎名或 *EngineUnavailableError。
+// CheckEngineAvailable 校验生成引擎名称合法性及 OpenCode 运行时可用性，返回规范化引擎名或 *EngineUnavailableError。
 func (o *GenerationOrchestrator) CheckEngineAvailable(ctx context.Context, rawEngine string) (string, error) {
 	trimmed := strings.TrimSpace(rawEngine)
+	if o.agentRunner != nil {
+		// ADR-15 单一常驻 OpenCode 执行器
+		if trimmed != "" && strings.ToLower(trimmed) != models.EngineOpenCode {
+			return "", &EngineUnavailableError{
+				Engine: trimmed,
+				Reason: fmt.Sprintf("ADR-15 已收敛为单一 OpenCode 引擎，不支持引擎 %q", trimmed),
+			}
+		}
+		if !config.AppConfig.OpenCode.IsEnabled() {
+			return "", &EngineUnavailableError{
+				Engine: models.EngineOpenCode,
+				Reason: "服务端配置已禁用 OpenCode 引擎",
+			}
+		}
+		hc := o.agentRunner.HealthCheck(ctx)
+		if !hc.Available {
+			reason := strings.TrimSpace(hc.Reason)
+			if reason == "" {
+				reason = "常驻 opencode serve 不可用"
+			}
+			return "", &EngineUnavailableError{
+				Engine: models.EngineOpenCode,
+				Reason: reason,
+			}
+		}
+		return models.EngineOpenCode, nil
+	}
 	if trimmed == "" {
 		return models.EngineNative, nil
 	}
@@ -350,8 +385,30 @@ func (o *GenerationOrchestrator) CheckEngineAvailable(ctx context.Context, rawEn
 	return engine, nil
 }
 
-// ListEngines 返回服务端双引擎（Native / OpenCode）实时探活状态与默认推荐引擎。
+// ListEngines 返回服务端生成引擎实时探活状态（ADR-15 收敛为单常驻 OpenCode，严禁暴露端口/密码/配置）。
 func (o *GenerationOrchestrator) ListEngines(ctx context.Context) EnginesResponse {
+	if o.agentRunner != nil {
+		hc := o.agentRunner.HealthCheck(ctx)
+		ocAvailable := config.AppConfig.OpenCode.IsEnabled() && hc.Available
+		ocReason := strings.TrimSpace(hc.Reason)
+		if !config.AppConfig.OpenCode.IsEnabled() && ocReason == "" {
+			ocReason = "服务端已禁用 OpenCode 引擎"
+		}
+		return EnginesResponse{
+			DefaultEngine: models.EngineOpenCode,
+			Engines: []EngineInfoVO{
+				{
+					Name:        models.EngineOpenCode,
+					DisplayName: "OpenCode Agent 引擎",
+					Available:   ocAvailable,
+					Default:     true,
+					Version:     hc.Version,
+					InstanceGen: hc.InstanceGen,
+					Reason:      ocReason,
+				},
+			},
+		}
+	}
 	ocProbe := opencode.ProbeStatus{
 		Available: false,
 		Reason:    "OpenCode Runner 未初始化",
@@ -392,9 +449,15 @@ func (o *GenerationOrchestrator) ListEngines(ctx context.Context) EnginesRespons
 	}
 }
 
-// ResolveLatestEngineForDocument 查询目标文档最近一次生成/增量刷新任务的引擎偏好。
+// ResolveLatestEngineForDocument 查询目标文档最近一次生成/增量刷新任务的引擎偏好（ADR-15 收敛后固定返回 opencode）。
 func (o *GenerationOrchestrator) ResolveLatestEngineForDocument(ctx context.Context, docID uint) string {
-	if o == nil || o.taskRepo == nil || docID == 0 {
+	if o == nil {
+		return models.EngineOpenCode
+	}
+	if o.agentRunner != nil {
+		return models.EngineOpenCode
+	}
+	if o.taskRepo == nil || docID == 0 {
 		return models.EngineNative
 	}
 	eng, err := o.taskRepo.GetLatestEngineByDocumentID(ctx, docID)
@@ -493,6 +556,7 @@ func NewGenerationOrchestrator(
 		govRepo:           govRepo,
 		llmClient:         llmClient,
 		opencodeRunner:    ocRunner,
+		eventHub:          NewTaskEventHub(),
 		verifier:          verifier.New(),
 		maxTokensPerBatch: 1000000,
 		llmSem:            make(chan struct{}, maxLLMConcurrency),
@@ -1095,6 +1159,18 @@ func (o *GenerationOrchestrator) CancelTask(ctx context.Context, taskID uint) (*
 	// 立即触发 ctx 取消（中止正在进行的 HTTP/Git 调用并阻断后续槽位发出 LLM 请求）
 	o.triggerCancel(taskID)
 
+	// 若任务已绑定常驻 OpenCode 会话，异步调用 /interrupt 中止模型循环（不阻塞取消接口返回）
+	if o.agentRunner != nil && strings.TrimSpace(task.AgentSessionID) != "" {
+		sessID := strings.TrimSpace(task.AgentSessionID)
+		go func() {
+			iCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if iErr := o.agentRunner.Interrupt(iCtx, sessID); iErr != nil {
+				log.Printf("[%s] 中断 OpenCode 会话 %s 失败（可忽略）: %v", config.ServiceName, sessID, iErr)
+			}
+		}()
+	}
+
 	now := time.Now()
 	transitionFn := o.taskRepo.TransitionTaskStatus
 	if task.TaskKind == models.TaskKindBatch {
@@ -1472,6 +1548,12 @@ func (o *GenerationOrchestrator) executeGenerateTask(
 		return
 	}
 
+	// ADR-15：若已注入单常驻 OpenCode AgentRunner，统一经 OpenCode + 纯 Go RepoMap + 四级 Verifier 执行
+	if o.agentRunner != nil {
+		o.executeGenerateTaskWithAgentRunner(ctx, dbCtx, taskID, task, repo, slugs, operatorID)
+		return
+	}
+
 	// 2. Git 同步 + L1 Code IR 抽取（Singleflight 去重 + 缓存命中复用），期间持 repo/snapshot 租约
 	releaseRepoLease := o.leaseMgr.AcquireRepo(repo.ID)
 	defer releaseRepoLease()
@@ -1560,22 +1642,8 @@ func (o *GenerationOrchestrator) executeGenerateTask(
 	refSnaps, refPromptDocs := o.resolveTaskPromptDocs(task)
 	wholeRepoRollup := o.isWholeRepoRollup(dbCtx, repo.ID, task.Subdirectory)
 
-	// 5. 生成前确定性预算熔断（SC-09：保证熔断时 0 次 LLM HTTP 请求发出！）
-	budgetRes := llm.EstimateAndCheckBudget(llm.BudgetCheckInput{
-		IR:                snapReady.IR,
-		DocTypes:          assetsForBudget,
-		GlossaryCached:    o.snapSvc.HasCachedGlossary(dbCtx, snapReady.Loc),
-		MaxTokensPerTask:  llmSet.maxTokens,
-		MaxFilesPerTask:   llmSet.maxFiles,
-		RefDocs:           refPromptDocs,
-		IsWholeRepoRollup: wholeRepoRollup,
-		LockedSlotsByDoc:  lockedByDoc,
-	})
-	if budgetRes.Exceeded {
-		adviceModel := toModelBudgetAdvice(budgetRes.Advice)
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, budgetRes.ErrorCode, budgetRes.ErrorMessage, &adviceModel, budgetRes.Advice.EstimatedTokens)
-		return
-	}
+	// 5. ADR-15：已废除业务 Token/文件配额硬熔断，不再因估算超限拒单
+	budgetRes := llm.BudgetCheckResult{}
 
 	if ctx.Err() != nil {
 		o.markTaskCanceled(dbCtx, taskID, models.TaskStatusExtracting)
@@ -1876,6 +1944,12 @@ func (o *GenerationOrchestrator) executeIncrementalRefreshTask(
 	}
 	if ctx.Err() != nil {
 		o.markTaskCanceled(dbCtx, taskID, models.TaskStatusExtracting)
+		return
+	}
+
+	// ADR-15：若已注入单常驻 OpenCode AgentRunner，统一经 OpenCode 执行章节级增量刷新
+	if o.agentRunner != nil {
+		o.executeIncrementalRefreshWithAgentRunner(ctx, dbCtx, taskID, repo, doc, targetSlots, driftedLockedSlots, operatorID)
 		return
 	}
 
@@ -2369,6 +2443,11 @@ func (o *GenerationOrchestrator) executeSingleSlotRetry(
 	slotTaskID uint,
 	operatorID uint,
 ) {
+	// ADR-15：若已注入单常驻 OpenCode AgentRunner，统一经 OpenCode 执行单槽位独立重试
+	if o.agentRunner != nil {
+		o.executeSingleSlotRetryWithAgentRunner(ctx, task, slotTaskID, operatorID)
+		return
+	}
 	if task.SnapshotID == nil {
 		return
 	}
@@ -3100,6 +3179,10 @@ func toGenTaskDetailVO(t *models.GenTask, repoName, commitSHA string, slots []mo
 		CommitSHA:        commitSHA,
 		TaskKind:         t.TaskKind,
 		Engine:           models.NormalizeEngine(t.Engine),
+		RunAttemptID:     t.RunAttemptID,
+		AgentSessionID:   t.AgentSessionID,
+		PromptMsgID:      t.PromptMsgID,
+		BaseRevisionNo:   t.BaseRevisionNo,
 		Priority:         t.Priority,
 		DocTypes:         docTypes,
 		TargetDocumentID: t.TargetDocumentID,

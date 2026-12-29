@@ -223,17 +223,42 @@ func (o *GenerationOrchestrator) executeBatchGenerateTask(
 	releaseRepoLease := o.leaseMgr.AcquireRepo(repo.ID)
 	defer releaseRepoLease()
 
-	// 1. 一次全仓基础快照同步与 L1 抽取，为所有子模块复用基础快照并计算批量总预算
-	baseSnap, err := o.snapSvc.EnsureSnapshot(ctx, repo, "", refName)
-	if err != nil {
-		if ctx.Err() != nil {
-			o.markBatchTaskCanceled(dbCtx, parentTaskID, models.TaskStatusExtracting)
+	// 1. 一次全仓基础快照同步（Agent 模式下走纯 Go RepoMap 轻量快照；旧路径跳过预算熔断）
+	var baseSnapID uint
+	resolvedRefName := refName
+	if o.agentRunner != nil {
+		_, _, commitSHA, rm, cleanupView, prepErr := o.prepareAgentWorkspace(ctx, dbCtx, repo, "", refName)
+		if cleanupView != nil {
+			cleanupView()
+		}
+		if prepErr != nil {
+			if ctx.Err() != nil {
+				o.markBatchTaskCanceled(dbCtx, parentTaskID, models.TaskStatusExtracting)
+				return
+			}
+			o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusExtracting, "EXTRACT_FAILED", prepErr.Error(), nil, 0)
 			return
 		}
-		o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusExtracting, "EXTRACT_FAILED", err.Error(), nil, 0)
-		return
+		snapRec, snapErr := o.ensureLightweightSnapshot(dbCtx, repo.ID, "", refName, commitSHA, rm)
+		if snapErr != nil {
+			o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusExtracting, "SNAPSHOT_SAVE_FAILED", snapErr.Error(), nil, 0)
+			return
+		}
+		baseSnapID = snapRec.ID
+		resolvedRefName = snapRec.RefName
+	} else {
+		baseSnap, err := o.snapSvc.EnsureSnapshot(ctx, repo, "", refName)
+		if err != nil {
+			if ctx.Err() != nil {
+				o.markBatchTaskCanceled(dbCtx, parentTaskID, models.TaskStatusExtracting)
+				return
+			}
+			o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusExtracting, "EXTRACT_FAILED", err.Error(), nil, 0)
+			return
+		}
+		baseSnapID = baseSnap.Snapshot.ID
+		resolvedRefName = baseSnap.Snapshot.RefName
 	}
-	baseSnapID := baseSnap.Snapshot.ID
 	releaseSnapLease := o.leaseMgr.AcquireSnapshot(baseSnapID)
 	defer releaseSnapLease()
 
@@ -242,7 +267,7 @@ func (o *GenerationOrchestrator) executeBatchGenerateTask(
 		"progress_percent": 15,
 	})
 
-	// 2. 加载 DocType 资产并执行批前总预算熔断（SC-18：超限时 0 次 LLM 请求）
+	// 2. 加载 DocType 资产并校验模型配置可用性（ADR-15：移除 BATCH_TOKEN_BUDGET_EXCEEDED 业务配额拒单）
 	assets := make([]*doctype.AssetBundle, 0, len(slugs))
 	for _, slug := range slugs {
 		dtModel, dtRev, dtErr := o.docTypeRepo.GetBySlug(dbCtx, slug)
@@ -263,31 +288,6 @@ func (o *GenerationOrchestrator) executeBatchGenerateTask(
 		return
 	}
 
-	totalEstimated, breakdown := o.estimateBatchTokens(baseSnap, assets, moduleSubdirs, includeRepoScope)
-	budgetLimit := o.maxTokensPerBatch
-	if budgetLimit <= 0 {
-		budgetLimit = 1000000
-	}
-	if totalEstimated > budgetLimit {
-		advice := &models.BudgetAdvice{
-			EstimatedTokens:  totalEstimated,
-			MaxTokensPerTask: budgetLimit,
-			EffectiveFiles:   baseSnap.IR.Tree.TotalFiles,
-			ModuleBreakdown:  breakdown,
-			Suggestions: []string{
-				"请减少单次批量勾选的模块数量或文档类型，分批发起生成",
-				"可在模块治理面板将非核心目录标记为 ignored 以缩小生成范围",
-			},
-		}
-		o.markBatchTaskFailed(
-			dbCtx, parentTaskID, models.TaskStatusExtracting,
-			"BATCH_TOKEN_BUDGET_EXCEEDED",
-			fmt.Sprintf("批量生成预估总 Token (%d) 超过批量预算上限 (%d)", totalEstimated, budgetLimit),
-			advice, totalEstimated,
-		)
-		return
-	}
-
 	if ctx.Err() != nil {
 		o.markBatchTaskCanceled(dbCtx, parentTaskID, models.TaskStatusExtracting)
 		return
@@ -295,7 +295,6 @@ func (o *GenerationOrchestrator) executeBatchGenerateTask(
 
 	if err := o.taskRepo.TransitionBatchTaskStatus(dbCtx, parentTaskID, models.TaskStatusExtracting, models.TaskStatusGenerating, map[string]any{
 		"snapshot_id":      baseSnapID,
-		"estimated_tokens": totalEstimated,
 		"progress_percent": 20,
 	}); err != nil {
 		return
@@ -323,11 +322,11 @@ func (o *GenerationOrchestrator) executeBatchGenerateTask(
 				o.markBatchTaskCanceled(dbCtx, parentTaskID, models.TaskStatusGenerating)
 				return
 			}
-			childID, subErr := o.submitBatchChildTask(dbCtx, parentTaskID, repo, sub, baseSnap.Snapshot.RefName, []string{slug}, childMode, engine, excludeRefDocIDs, operatorID)
+			childID, subErr := o.submitBatchChildTask(dbCtx, parentTaskID, repo, sub, resolvedRefName, []string{slug}, childMode, engine, excludeRefDocIDs, operatorID)
 			if subErr != nil {
 				// 队列满等错误记录在父任务并跳过后续创建
 				o.cancelChildTasksByIDs(dbCtx, stage1IDs)
-				o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusGenerating, "BATCH_CHILD_DISPATCH_FAILED", subErr.Error(), nil, totalEstimated)
+				o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusGenerating, "BATCH_CHILD_DISPATCH_FAILED", subErr.Error(), nil, 0)
 				return
 			}
 			stage1IDs = append(stage1IDs, childID)
@@ -352,10 +351,10 @@ func (o *GenerationOrchestrator) executeBatchGenerateTask(
 				o.markBatchTaskCanceled(dbCtx, parentTaskID, models.TaskStatusGenerating)
 				return
 			}
-			repoChildID, subErr := o.submitBatchChildTask(dbCtx, parentTaskID, repo, "", baseSnap.Snapshot.RefName, []string{slug}, childMode, engine, excludeRefDocIDs, operatorID)
+			repoChildID, subErr := o.submitBatchChildTask(dbCtx, parentTaskID, repo, "", resolvedRefName, []string{slug}, childMode, engine, excludeRefDocIDs, operatorID)
 			if subErr != nil {
 				o.cancelChildTasksByIDs(dbCtx, stage2IDs)
-				o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusGenerating, "BATCH_CHILD_DISPATCH_FAILED", subErr.Error(), nil, totalEstimated)
+				o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusGenerating, "BATCH_CHILD_DISPATCH_FAILED", subErr.Error(), nil, 0)
 				return
 			}
 			stage2IDs = append(stage2IDs, repoChildID)
@@ -377,7 +376,7 @@ func (o *GenerationOrchestrator) executeBatchGenerateTask(
 	// 5. 汇总所有子任务终态决定父任务终态
 	children, cErr := o.taskRepo.ListChildTasks(dbCtx, parentTaskID)
 	if cErr != nil {
-		o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusGenerating, "BATCH_SUMMARY_FAILED", cErr.Error(), nil, totalEstimated)
+		o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusGenerating, "BATCH_SUMMARY_FAILED", cErr.Error(), nil, 0)
 		return
 	}
 	failedCount := 0
@@ -391,7 +390,7 @@ func (o *GenerationOrchestrator) executeBatchGenerateTask(
 		}
 	}
 	if len(children) > 0 && readyCount == 0 && failedCount == len(children) {
-		o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusGenerating, "ALL_CHILDREN_FAILED", "全部批量子任务执行失败", nil, totalEstimated)
+		o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusGenerating, "ALL_CHILDREN_FAILED", "全部批量子任务执行失败", nil, 0)
 		return
 	}
 

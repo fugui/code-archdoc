@@ -271,14 +271,11 @@ func (s *RefDocService) RefineRefDoc(
 		return nil, err
 	}
 
+	// ADR-15：取消 422 TOKEN_BUDGET_EXCEEDED 业务配额拒单；
+	// 大篇 full 精修超出单轮模型窗口时自动按章节分块执行并合并提案（ADR-11 无仓精修保留精简直连客户端）
 	if scopeType == refdoc.RefineScopeFull && mode == refdoc.RefineModeRevise && presetAction != refdoc.RefinePresetRefreshSummary {
-		dynamicLimit := min(max(cfg.MaxTokensPerTask/2, 4000), refdoc.DefaultFullRefineMaxTokens)
-		estTokens, effLimit, exceeded := refdoc.CheckFullRefineBudget(baseMD, dynamicLimit)
-		if exceeded {
-			return nil, &RefDocTokenBudgetExceededError{
-				EstimatedTokens:     estTokens,
-				MaxFullRefineTokens: effLimit,
-			}
+		if _, _, exceeded := refdoc.CheckFullRefineBudget(baseMD, refdoc.DefaultFullRefineMaxTokens); exceeded {
+			return s.refineFullRefDocChunked(ctx, doc, baseMD, toc, lines, presetAction, userPrompt, ep, cfg, user.ID)
 		}
 	}
 
@@ -402,6 +399,126 @@ func (s *RefDocService) RefineRefDoc(
 		Preflight:              preflight,
 		SuggestedSummaryMD:     clampSummaryRunes(parsedOut.SuggestedSummaryMD, 300),
 		SuggestedDeclaredTerms: parsedOut.SuggestedDeclaredTerms,
+	}, nil
+}
+
+// refineFullRefDocChunked 当 ADR-11 无仓参考文档全文精修超过单轮安全窗口时，按顶层 TOC 章节自动分块精修并合并提案。
+func (s *RefDocService) refineFullRefDocChunked(
+	ctx context.Context,
+	doc *models.ReferenceDoc,
+	baseMD string,
+	toc []refdoc.HeadingNode,
+	lines []string,
+	presetAction string,
+	userPrompt string,
+	ep llm.EndpointConfig,
+	cfg *models.LLMConfig,
+	userID uint,
+) (*RefineRefDocResponse, error) {
+	type chunkRange struct {
+		title     string
+		startLine int
+		endLine   int
+		node      *refdoc.HeadingNode
+	}
+
+	lineCount := len(lines)
+	var chunks []chunkRange
+	if len(toc) > 0 {
+		if toc[0].StartLine > 1 {
+			pre := refdoc.HeadingNode{SectionID: "__preamble__", Title: "文档导言", Level: 1, StartLine: 1, EndLine: toc[0].StartLine - 1}
+			chunks = append(chunks, chunkRange{title: pre.Title, startLine: pre.StartLine, endLine: pre.EndLine, node: &pre})
+		}
+		// 仅按顶层标题或无重叠区间切分，避免子章节重复精修
+		cursor := 1
+		if len(chunks) > 0 {
+			cursor = chunks[len(chunks)-1].endLine + 1
+		}
+		for i := range toc {
+			n := toc[i]
+			if n.StartLine < cursor {
+				continue
+			}
+			end := min(n.EndLine, lineCount)
+			nodeCopy := n
+			chunks = append(chunks, chunkRange{title: n.Title, startLine: n.StartLine, endLine: end, node: &nodeCopy})
+			cursor = end + 1
+		}
+		if cursor <= lineCount {
+			chunks = append(chunks, chunkRange{title: "文档尾部", startLine: cursor, endLine: lineCount})
+		}
+	}
+	if len(chunks) == 0 {
+		const blockLines = 120
+		for start := 1; start <= lineCount; start += blockLines {
+			end := min(start+blockLines-1, lineCount)
+			chunks = append(chunks, chunkRange{title: fmt.Sprintf("片段 L%d-L%d", start, end), startLine: start, endLine: end})
+		}
+	}
+
+	var currentTerms []string
+	if len(doc.DeclaredTerms) > 0 {
+		_ = json.Unmarshal(doc.DeclaredTerms, &currentTerms)
+	}
+
+	mergedParts := make([]string, 0, len(chunks))
+	answerParts := make([]string, 0, len(chunks))
+	for _, ch := range chunks {
+		frag := strings.Join(lines[ch.startLine-1:ch.endLine], "\n")
+		promptMsgs, _, err := refdoc.BuildRefinePrompt(refdoc.RefinePromptInput{
+			Title:           doc.Title,
+			DocKind:         doc.DocKind,
+			TOC:             toc,
+			FullMarkdown:    frag,
+			ScopeType:       refdoc.RefineScopeSection,
+			Mode:            refdoc.RefineModeRevise,
+			PresetAction:    presetAction,
+			UserPrompt:      userPrompt,
+			TargetSection:   ch.node,
+			TargetFragment:  frag,
+			CurrentTerms:    currentTerms,
+			MaxContextBytes: s.maxBytes,
+		})
+		if err != nil {
+			return nil, err
+		}
+		llmMsgs := make([]llm.Message, 0, len(promptMsgs))
+		for _, m := range promptMsgs {
+			llmMsgs = append(llmMsgs, llm.Message{Role: m.Role, Content: m.Content})
+		}
+		chatResp, llmErr := s.llmClient.ChatCompletion(ctx, ep, llm.ChatRequest{Messages: llmMsgs})
+		s.recordRefDocLLMUsage(ctx, doc, refdoc.RefineModeRevise, userID, DisplayModelLabel(cfg), chatResp, llmErr)
+		if llmErr != nil {
+			return nil, llmErr
+		}
+		parsedOut, err := refdoc.ParseRefineLLMOutput(chatResp.Content, refdoc.RefineModeRevise, presetAction)
+		if err != nil {
+			return nil, err
+		}
+		revised := strings.ReplaceAll(parsedOut.RevisedMarkdown, "\r\n", "\n")
+		if strings.TrimSpace(revised) == "" {
+			revised = frag
+		}
+		mergedParts = append(mergedParts, revised)
+		if strings.TrimSpace(parsedOut.AnswerMD) != "" {
+			answerParts = append(answerParts, fmt.Sprintf("- **%s**：%s", ch.title, strings.TrimSpace(parsedOut.AnswerMD)))
+		}
+	}
+
+	proposedFullMD := strings.Join(mergedParts, "\n")
+	unifiedDiff, _, _ := drift.ComputeUnifiedDiff(baseMD, proposedFullMD)
+	preflight := runRefinePreflight("full", proposedFullMD, s.maxBytes, doc.DocKind)
+	answerMD := fmt.Sprintf("文档较长，已自动按 %d 个章节分块精修并合并提案。\n\n%s", len(chunks), strings.Join(answerParts, "\n"))
+
+	return &RefineRefDocResponse{
+		AnswerMD:             answerMD,
+		Mode:                 refdoc.RefineModeRevise,
+		ScopeType:            refdoc.RefineScopeFull,
+		OriginalFragment:     baseMD,
+		ProposedFragment:     proposedFullMD,
+		ProposedFullMarkdown: proposedFullMD,
+		UnifiedDiff:          unifiedDiff,
+		Preflight:            preflight,
 	}, nil
 }
 

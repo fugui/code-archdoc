@@ -103,10 +103,11 @@ type LLMProbeResult struct {
 
 // LLMConfigService 负责平等模型池管理、唯一默认模型切换、脱敏视图构建与连通性探活。
 type LLMConfigService struct {
-	govRepo     GovernanceRepo
-	docTypeRepo DocTypeRepo
-	httpClient  *http.Client
-	userAgent   string
+	govRepo         GovernanceRepo
+	docTypeRepo     DocTypeRepo
+	httpClient      *http.Client
+	userAgent       string
+	onConfigChanged func(ctx context.Context)
 }
 
 func NewLLMConfigService(govRepo GovernanceRepo) *LLMConfigService {
@@ -128,6 +129,23 @@ func (s *LLMConfigService) WithUserAgent(ua string) *LLMConfigService {
 func (s *LLMConfigService) WithDocTypeRepo(docTypeRepo DocTypeRepo) *LLMConfigService {
 	s.docTypeRepo = docTypeRepo
 	return s
+}
+
+// WithOnConfigChanged 注入模型配置变更异步回调（ADR-15：通知常驻 opencode serve 管理器重建受管配置并在空闲后优雅重启）。
+func (s *LLMConfigService) WithOnConfigChanged(fn func(ctx context.Context)) *LLMConfigService {
+	s.onConfigChanged = fn
+	return s
+}
+
+func (s *LLMConfigService) notifyConfigChanged() {
+	if s == nil || s.onConfigChanged == nil {
+		return
+	}
+	go func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		s.onConfigChanged(bgCtx)
+	}()
 }
 
 func (s *LLMConfigService) ListConfigs(ctx context.Context) ([]LLMConfigVO, error) {
@@ -291,6 +309,7 @@ func (s *LLMConfigService) CreateConfig(
 	if err := s.govRepo.CreateLLMConfig(ctx, cfg); err != nil {
 		return nil, LLMConfigAuditSnapshot{}, err
 	}
+	s.notifyConfigChanged()
 
 	vo := toLLMConfigVO(cfg)
 	auditSnap := toLLMAuditSnapshot(cfg, trimmedKey != "")
@@ -391,6 +410,7 @@ func (s *LLMConfigService) UpdateConfig(
 	if err := s.govRepo.UpdateLLMConfig(ctx, cfg); err != nil {
 		return nil, LLMConfigAuditSnapshot{}, LLMConfigAuditSnapshot{}, err
 	}
+	s.notifyConfigChanged()
 
 	afterAudit := toLLMAuditSnapshot(cfg, apiKeyChanged)
 	vo := toLLMConfigVO(cfg)
@@ -425,6 +445,7 @@ func (s *LLMConfigService) SetDefaultConfig(
 	if saveErr := s.govRepo.UpdateLLMConfig(ctx, updated); saveErr != nil {
 		return nil, LLMConfigAuditSnapshot{}, LLMConfigAuditSnapshot{}, saveErr
 	}
+	s.notifyConfigChanged()
 
 	afterAudit := toLLMAuditSnapshot(updated, false)
 	vo := toLLMConfigVO(updated)
@@ -468,6 +489,7 @@ func (s *LLMConfigService) DeleteConfig(ctx context.Context, id uint) (*LLMConfi
 	if err := s.govRepo.DeleteLLMConfig(ctx, id); err != nil {
 		return nil, err
 	}
+	s.notifyConfigChanged()
 	return &beforeAudit, nil
 }
 

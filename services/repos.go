@@ -76,6 +76,7 @@ type SnapshotRepo interface {
 	FindByKey(ctx context.Context, repoID uint, subdir, refName, commitSHA, irSchemaVer string) (*models.RepoSnapshot, error)
 	ListLatestByRepos(ctx context.Context, repoIDs []uint) ([]models.RepoSnapshot, error)
 	UpsertSnapshot(ctx context.Context, snap *models.RepoSnapshot) error
+	TouchSnapshotAccessed(ctx context.Context, snapshotID uint, accessedAt time.Time) error
 	UpsertFacet(ctx context.Context, facet *models.CodeIRFacet) error
 	ListFacetsBySnapshot(ctx context.Context, snapshotID uint) ([]models.CodeIRFacet, error)
 	TouchFacetAccess(ctx context.Context, facetIDs []uint, accessedAt time.Time) error
@@ -148,6 +149,9 @@ type ModuleRepo interface {
 // ChatRepo 管理 archdoc_chat_sessions、archdoc_chat_messages 与 archdoc_chat_proposal_items
 type ChatRepo interface {
 	GetOrCreateSession(ctx context.Context, docID uint, slotID string, userID uint, sessionID *uint) (*models.ChatSession, error)
+	GetSession(ctx context.Context, sessionID uint) (*models.ChatSession, error)
+	ListMessages(ctx context.Context, sessionID uint) ([]models.ChatMessage, error)
+	UpdateSessionFields(ctx context.Context, sessionID uint, updates map[string]any) error
 	ListSessionsWithMessages(ctx context.Context, docID uint) ([]models.ChatSession, map[uint][]models.ChatMessage, error)
 	CreateMessage(ctx context.Context, msg *models.ChatMessage) error
 	UpdateMessage(ctx context.Context, msg *models.ChatMessage) error

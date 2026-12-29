@@ -42,10 +42,13 @@ func TestLoadConfigDefaultsAndOverrides(t *testing.T) {
 			AppConfig.LLM.EffectiveFirstByteTimeoutSeconds(), AppConfig.LLM.EffectiveIdleTimeoutSeconds())
 	}
 	if !AppConfig.OpenCode.IsEnabled() || !AppConfig.OpenCode.IsContinuationEnabled() ||
-		AppConfig.OpenCode.EffectiveDefaultEngine() != "native" ||
+		AppConfig.OpenCode.EffectiveDefaultEngine() != "opencode" ||
+		AppConfig.OpenCode.EffectiveHostname() != "127.0.0.1" ||
 		AppConfig.OpenCode.EffectiveMaxConcurrency() != 2 ||
-		AppConfig.OpenCode.EffectiveTimeoutSeconds() != 600 ||
-		AppConfig.OpenCode.EffectiveIdleTimeoutSeconds() != 120 ||
+		AppConfig.OpenCode.EffectiveTimeoutSeconds() != 7200 ||
+		AppConfig.OpenCode.EffectiveIdleTimeoutSeconds() != 1200 ||
+		AppConfig.OpenCode.EffectiveHealthIntervalSeconds() != 30 ||
+		AppConfig.OpenCode.EffectiveRestartGraceSeconds() != 5 ||
 		AppConfig.OpenCode.EffectiveContinuationMaxSeconds() != 180 {
 		t.Fatalf("OpenCode 缺省配置默认值异常: %+v", AppConfig.OpenCode)
 	}

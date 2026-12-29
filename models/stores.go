@@ -553,6 +553,15 @@ func (s *SnapshotStore) UpsertSnapshot(ctx context.Context, snap *RepoSnapshot) 
 	}).Create(snap).Error
 }
 
+func (s *SnapshotStore) TouchSnapshotAccessed(ctx context.Context, snapshotID uint, accessedAt time.Time) error {
+	if snapshotID == 0 {
+		return nil
+	}
+	return s.db.WithContext(ctx).Model(&RepoSnapshot{}).
+		Where("id = ?", snapshotID).
+		Update("last_accessed_at", accessedAt).Error
+}
+
 func (s *SnapshotStore) UpsertFacet(ctx context.Context, facet *CodeIRFacet) error {
 	return s.db.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns: []clause.Column{
@@ -1441,6 +1450,33 @@ func (s *ChatStore) GetOrCreateSession(ctx context.Context, docID uint, slotID s
 		return nil, err
 	}
 	return sess, nil
+}
+
+func (s *ChatStore) GetSession(ctx context.Context, sessionID uint) (*ChatSession, error) {
+	var sess ChatSession
+	err := s.db.WithContext(ctx).First(&sess, sessionID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &sess, nil
+}
+
+func (s *ChatStore) ListMessages(ctx context.Context, sessionID uint) ([]ChatMessage, error) {
+	var msgs []ChatMessage
+	if err := s.db.WithContext(ctx).Where("session_id = ?", sessionID).Order("id ASC").Find(&msgs).Error; err != nil {
+		return nil, err
+	}
+	return msgs, nil
+}
+
+func (s *ChatStore) UpdateSessionFields(ctx context.Context, sessionID uint, updates map[string]any) error {
+	if sessionID == 0 || len(updates) == 0 {
+		return nil
+	}
+	return s.db.WithContext(ctx).Model(&ChatSession{}).Where("id = ?", sessionID).Updates(updates).Error
 }
 
 func (s *ChatStore) ListSessionsWithMessages(ctx context.Context, docID uint) ([]ChatSession, map[uint][]ChatMessage, error) {

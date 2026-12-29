@@ -176,7 +176,7 @@ func (r *ResourceReaper) Reap(ctx context.Context) (*ReapResultVO, error) {
 
 	res := &ReapResultVO{}
 
-	// 1. 沙箱工作区 (sandbox_dir) LRU 回收
+	// 1. 沙箱工作区 (sandbox_dir) 及子模块只读视图 (sandbox_views) LRU 回收
 	sbReaped, sbFreed, sbSkipped, err := r.reapSandboxes(ctx)
 	if err != nil {
 		return nil, err
@@ -184,6 +184,12 @@ func (r *ResourceReaper) Reap(ctx context.Context) (*ReapResultVO, error) {
 	res.ReapedSandboxes = sbReaped
 	res.FreedBytes += sbFreed
 	res.SkippedActiveLeases += sbSkipped
+
+	if vReaped, vFreed, vSkipped, vErr := r.reapSandboxViews(ctx); vErr == nil {
+		res.ReapedSandboxes += vReaped
+		res.FreedBytes += vFreed
+		res.SkippedActiveLeases += vSkipped
+	}
 
 	// 2. Code IR 缓存 (ir_cache) 分级 LRU 回收（先未发布旧草稿分片，再已发布分片；先 os.Remove 再标 evicted_at）
 	irReaped, irFreed, irSkipped, err := r.reapIRCache(ctx)
@@ -298,6 +304,55 @@ func (r *ResourceReaper) reapSandboxes(ctx context.Context) (reaped int, freed i
 		totalBytes -= it.sizeBytes
 	}
 
+	return reaped, freed, skipped, nil
+}
+
+func (r *ResourceReaper) reapSandboxViews(ctx context.Context) (reaped int, freed int64, skipped int, err error) {
+	sandboxRoot := strings.TrimSpace(r.cfg.SandboxDir)
+	if sandboxRoot == "" {
+		return 0, 0, 0, nil
+	}
+	viewsRoot := filepath.Join(filepath.Dir(sandboxRoot), "sandbox_views")
+	absViews, err := filepath.Abs(viewsRoot)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	entries, readErr := os.ReadDir(absViews)
+	if readErr != nil {
+		if os.IsNotExist(readErr) {
+			return 0, 0, 0, nil
+		}
+		return 0, 0, 0, readErr
+	}
+	rootPrefix := absViews + string(os.PathSeparator)
+	cutoff := time.Now().Add(-draftPriorityAgeWindow)
+	for _, ent := range entries {
+		if ctx.Err() != nil {
+			break
+		}
+		if !ent.IsDir() {
+			continue
+		}
+		dirPath := filepath.Join(absViews, ent.Name())
+		sz, modTime, _ := dirUsageStats(dirPath)
+		repoID := parseRepoIDFromSandboxName(ent.Name())
+		if repoID > 0 && r.leaseMgr.IsRepoActive(repoID) {
+			skipped++
+			continue
+		}
+		if modTime.After(cutoff) {
+			continue
+		}
+		cleanTarget := filepath.Clean(dirPath)
+		if !strings.HasPrefix(cleanTarget, rootPrefix) {
+			continue
+		}
+		if rmErr := os.RemoveAll(cleanTarget); rmErr != nil && !os.IsNotExist(rmErr) {
+			continue
+		}
+		reaped++
+		freed += sz
+	}
 	return reaped, freed, skipped, nil
 }
 

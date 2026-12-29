@@ -242,6 +242,45 @@ func (r *stubChatRepo) GetOrCreateSession(_ context.Context, docID uint, slotID 
 	cp := *s
 	return &cp, nil
 }
+func (r *stubChatRepo) GetSession(_ context.Context, sessionID uint) (*models.ChatSession, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s, ok := r.sessions[sessionID]; ok {
+		cp := *s
+		return &cp, nil
+	}
+	return nil, models.ErrNotFound
+}
+func (r *stubChatRepo) ListMessages(_ context.Context, sessionID uint) ([]models.ChatMessage, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []models.ChatMessage
+	for _, m := range r.msgs {
+		if m.SessionID == sessionID {
+			out = append(out, *m)
+		}
+	}
+	return out, nil
+}
+func (r *stubChatRepo) UpdateSessionFields(_ context.Context, sessionID uint, updates map[string]any) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s, ok := r.sessions[sessionID]; ok {
+		if v, ok := updates["instance_gen"].(int64); ok {
+			s.InstanceGen = v
+		}
+		if v, ok := updates["agent_session_id"].(string); ok {
+			s.AgentSessionID = v
+		}
+		if v, ok := updates["base_commit_sha"].(string); ok {
+			s.BaseCommitSHA = v
+		}
+		if v, ok := updates["ref_docs_digest"].(string); ok {
+			s.RefDocsDigest = v
+		}
+	}
+	return nil
+}
 func (r *stubChatRepo) ListSessionsWithMessages(_ context.Context, docID uint) ([]models.ChatSession, map[uint][]models.ChatMessage, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

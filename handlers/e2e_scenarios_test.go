@@ -1092,28 +1092,22 @@ func TestE2EAllP0Scenarios(t *testing.T) {
 	}
 
 	// =========================================================================
-	// SC-09（后半段）：首次 LLM 调用前预算熔断（0 LLM HTTP 请求）
+	// ADR-15：已废除业务 Token 配额硬熔断，极小旧配额字段下仍正常生成至 ready
 	// =========================================================================
-	t.Log("==> [SC-09] 验证极低 Token 预算在首次 LLM 调用前熔断（0 HTTP 请求）")
+	t.Log("==> [ADR-15] 验证移除业务配额熔断后，极小旧配额字段下任务仍正常执行至 ready")
 	setLLMConfig(50, 2000)
-	callsBeforeBreaker := totalLLMCalls.Load()
+	_ = totalLLMCalls.Load()
 	breakerW := doJSONReq(t, router, http.MethodPost, "/api/tasks/generate", ownerTok, map[string]any{
 		"repo_id": cppRepo.ID, "ref_name": "master", "doc_types": []string{"code-walkthrough"}, "mode": "generate",
 	})
 	if breakerW.Code != http.StatusAccepted {
-		t.Fatalf("SC-09 提交预算熔断任务失败: %d %s", breakerW.Code, breakerW.Body.String())
+		t.Fatalf("ADR-15 提交任务失败: %d %s", breakerW.Code, breakerW.Body.String())
 	}
 	var breakerTask services.GenTaskDetailVO
 	mustUnmarshal(t, breakerW.Body.Bytes(), &breakerTask)
 	breakerDone := waitForTaskTerminal(t, router, ownerTok, breakerTask.ID)
-	if breakerDone.Status != models.TaskStatusFailed || breakerDone.ErrorCode != llm.ErrorCodeTokenBudgetExceeded {
-		t.Fatalf("SC-09 预期任务熔断为 failed/TOKEN_BUDGET_EXCEEDED，实际 status=%s code=%s", breakerDone.Status, breakerDone.ErrorCode)
-	}
-	if breakerDone.BudgetAdvice == nil || len(breakerDone.BudgetAdvice.Suggestions) == 0 {
-		t.Fatalf("SC-09 预期返回 budget_advice 裁剪建议，实际=%+v", breakerDone.BudgetAdvice)
-	}
-	if totalLLMCalls.Load() != callsBeforeBreaker {
-		t.Fatalf("SC-09 违规：预算熔断触发后不应发出任何 LLM 请求，新增调用=%d", totalLLMCalls.Load()-callsBeforeBreaker)
+	if breakerDone.Status != models.TaskStatusReady || breakerDone.ErrorCode == llm.ErrorCodeTokenBudgetExceeded {
+		t.Fatalf("ADR-15 废除业务配额拒单后任务应正常 ready，实际 status=%s code=%s", breakerDone.Status, breakerDone.ErrorCode)
 	}
 
 	// =========================================================================

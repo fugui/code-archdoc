@@ -951,7 +951,7 @@ func TestRefDocRefinePermissionsPreflightAndUsageLog_T_ADR11_03(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 4. 超限 full 请求返回 422 TOKEN_BUDGET_EXCEEDED 且 0 次 LLM 请求
+	// 4. ADR-15：取消 422 TOKEN_BUDGET_EXCEEDED 业务配额拒单，大篇 full 精修正常完成（超出模型单轮安全窗口时自动按章节分块执行）
 	hugeDraft := "# 超大文档\n" + strings.Repeat("FutureOrderHub coordinates multi-region ledger consistency. ", 450)
 	budgetW := doRefDocJSONReq(env.router, http.MethodPost, fmt.Sprintf("/api/ref-docs/%d/refine", doc.ID), ownerTok, map[string]any{
 		"scope_type":       "full",
@@ -959,11 +959,11 @@ func TestRefDocRefinePermissionsPreflightAndUsageLog_T_ADR11_03(t *testing.T) {
 		"preset_action":    "polish",
 		"draft_content_md": hugeDraft,
 	})
-	if budgetW.Code != http.StatusUnprocessableEntity || !strings.Contains(budgetW.Body.String(), handlers.ErrCodeTokenBudgetExceeded) {
-		t.Fatalf("超限 full 期望 422 TOKEN_BUDGET_EXCEEDED，实际 %d: %s", budgetW.Code, budgetW.Body.String())
+	if budgetW.Code != http.StatusOK {
+		t.Fatalf("ADR-15 大篇 full 精修不应再返回 422 配额拒绝，实际 %d: %s", budgetW.Code, budgetW.Body.String())
 	}
-	if llmCalls != 0 {
-		t.Fatalf("预算熔断后不应触发 LLM 请求，实际调用次数=%d", llmCalls)
+	if llmCalls == 0 {
+		t.Fatalf("大篇 full 精修应正常调用精简直连 LLM")
 	}
 
 	// 5. 含规划态外部类名提案通过预检（豁免 RunSymbolGate）并记录 archdoc_llm_usage_logs
@@ -1021,8 +1021,8 @@ func TestRefDocRefinePermissionsPreflightAndUsageLog_T_ADR11_03(t *testing.T) {
 	if err := env.db.Where("slot_id = ?", fmt.Sprintf("ref_doc:%d", doc.ID)).Find(&logs).Error; err != nil {
 		t.Fatal(err)
 	}
-	if len(logs) != 3 {
-		t.Fatalf("期望记录 3 条 ref_doc 用量日志，实际 %d", len(logs))
+	if len(logs) != 4 {
+		t.Fatalf("期望记录 4 条 ref_doc 用量日志（含大篇 full 精修），实际 %d", len(logs))
 	}
 	if logs[0].TaskID != nil || logs[0].DocumentID != nil || logs[0].Stage != "ref_doc_refine" || logs[0].Engine != models.EngineNative {
 		t.Fatalf("用量日志字段异常: %+v", logs[0])

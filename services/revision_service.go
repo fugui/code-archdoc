@@ -66,17 +66,18 @@ type DocumentListVO struct {
 }
 
 type SectionVO struct {
-	SlotID           string                  `json:"slot_id"`
-	SectionOrder     int                     `json:"section_order"`
-	Title            string                  `json:"title"`
-	Ownership        string                  `json:"ownership"`
-	IsOrphan         bool                    `json:"is_orphan"`
-	ManuallyEdited   bool                    `json:"manually_edited"`
-	NeedsDriftReview bool                    `json:"needs_drift_review"`
-	ContentSHA256    string                  `json:"content_sha256"`
-	Markdown         string                  `json:"markdown"`
-	Evidences        []models.EvidenceAnchor `json:"evidences"`
-	RefCitations     []models.RefDocCitation `json:"ref_citations,omitempty"`
+	SlotID             string                  `json:"slot_id"`
+	SectionOrder       int                     `json:"section_order"`
+	Title              string                  `json:"title"`
+	Ownership          string                  `json:"ownership"`
+	IsOrphan           bool                    `json:"is_orphan"`
+	ManuallyEdited     bool                    `json:"manually_edited"`
+	NeedsDriftReview   bool                    `json:"needs_drift_review"`
+	ContentSHA256      string                  `json:"content_sha256"`
+	Markdown           string                  `json:"markdown"`
+	AcceptanceCriteria []string                `json:"acceptance_criteria,omitempty"`
+	Evidences          []models.EvidenceAnchor `json:"evidences"`
+	RefCitations       []models.RefDocCitation `json:"ref_citations,omitempty"`
 }
 
 type ViewingRevisionVO struct {
@@ -1355,9 +1356,35 @@ func (s *RevisionService) buildDocumentDetailVO(
 			CreatedBy:        rev.CreatedBy,
 			CreatedAt:        rev.CreatedAt,
 		},
-		Sections: buildSectionVOs(rev, evidences),
+		Sections: s.enrichSectionCriteria(ctx, rev.DocTypeRevisionID, buildSectionVOs(rev, evidences)),
 		Drift:    driftVO,
 	}, nil
+}
+
+func (s *RevisionService) enrichSectionCriteria(ctx context.Context, docTypeRevID uint, secs []SectionVO) []SectionVO {
+	if s == nil || s.docTypeRepo == nil || docTypeRevID == 0 || len(secs) == 0 {
+		return secs
+	}
+	dtRev, err := s.docTypeRepo.GetRevisionByID(ctx, docTypeRevID)
+	if err != nil || dtRev == nil {
+		return secs
+	}
+	var defs []models.SlotDefinition
+	if err := json.Unmarshal(dtRev.SlotsSnapshotJSON, &defs); err != nil {
+		return secs
+	}
+	criteriaBySlot := make(map[string][]string, len(defs))
+	for _, d := range defs {
+		if len(d.AcceptanceCriteria) > 0 {
+			criteriaBySlot[d.SlotID] = append([]string(nil), d.AcceptanceCriteria...)
+		}
+	}
+	for i := range secs {
+		if ac, ok := criteriaBySlot[secs[i].SlotID]; ok {
+			secs[i].AcceptanceCriteria = ac
+		}
+	}
+	return secs
 }
 
 func buildSectionVOs(rev *models.DocumentRevision, evidences []models.SectionEvidence) []SectionVO {

@@ -614,15 +614,23 @@ func unmarshalSpecSlotMetas(raw datatypes.JSON) []drift.SpecSlotMeta {
 	}
 	out := make([]drift.SpecSlotMeta, 0, len(defs))
 	for _, sl := range defs {
+		instr := strings.TrimSpace(sl.Instruction)
+		if instr == "" {
+			instr = strings.TrimSpace(sl.InstructionHint)
+		}
 		out = append(out, drift.SpecSlotMeta{
-			SlotID:            sl.SlotID,
-			Title:             sl.Title,
-			Ownership:         sl.Ownership,
-			Required:          sl.Required,
-			IRFacets:          sl.IRFacets,
-			InstructionHint:   sl.InstructionHint,
-			EnableSourceTools: sl.EnableSourceTools,
-			MaxToolRounds:     sl.MaxToolRounds,
+			SlotID:             sl.SlotID,
+			Title:              sl.Title,
+			Ownership:          sl.Ownership,
+			Required:           sl.Required,
+			MinChars:           sl.MinChars,
+			Instruction:        instr,
+			AcceptanceCriteria: append([]string(nil), sl.AcceptanceCriteria...),
+			FocusGlobs:         append([]string(nil), sl.FocusGlobs...),
+			IRFacets:           sl.IRFacets,
+			InstructionHint:    sl.InstructionHint,
+			EnableSourceTools:  sl.EnableSourceTools,
+			MaxToolRounds:      sl.MaxToolRounds,
 		})
 	}
 	return out
@@ -780,17 +788,21 @@ func buildDocTypeAuditSnapshot(d *DocTypeDetailVO) *DocTypeAuditSnapshot {
 func toModelSlotDefs(specs []doctype.SlotSpec) []models.SlotDefinition {
 	out := make([]models.SlotDefinition, 0, len(specs))
 	for _, sl := range specs {
+		instr := sl.EffectiveInstruction()
 		out = append(out, models.SlotDefinition{
-			SlotID:            sl.SlotID,
-			Title:             sl.Title,
-			Ownership:         sl.Ownership,
-			Required:          sl.Required,
-			IRFacets:          sl.IRFacets,
-			TokenBudget:       sl.TokenBudget,
-			MinChars:          sl.MinChars,
-			InstructionHint:   sl.InstructionHint,
-			EnableSourceTools: sl.EnableSourceTools,
-			MaxToolRounds:     sl.MaxToolRounds,
+			SlotID:             sl.SlotID,
+			Title:              sl.Title,
+			Ownership:          sl.Ownership,
+			Required:           sl.Required,
+			MinChars:           sl.MinChars,
+			Instruction:        instr,
+			AcceptanceCriteria: append([]string(nil), sl.AcceptanceCriteria...),
+			FocusGlobs:         append([]string(nil), sl.FocusGlobs...),
+			IRFacets:           sl.IRFacets,
+			TokenBudget:        sl.TokenBudget,
+			InstructionHint:    instr,
+			EnableSourceTools:  sl.EnableSourceTools,
+			MaxToolRounds:      sl.MaxToolRounds,
 		})
 	}
 	return out

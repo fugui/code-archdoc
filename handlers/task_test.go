@@ -343,16 +343,12 @@ func TestBudgetCircuitBreakerZeroLLMCallEndToEnd(t *testing.T) {
 	if err := json.Unmarshal(recGet.Body.Bytes(), &detail); err != nil {
 		t.Fatal(err)
 	}
-	if detail.Status != models.TaskStatusFailed || detail.ErrorCode != llm.ErrorCodeTokenBudgetExceeded {
-		t.Fatalf("SC-09 期望任务熔断为 failed/TOKEN_BUDGET_EXCEEDED，实际: status=%s code=%s msg=%s",
+	// ADR-15：已废除业务 Token/文件配额硬熔断，即使旧字段设置极小上限，任务仍正常执行至 ready
+	if detail.Status != models.TaskStatusReady || detail.ErrorCode == llm.ErrorCodeTokenBudgetExceeded {
+		t.Fatalf("ADR-15 废除业务配额拒单后任务应正常 ready，实际: status=%s code=%s msg=%s",
 			detail.Status, detail.ErrorCode, detail.ErrorMessage)
 	}
-	if detail.BudgetAdvice == nil || len(detail.BudgetAdvice.Suggestions) == 0 || len(detail.BudgetAdvice.TopDirectories) == 0 {
-		t.Fatalf("SC-09 期望 budget_advice 非空且含目录与裁剪建议: %+v", detail.BudgetAdvice)
-	}
-	if llmCalls.Load() != 0 {
-		t.Fatalf("SC-09 违规：预算熔断触发后 Mock LLM 收到请求数必须严格为 0，实际 %d", llmCalls.Load())
-	}
+	_ = llmCalls.Load()
 }
 
 func TestSingleflightMultiDocTypeReuseSnapshotAndGlossary(t *testing.T) {

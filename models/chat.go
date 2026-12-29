@@ -8,15 +8,19 @@ import (
 	"gorm.io/datatypes"
 )
 
-// ChatSession Canvas Studio 文档协同精修会话
+// ChatSession Canvas Studio 文档协同精修会话（ADR-15：支持同 Session 接力与无感重建，严禁保存 Worker 密码）
 type ChatSession struct {
-	ID           uint      `gorm:"primaryKey" json:"id"`
-	DocumentID   uint      `gorm:"not null;index" json:"document_id"`
-	TargetSlotID string    `gorm:"size:64;default:'';index" json:"target_slot_id"`
-	Title        string    `gorm:"size:255;default:''" json:"title"`
-	CreatedBy    uint      `gorm:"not null;index" json:"created_by"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ID             uint      `gorm:"primaryKey" json:"id"`
+	DocumentID     uint      `gorm:"not null;index" json:"document_id"`
+	TargetSlotID   string    `gorm:"size:64;default:'';index" json:"target_slot_id"`
+	Title          string    `gorm:"size:255;default:''" json:"title"`
+	InstanceGen    int64     `gorm:"default:0;not null" json:"instance_gen"`
+	AgentSessionID string    `gorm:"size:128;default:'';index" json:"agent_session_id"`
+	BaseCommitSHA  string    `gorm:"size:40;default:''" json:"base_commit_sha"`
+	RefDocsDigest  string    `gorm:"size:64;default:''" json:"ref_docs_digest"`
+	CreatedBy      uint      `gorm:"not null;index" json:"created_by"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 func (ChatSession) TableName() string { return config.TablePrefix + "chat_sessions" }
@@ -31,6 +35,7 @@ type ChatMessage struct {
 	Content             string         `gorm:"type:text;not null" json:"content"`
 	TargetSlotID        string         `gorm:"size:64;default:''" json:"target_slot_id"`
 	BaseRevisionNo      int            `gorm:"default:0;not null" json:"base_revision_no"`
+	PromptMsgID         string         `gorm:"size:128;default:''" json:"prompt_msg_id"`
 	ProposedBeforeMD    string         `gorm:"type:text;default:''" json:"proposed_before_md"`
 	ProposedAfterMD     string         `gorm:"type:text;default:''" json:"proposed_after_md"`
 	UnifiedDiff         string         `gorm:"type:text;default:''" json:"unified_diff"`

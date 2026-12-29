@@ -60,13 +60,12 @@ storage:
   ref_doc_max_bytes: 524288             # 架构参考 Markdown 文档单篇体积上限（默认 512 KB）
   reap_interval_mins: 10                # 后台磁盘配额巡检周期（分钟，生产推荐 10~15）
 
-# ── 任务调度与 LLM 并发控制配置 ──
+# ── 任务调度与并发控制配置 ──
 scheduler:
-  max_llm_concurrency: 8                # 全局 LLM 并发调用信号量上限（按内网推理集群吞吐建议 6~16）
+  max_llm_concurrency: 8                # 全局并发调用信号量上限（按内网推理集群吞吐建议 6~16）
   max_user_concurrency: 2               # 单用户最大并发生成任务数（防止单人占满队列）
   interactive_queue_cap: 64             # 交互式高优队列容量（单仓生成 / 增量刷新，4:1 优先于批量队列）
   batch_queue_cap: 256                  # 批量低优队列容量（队列满返回 429 QUEUE_FULL）
-  max_tokens_per_batch: 1000000         # 批量生成预估 Token 前置熔断上限
 
 # ── 整仓基线抽取与超大仓降级阈值配置 ──
 extract:
@@ -85,16 +84,18 @@ llm:
   first_byte_timeout_seconds: 90        # Native 流式首包等待超时（秒，默认 90）
   idle_timeout_seconds: 60              # Native 流式帧间空闲超时（秒，默认 60）
 
-# ── OpenCode 深度 Agent 双引擎配置 ──
+# ── 单常驻 OpenCode Agent 执行引擎配置（ADR-15）──
 opencode:
-  enabled: true                         # 总开关，false 时禁止选择 opencode 引擎
-  binary_path: ""                       # 可选显式 CLI 路径；留空自动按 PATH -> ~/.opencode/bin/opencode -> /usr/local/bin/opencode 查找
-  default_engine: "native"              # 未显式传 engine 时的默认引擎 (native | opencode)
-  max_concurrency: 2                    # OpenCode CLI 子进程最大并发数（默认 2）
-  timeout_seconds: 600                  # 单次 OpenCode 文档生成超时（秒，默认 600）
-  idle_timeout_seconds: 120             # 无 stdout/stderr 活动空闲看门狗超时（秒，默认 120）
-  continuation_enabled: true            # 是否允许 --session 断点续跑（默认 true）
-  continuation_max_seconds: 180         # 续跑阶段预算上限（秒，默认 180）
+  enabled: true                         # 总开关，false 时禁用基于仓代码的文档生成与精修
+  binary_path: ""                       # 可选显式 CLI 路径；留空自动按 PATH -> ~/.opencode/bin/opencode -> ~/.npm-global/bin/opencode -> /usr/local/bin/opencode 查找
+  hostname: "127.0.0.1"                 # 仅限本机回环监听，严禁暴露 0.0.0.0
+  port: 0                               # 0 表示由服务端分配空闲本地端口
+  default_engine: "opencode"            # ADR-15 收敛为单一 opencode 执行引擎
+  max_concurrency: 2                    # 并发 OpenCode 会话上限（默认 2）
+  timeout_seconds: 7200                 # 单任务总超时上限（秒，默认 2 小时）
+  idle_timeout_seconds: 1200            # 无新事件/无进展看门狗超时（秒，默认 20 分钟）
+  health_interval_seconds: 30           # 常驻进程探活间隔（秒）
+  restart_grace_seconds: 5              # 优雅重启 SIGTERM 宽限秒数
 
 # ── 索引层 Embedding 模型配置（OpenAI Compatible /v1/embeddings）──
 embedding:

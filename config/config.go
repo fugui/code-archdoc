@@ -96,6 +96,11 @@ func (s StorageSection) SandboxDir() string {
 	return filepath.Join(s.effectiveDataDir(), "sandbox_dir")
 }
 
+// SandboxViewsDir 返回 Monorepo 子模块无 .git 纯只读导出视图根目录（ADR-15 P0-1）。
+func (s StorageSection) SandboxViewsDir() string {
+	return filepath.Join(s.effectiveDataDir(), "sandbox_views")
+}
+
 // IRCacheDir 返回 Code IR 压缩分片与术语表缓存根目录。
 func (s StorageSection) IRCacheDir() string {
 	return filepath.Join(s.effectiveDataDir(), "ir_cache")
@@ -156,16 +161,44 @@ type DriftSection struct {
 	PollConcurrency     int  `yaml:"poll_concurrency"`      // 轻量 ls-remote 并发上限，默认 4
 }
 
-// OpenCodeSection 定义 OpenCode CLI 深度 Agent 引擎配置（ADR-08；*bool 避免 YAML 缺省时零值误关）
+// OpenCodeSection 定义单托管常驻 opencode serve 引擎配置（ADR-15 D-2 / §5.1）。
 type OpenCodeSection struct {
 	Enabled                *bool  `yaml:"enabled"`                  // 总开关，nil 视为 true
-	BinaryPath             string `yaml:"binary_path"`              // 可选显式路径；留空按 PATH -> ~/.opencode/bin/opencode -> /usr/local/bin/opencode 查找
-	DefaultEngine          string `yaml:"default_engine"`           // native | opencode，默认 "native"
-	MaxConcurrency         int    `yaml:"max_concurrency"`          // OpenCode 子进程最大并发数，默认 2
-	TimeoutSeconds         int    `yaml:"timeout_seconds"`          // 单次文档生成超时（秒），默认 600
-	IdleTimeoutSeconds     int    `yaml:"idle_timeout_seconds"`     // 无 stdout/stderr 活动空闲看门狗（秒），默认 120
-	ContinuationEnabled    *bool  `yaml:"continuation_enabled"`     // 是否允许 --session 断点续跑，nil 视为 true
-	ContinuationMaxSeconds int    `yaml:"continuation_max_seconds"` // 续跑阶段预算上限（秒），默认 180
+	BinaryPath             string `yaml:"binary_path"`              // 可选显式路径；留空自动探测
+	Hostname               string `yaml:"hostname"`                 // 默认 127.0.0.1（严禁对外暴露）
+	Port                   int    `yaml:"port"`                     // 0 表示自动分配空闲高端口
+	DefaultEngine          string `yaml:"default_engine"`           // ADR-15 统一默认 "opencode"
+	MaxConcurrency         int    `yaml:"max_concurrency"`          // 并发生成会话上限，默认 2
+	TimeoutSeconds         int    `yaml:"timeout_seconds"`          // 单任务总时长硬上限（秒），默认 7200 (2h)
+	IdleTimeoutSeconds     int    `yaml:"idle_timeout_seconds"`     // 单轮无进展看门狗（秒），默认 1200 (20m)
+	HealthIntervalSeconds  int    `yaml:"health_interval_seconds"`  // /api/info 健康探测周期（秒），默认 30
+	RestartGraceSeconds    int    `yaml:"restart_grace_seconds"`    // 优雅重启 SIGTERM 宽限秒数，默认 5
+	ContinuationEnabled    *bool  `yaml:"continuation_enabled"`     // 是否允许同会话断点续跑，nil 视为 true
+	ContinuationMaxSeconds int    `yaml:"continuation_max_seconds"` // 兼容保留字段
+}
+
+// EffectiveHostname 返回常驻服务监听地址（强制默认 127.0.0.1）。
+func (s OpenCodeSection) EffectiveHostname() string {
+	if h := strings.TrimSpace(s.Hostname); h != "" {
+		return h
+	}
+	return "127.0.0.1"
+}
+
+// EffectiveHealthIntervalSeconds 返回健康探测周期（默认 30s）。
+func (s OpenCodeSection) EffectiveHealthIntervalSeconds() int {
+	if s.HealthIntervalSeconds <= 0 {
+		return 30
+	}
+	return s.HealthIntervalSeconds
+}
+
+// EffectiveRestartGraceSeconds 返回优雅重启宽限时间（默认 5s）。
+func (s OpenCodeSection) EffectiveRestartGraceSeconds() int {
+	if s.RestartGraceSeconds <= 0 {
+		return 5
+	}
+	return s.RestartGraceSeconds
 }
 
 // IsEnabled 返回是否启用 OpenCode 引擎（缺省 nil 时默认 true）。
@@ -189,16 +222,12 @@ func (s OpenCodeSection) EffectiveBinaryPath() string {
 	return strings.TrimSpace(s.BinaryPath)
 }
 
-// EffectiveDefaultEngine 返回合法默认生成引擎（仅支持 native | opencode，默认 native）。
+// EffectiveDefaultEngine 返回默认执行引擎（ADR-15 统一收敛为 "opencode"）。
 func (s OpenCodeSection) EffectiveDefaultEngine() string {
-	v := strings.ToLower(strings.TrimSpace(s.DefaultEngine))
-	if v == "opencode" {
-		return "opencode"
-	}
-	return "native"
+	return "opencode"
 }
 
-// EffectiveMaxConcurrency 返回 OpenCode CLI 最大并发数（默认 2）。
+// EffectiveMaxConcurrency 返回并发生成会话上限（默认 2）。
 func (s OpenCodeSection) EffectiveMaxConcurrency() int {
 	if s.MaxConcurrency <= 0 {
 		return 2
@@ -206,18 +235,18 @@ func (s OpenCodeSection) EffectiveMaxConcurrency() int {
 	return s.MaxConcurrency
 }
 
-// EffectiveTimeoutSeconds 返回单次 OpenCode 生成超时秒数（默认 600）。
+// EffectiveTimeoutSeconds 返回单任务总时长硬上限秒数（ADR-15 默认 7200s / 2 小时）。
 func (s OpenCodeSection) EffectiveTimeoutSeconds() int {
 	if s.TimeoutSeconds <= 0 {
-		return 600
+		return 7200
 	}
 	return s.TimeoutSeconds
 }
 
-// EffectiveIdleTimeoutSeconds 返回 OpenCode 无活动空闲看门狗超时秒数（默认 120）。
+// EffectiveIdleTimeoutSeconds 返回无进展看门狗超时秒数（ADR-15 默认 1200s / 20 分钟）。
 func (s OpenCodeSection) EffectiveIdleTimeoutSeconds() int {
 	if s.IdleTimeoutSeconds <= 0 {
-		return 120
+		return 1200
 	}
 	return s.IdleTimeoutSeconds
 }
@@ -440,15 +469,22 @@ func applyDefaults() error {
 		AppConfig.OpenCode.ContinuationEnabled = &t
 	}
 	AppConfig.OpenCode.BinaryPath = strings.TrimSpace(AppConfig.OpenCode.BinaryPath)
+	AppConfig.OpenCode.Hostname = AppConfig.OpenCode.EffectiveHostname()
 	AppConfig.OpenCode.DefaultEngine = AppConfig.OpenCode.EffectiveDefaultEngine()
 	if AppConfig.OpenCode.MaxConcurrency <= 0 {
 		AppConfig.OpenCode.MaxConcurrency = 2
 	}
 	if AppConfig.OpenCode.TimeoutSeconds <= 0 {
-		AppConfig.OpenCode.TimeoutSeconds = 600
+		AppConfig.OpenCode.TimeoutSeconds = 7200
 	}
 	if AppConfig.OpenCode.IdleTimeoutSeconds <= 0 {
-		AppConfig.OpenCode.IdleTimeoutSeconds = 120
+		AppConfig.OpenCode.IdleTimeoutSeconds = 1200
+	}
+	if AppConfig.OpenCode.HealthIntervalSeconds <= 0 {
+		AppConfig.OpenCode.HealthIntervalSeconds = 30
+	}
+	if AppConfig.OpenCode.RestartGraceSeconds <= 0 {
+		AppConfig.OpenCode.RestartGraceSeconds = 5
 	}
 	if AppConfig.OpenCode.ContinuationMaxSeconds <= 0 {
 		AppConfig.OpenCode.ContinuationMaxSeconds = 180

@@ -6,11 +6,13 @@ import (
 	"flag"
 	"log"
 	"os"
+	"strings"
 	"time"
 
 	"code-archdoc/config"
 	"code-archdoc/handlers"
 	"code-archdoc/models"
+	agentoc "code-archdoc/pkg/agent/opencode"
 	"code-archdoc/pkg/codeir"
 	"code-archdoc/pkg/codeir/treesitter"
 	"code-archdoc/pkg/doctype"
@@ -222,6 +224,63 @@ func main() {
 		WithReviewCommentRepo(reviewStore).
 		WithModuleContext(moduleStore, masterStore).
 		WithRefDocService(refDocSvc)
+
+	// ADR-15：装配并启动单常驻托管 opencode serve 守护实例（不可用时不阻断服务启动，降级为浏览/编辑/发布/无仓 RefDoc 精修）
+	var managedOC *agentoc.ManagedServer
+	if config.AppConfig.OpenCode.IsEnabled() {
+		loadProviders := func(ctx context.Context) []agentoc.ProviderBridgeConfig {
+			cfgs, err := govStore.ListLLMConfigs(ctx)
+			if err != nil {
+				return nil
+			}
+			byBaseURL := make(map[string]*agentoc.ProviderBridgeConfig)
+			var order []string
+			for _, c := range cfgs {
+				if !c.IsActive || strings.TrimSpace(c.BaseURL) == "" || strings.TrimSpace(c.ModelName) == "" {
+					continue
+				}
+				base := strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
+				key := base + "\x00" + c.APIKey
+				pb, ok := byBaseURL[key]
+				if !ok {
+					pb = &agentoc.ProviderBridgeConfig{
+						ProviderID: "archdoc_ep",
+						BaseURL:    base,
+						APIKey:     c.APIKey,
+						UserAgent:  llmUserAgent,
+					}
+					byBaseURL[key] = pb
+					order = append(order, key)
+				}
+				pb.Models = append(pb.Models, strings.TrimSpace(c.ModelName))
+			}
+			out := make([]agentoc.ProviderBridgeConfig, 0, len(order))
+			for _, k := range order {
+				out = append(out, *byBaseURL[k])
+			}
+			return out
+		}
+		allowedRefDirs := []string{config.AppConfig.Storage.RefDocsDir()}
+		managedOC = agentoc.NewManagedServer(agentoc.ServerOptions{
+			BinaryPath:          config.AppConfig.OpenCode.EffectiveBinaryPath(),
+			Hostname:            config.AppConfig.OpenCode.EffectiveHostname(),
+			Port:                config.AppConfig.OpenCode.Port,
+			HealthInterval:      time.Duration(config.AppConfig.OpenCode.EffectiveHealthIntervalSeconds()) * time.Second,
+			RestartGraceTimeout: time.Duration(config.AppConfig.OpenCode.EffectiveRestartGraceSeconds()) * time.Second,
+			AllowedRefDirs:      allowedRefDirs,
+			Providers:           loadProviders(bgCtx),
+		})
+		if startErr := managedOC.Start(bgCtx); startErr != nil {
+			log.Printf("[%s] 警告: 单常驻 opencode serve 启动降级（文档浏览/编辑/发布与 RefDoc 精修仍正常可用）: %v", config.ServiceName, startErr)
+		}
+		genSvc.WithAgentRunner(managedOC, config.AppConfig.OpenCode.EffectiveMaxConcurrency())
+		chatSvc.WithAgentRunner(managedOC)
+		llmSvc.WithOnConfigChanged(func(ctx context.Context) {
+			if rErr := managedOC.ReloadConfig(ctx, loadProviders(ctx), allowedRefDirs); rErr != nil {
+				log.Printf("[%s] LLM 配置变更后重建 opencode serve 配置失败: %v", config.ServiceName, rErr)
+			}
+		})
+	}
 	reviewSvc := services.NewReviewCommentService(reviewStore, docStore)
 	metricsSvc := services.NewQualityMetricsService(govStore, docTypeStore)
 	branchSvc := services.NewBranchService(masterStore, moduleStore, docStore, taskStore, driftStore, driftSvc, services.DefaultRemoteBranchFetcher{})
@@ -293,6 +352,9 @@ func main() {
 			taskScheduler.Stop()
 			if waitErr := genSvc.WaitAllWithContext(ctx); waitErr != nil {
 				log.Printf("[%s] 等待运行中生成任务退出超时: %v", config.ServiceName, waitErr)
+			}
+			if managedOC != nil {
+				managedOC.Close()
 			}
 			docTypeSvc.WaitSpecDriftJobs()
 			if closeErr := commonAudit.Close(ctx); closeErr != nil {

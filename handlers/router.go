@@ -195,6 +195,7 @@ func (h *AppHandlers) RegisterRoutes(r *gin.Engine, authDB *gorm.DB) {
 			protected.POST("/tasks/generate-batch", h.TriggerBatchGenerateTask)
 			protected.GET("/tasks", h.ListTasks)
 			protected.GET("/tasks/:task_id", h.GetTaskDetail)
+			protected.GET("/tasks/:task_id/events", h.StreamTaskEvents)
 			protected.POST("/tasks/:task_id/cancel", h.CancelTask)
 			protected.POST("/tasks/:task_id/retry", h.RetryTask)
 			protected.POST("/tasks/:task_id/slots/:slot_task_id/retry", h.RetrySlotTask)

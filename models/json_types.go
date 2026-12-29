@@ -48,12 +48,14 @@ type BudgetDocTypeItem struct {
 	EstimatedTokens int    `json:"estimated_tokens"`
 }
 
-// 4. GenSlotTask.CitedAnchorsJSON (L2 模型输出的候选证据引用，供 Verifier 对齐)
+// 4. GenSlotTask.CitedAnchorsJSON (模型输出的候选证据引用，供 Verifier 对齐)
 type CitedAnchorCandidate struct {
 	FilePath   string `json:"file_path"`
 	SymbolKind string `json:"symbol_kind,omitempty"`
 	FQSymbol   string `json:"fq_symbol,omitempty"`
-	Scope      string `json:"scope,omitempty"` // "" | "module" | "repo" (ADR-04 D-3)
+	Scope      string `json:"scope,omitempty"` // "" | "module" | "repo" | "ref_doc"
+	LineStart  int    `json:"line_start,omitempty"`
+	LineEnd    int    `json:"line_end,omitempty"`
 	Reason     string `json:"reason,omitempty"`
 }
 
@@ -119,19 +121,23 @@ type SectionVerifierSummary struct {
 	HasBlocker      bool `json:"has_blocker"`
 }
 
-// 8. SectionEvidence.EvidencesJSON (严格对齐 ADR-03 §2.1 & ADR-04 §5.3)
+// 8. SectionEvidence.EvidencesJSON (对齐 ADR-03 §2.1、ADR-04 §5.3 与 ADR-15 D-4 四级证据)
 type EvidenceAnchor struct {
 	AnchorID           string `json:"anchor_id"`
 	AnchorKey          string `json:"anchor_key"`
 	FilePath           string `json:"file_path"`
 	SymbolKind         string `json:"symbol_kind"`
 	FQSymbol           string `json:"fq_symbol"`
-	Scope              string `json:"scope,omitempty"` // "" | "module" | "repo"
+	Scope              string `json:"scope,omitempty"` // "" | "module" | "repo" | "module_doc"
+	EvidenceLevel      string `json:"evidence_level,omitempty"`
+	SnippetHash        string `json:"snippet_hash,omitempty"`
+	SnippetHashAlgo    string `json:"snippet_hash_algo,omitempty"`
 	ContentFingerprint string `json:"content_fingerprint"`
 	CommitSHA          string `json:"commit_sha"`
 	LineStart          int    `json:"line_start"`
 	LineEnd            int    `json:"line_end"`
 	Confidence         string `json:"confidence"` // exact | heuristic
+	Reason             string `json:"reason,omitempty"`
 }
 
 // 9. DocumentDrift.AffectedSlotsJSON (双维章节级漂移明细，SC-08 / SC-11)
@@ -145,18 +151,21 @@ type AffectedSlotDrift struct {
 	ChangedFiles   []string `json:"changed_files,omitempty"`
 }
 
-// 10. DocTypeRevision.SlotsSnapshotJSON (对齐 03-doctype-drift-and-publishing.md §1.2 & ADR-05 §5.4)
+// 10. DocTypeRevision.SlotsSnapshotJSON (对齐 ADR-15 DocType 蓝图 v2)
 type SlotDefinition struct {
-	SlotID            string   `json:"slot_id"`
-	Title             string   `json:"title"`
-	Ownership         string   `json:"ownership"` // auto | hybrid | locked
-	Required          bool     `json:"required"`
-	IRFacets          []string `json:"ir_facets"`
-	TokenBudget       int      `json:"token_budget"`
-	MinChars          int      `json:"min_chars"`
-	InstructionHint   string   `json:"instruction_hint,omitempty"`
-	EnableSourceTools bool     `json:"enable_source_tools,omitempty"`
-	MaxToolRounds     int      `json:"max_tool_rounds,omitempty"`
+	SlotID             string   `json:"slot_id"`
+	Title              string   `json:"title"`
+	Ownership          string   `json:"ownership"` // auto | hybrid | locked
+	Required           bool     `json:"required"`
+	MinChars           int      `json:"min_chars"`
+	Instruction        string   `json:"instruction,omitempty"`
+	AcceptanceCriteria []string `json:"acceptance_criteria,omitempty"`
+	FocusGlobs         []string `json:"focus_globs,omitempty"`
+	IRFacets           []string `json:"ir_facets,omitempty"`
+	TokenBudget        int      `json:"token_budget,omitempty"`
+	InstructionHint    string   `json:"instruction_hint,omitempty"`
+	EnableSourceTools  bool     `json:"enable_source_tools,omitempty"`
+	MaxToolRounds      int      `json:"max_tool_rounds,omitempty"`
 }
 
 // 13. HeadingNode 对应 ReferenceDoc.TOCJSON（ADR-10）

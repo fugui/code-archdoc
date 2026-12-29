@@ -12,6 +12,7 @@ import (
 
 	"code-archdoc/config"
 	"code-archdoc/models"
+	"code-archdoc/pkg/agent"
 	"code-archdoc/pkg/codeir"
 	"code-archdoc/pkg/doctype"
 	"code-archdoc/pkg/drift"
@@ -234,6 +235,7 @@ type ChatService struct {
 	masterRepo  SharedMasterRepo
 	refDocSvc   *RefDocService
 	llmClient   *llm.Client
+	agentRunner agent.AgentRunner
 	verifier    *verifier.Verifier
 	redactor    *security.SecretRedactor
 }
@@ -815,6 +817,12 @@ func (s *ChatService) ExecuteRefineStream(
 		"model_name":       prep.ModelName,
 	}); err != nil {
 		s.cleanupAbortedRefine(prep, "CLIENT_DISCONNECTED")
+		return
+	}
+
+	// ADR-15 D-2.3：若已注入单常驻 OpenCode AgentRunner，Canvas Studio 问答与精修统一收归 OpenCode
+	if s.agentRunner != nil {
+		s.executeRefineStreamWithAgentRunner(ctx, prep, safeEmit)
 		return
 	}
 

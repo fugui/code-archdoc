@@ -42,7 +42,9 @@ type LLMUsageLog struct {
 	DocTypeSlug        string    `gorm:"size:64;default:'';index" json:"doc_type_slug"`
 	DocTypeRevisionID  *uint     `gorm:"index" json:"doc_type_revision_id"`
 	SlotID             string    `gorm:"size:64;default:''" json:"slot_id"`
-	Engine             string    `gorm:"size:20;not null;default:'native';index" json:"engine"`
+	Engine             string    `gorm:"size:20;not null;default:'opencode';index" json:"engine"`
+	RunAttemptID       string    `gorm:"size:64;default:'';index:idx_archdoc_usage_dedup,priority:1" json:"run_attempt_id"`
+	StepKey            string    `gorm:"size:128;default:'';index:idx_archdoc_usage_dedup,priority:2" json:"step_key"`
 	Stage              string    `gorm:"size:32;not null;index" json:"stage"`
 	ModelName          string    `gorm:"size:128;not null" json:"model_name"`
 	PromptTokens       int       `gorm:"default:0;not null" json:"prompt_tokens"`

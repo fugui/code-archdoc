@@ -15,6 +15,8 @@ import (
 	"code-archdoc/models"
 	"code-archdoc/pkg/drift"
 	"code-archdoc/pkg/publisher"
+	"code-archdoc/pkg/security"
+	"code-archdoc/pkg/verifier"
 	commonModels "code-common/backend/models"
 
 	"gorm.io/datatypes"
@@ -159,6 +161,35 @@ func (s *PublishService) PublishDocument(
 	rendered, docTypeName, err := s.renderDocumentMarkdown(ctx, doc, repo, rev, secEvs, publishedByName, now, true)
 	if err != nil {
 		return nil, err
+	}
+
+	// ADR-15 D-4 全通道 Gate 4：定稿发布落盘前对修订正文与各章节原文执行最终不可关闭明文凭据硬拦截
+	// （避开平台自动注入的 Frontmatter/深链 ?commit=<40hex> 误报）
+	redactor := security.NewSecretRedactor()
+	var publishSecFindings []verifier.SecretFinding
+	var revSections []models.DocumentSectionSnapshot
+	_ = json.Unmarshal(rev.SectionsJSON, &revSections)
+	if len(revSections) > 0 {
+		for _, sn := range revSections {
+			publishSecFindings = append(publishSecFindings, verifier.ScanChannelText(redactor, sn.SlotID, sn.Markdown)...)
+		}
+	} else if strings.TrimSpace(rev.FullMarkdown) != "" {
+		publishSecFindings = append(publishSecFindings, verifier.ScanChannelText(redactor, "publish", rev.FullMarkdown)...)
+	}
+	if len(publishSecFindings) > 0 {
+		for _, sf := range publishSecFindings {
+			vReport.SecretFindings = append(vReport.SecretFindings, models.SecretFinding{
+				SlotID:      sf.SlotID,
+				RuleID:      sf.RuleID,
+				MatchedMask: sf.MatchedMask,
+				LineOffset:  sf.LineOffset,
+				Severity:    sf.Severity,
+			})
+		}
+		vReport.BlockerCount += len(publishSecFindings)
+		vReport.CanApprove = false
+		vReport.Passed = false
+		return nil, &VerifierBlockedError{Report: vReport}
 	}
 
 	relPath := publisher.BuildPublishRelPath(repo.Name, doc.Subdirectory, doc.DocTypeSlug)

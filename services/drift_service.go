@@ -257,6 +257,10 @@ func (s *DriftOrchestrator) evaluateRepoCodeDriftLocked(
 			ReadBlob: func(rCtx context.Context, commitSHA, repoRelPath string) ([]byte, error) {
 				return gitsync.ShowFileAtCommit(rCtx, gitDir, commitSHA, repoRelPath)
 			},
+			ReadDiffU0: func(rCtx context.Context, oldSHA, newSHA, repoRelPath string) (string, error) {
+				out, _, diffErr := gitsync.ExecCommandWithProcessGroup(rCtx, gitDir, "git", "diff", "-U0", oldSHA, newSHA, "--", repoRelPath)
+				return string(out), diffErr
+			},
 			ExtractSymbols: s.extractSingleFileFingerprints,
 		})
 
@@ -1017,6 +1021,9 @@ func buildSectionEvidenceInputs(rev *models.DocumentRevision, secEvs []models.Se
 				ContentFingerprint: a.ContentFingerprint,
 				LineStart:          a.LineStart,
 				LineEnd:            a.LineEnd,
+				EvidenceLevel:      a.EvidenceLevel,
+				SnippetHash:        a.SnippetHash,
+				SnippetHashAlgo:    a.SnippetHashAlgo,
 			})
 		}
 		out = append(out, drift.SectionEvidenceInput{

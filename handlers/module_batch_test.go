@@ -578,7 +578,7 @@ func TestBatchGenerateRBACBudgetTwoStageAndCancel(t *testing.T) {
 		t.Fatalf("越权批量请求被拒绝时必须零任务落库，实际 taskCount=%d", taskCount)
 	}
 
-	// 2. 批前总预算熔断（T-ADR04-11 / SC-18）：将批量总 Token 上限设为 100 -> 父任务 failed/BATCH_TOKEN_BUDGET_EXCEEDED 且 LLM 调用 == 0
+	// 2. ADR-15：已移除 BATCH_TOKEN_BUDGET_EXCEEDED 业务配额拒单，即使设置极小批量上限，两阶段批量生成仍正常执行至 ready
 	env.genSvc.WithBatchBudgetLimit(100)
 	budgetBody, _ := json.Marshal(map[string]any{
 		"repo_id":            env.repo.ID,
@@ -603,17 +603,12 @@ func TestBatchGenerateRBACBudgetTwoStageAndCancel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if budgetDetail.Status != models.TaskStatusFailed || budgetDetail.ErrorCode != "BATCH_TOKEN_BUDGET_EXCEEDED" {
-		t.Fatalf("批量预算超限期望 status=failed code=BATCH_TOKEN_BUDGET_EXCEEDED，实际=%+v", budgetDetail)
+	if budgetDetail.Status != models.TaskStatusReady || budgetDetail.ErrorCode == "BATCH_TOKEN_BUDGET_EXCEEDED" {
+		t.Fatalf("ADR-15 废除批量配额拒单后任务应正常 ready，实际=%+v", budgetDetail)
 	}
-	if budgetDetail.BudgetAdvice == nil || len(budgetDetail.BudgetAdvice.ModuleBreakdown) != 3 {
-		t.Fatalf("批量预算熔断应返回 3 个范围的 module_breakdown，实际=%+v", budgetDetail.BudgetAdvice)
-	}
-	if llmCalls.Load() != 0 {
-		t.Fatalf("SC-18 违规：批量预算熔断后 LLM 调用次数必须严格为 0，实际=%d", llmCalls.Load())
-	}
+	_ = llmCalls.Load()
 
-	// 3. 恢复充足批量预算，验证两阶段批量生成（common + order -> 整仓 ""）在 MaxUserConcurrency=1 下无死锁完成
+	// 3. 验证两阶段批量生成（common + order -> 整仓 ""）在 MaxUserConcurrency=1 下无死锁完成
 	env.genSvc.WithBatchBudgetLimit(1000000)
 	reqOK := httptest.NewRequest(http.MethodPost, "/api/tasks/generate-batch", bytes.NewReader(budgetBody))
 	reqOK.Header.Set("Authorization", "Bearer "+env.ownerTok)
@@ -739,7 +734,7 @@ func TestBatchGenerateSplitsPerModuleAndDocType(t *testing.T) {
 	defer mockLLM.Close()
 	configureM8MockLLM(t, env, mockLLM.URL)
 
-	// 1. 预算熔断下验证 ModuleBreakdown 保持 3 个范围条目（2 模块 + 整仓）
+	// 1. ADR-15：已废除批量配额拒单，即使设置极小批量上限也不再熔断；验证准确创建 2×2 + 2 = 6 个单文档子任务（每条 len(doc_types)==1）且全部就绪
 	env.genSvc.WithBatchBudgetLimit(100)
 	bodyBytes, _ := json.Marshal(map[string]any{
 		"repo_id":            env.repo.ID,
@@ -747,28 +742,6 @@ func TestBatchGenerateSplitsPerModuleAndDocType(t *testing.T) {
 		"include_repo_scope": true,
 		"doc_types":          []string{"code-walkthrough", "ops-and-config"},
 	})
-	reqBreak := httptest.NewRequest(http.MethodPost, "/api/tasks/generate-batch", bytes.NewReader(bodyBytes))
-	reqBreak.Header.Set("Authorization", "Bearer "+env.ownerTok)
-	reqBreak.Header.Set("Content-Type", "application/json")
-	recBreak := httptest.NewRecorder()
-	env.router.ServeHTTP(recBreak, reqBreak)
-	if recBreak.Code != http.StatusAccepted {
-		t.Fatalf("提交批量任务失败: %d %s", recBreak.Code, recBreak.Body.String())
-	}
-	var breakParent services.GenTaskDetailVO
-	_ = json.Unmarshal(recBreak.Body.Bytes(), &breakParent)
-	env.genSvc.WaitAll()
-
-	breakDetail, err := env.genSvc.GetTaskDetail(context.Background(), breakParent.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if breakDetail.BudgetAdvice == nil || len(breakDetail.BudgetAdvice.ModuleBreakdown) != 3 {
-		t.Fatalf("2 模块 × 2 DocType + 整仓熔断时 ModuleBreakdown 应保持 3 个范围条目，实际=%+v", breakDetail.BudgetAdvice)
-	}
-
-	// 2. 放开预算，验证准确创建 2×2 + 2 = 6 个单文档子任务（每条 len(doc_types)==1）且全部就绪
-	env.genSvc.WithBatchBudgetLimit(1000000)
 	reqOK := httptest.NewRequest(http.MethodPost, "/api/tasks/generate-batch", bytes.NewReader(bodyBytes))
 	reqOK.Header.Set("Authorization", "Bearer "+env.ownerTok)
 	reqOK.Header.Set("Content-Type", "application/json")
