@@ -2,7 +2,7 @@
 
 - **文档编号**：`15-agent-first-generation-and-ir-simplification.md`
 - **日期**：2026-12-29
-- **状态**：提案讨论稿（`Proposed / RFC` — 尚未冻结，供架构深入研讨与拍板）
+- **状态**：核心架构已拍板（`Core Decided` — 已选定**方案 A：按仓按需托管 `opencode serve` 池 + 100% Pure OpenCode**；待确认 `OQ-4` / `OQ-5` 默认参数后转 `Accepted` 进入实施）
 - **关键前提**：**系统尚未上线生产**，不存在存量生产数据迁移与向后兼容历史包袱。本 ADR 采用 **Clean-Slate（一次性干净重构）** 视角设计终局架构，不受现有 `archdoc_*` 表结构、`DocType` Schema 或双引擎历史包袱约束。
 - **关联文档**：
   - [`00-north-star-vision.md`](../01-features/00-north-star-vision.md)（北极星愿景宪章）
@@ -63,13 +63,13 @@
 
 | 维度 | 现行架构（Push / 双引擎） | 目标架构（Agent-First Clean-Slate） |
 | :--- | :--- | :--- |
-| **文档生成主引擎** | Native Push 直连 API 与 OpenCode 平级并存 | **统一 `AgentRunner` SPI（单一主路径）**，废除 Native Push 整篇生成管线 |
+| **文档生成主引擎** | Native Push 直连 API 与 OpenCode 平级并存 | **100% Pure OpenCode**：按仓托管 `opencode serve` 池（`pkg/agent/` 防腐层），废除 Native Push 整篇生成管线 |
 | **代码分析层** | 9 大 Code IR 分片 + CGO `tree-sitter` + `FacetStore` 磁盘压缩缓存 | **纯 Go 轻量 `pkg/repomap/`**（目录树、入口探测、Monorepo 模块、纯 Go `.proto` AST） |
 | **模板心智模型** | `ir_facets` / `repo_ir_facets` / `token_budget` / `enable_source_tools` / `max_tool_rounds` | **纯业务意图与验收清单**：`title`、`ownership`、`required`、`instruction`、`acceptance_criteria`、可选 `focus_globs` |
 | **Verifier 依据** | 依赖 `CodeIRBundle` 倒排索引（受限于 AST 覆盖率） | **下沉至物理真实层**：沙箱文件存在性 + 行号范围 + 字面量符号匹配 + 归一化 `snippet_hash`（任意语言通吃） |
 | **Code Drift 判定** | `git diff` + CGO `tree-sitter` 单文件重解析 | **`git diff -U0` hunk 区间 + 物理锚点窗口与 `snippet_hash`**（零 AST 依赖） |
 | **共享术语表** | 每次 Snapshot 调 LLM 生成并缓存 `glossary_json` | 取消独立生成缓存，复用上位 `RefDocs`、[`ADR-13`](./13-index-layer-and-lightweight-graph.md) `archdoc_glossary_terms` 与仓内 `AGENTS.md`/`README.md` |
-| **实时 Chat 交互** | 直连流式 LLM + 分片注入 + 自研 `tool_loop` | 保留极简直连流式 HTTP 客户端（低延迟问答/文字润色），复杂跨文件精修按需委派 Agent（见 `OQ-2`） |
+| **实时 Chat 交互** | 直连流式 LLM + 分片注入 + 自研 `tool_loop` | **统一收归同仓 `opencode serve` 池**：复用生成阶段 `agent_session_id`（黄金窗口内 0 冷启动 + 完整代码记忆 + SSE 实时流） |
 | **编译交付形态** | `archdoc-server` 依赖 CGO（`tree-sitter`） | **全仓 3 入口 100% `CGO_ENABLED=0` 纯 Go 静态编译** |
 
 ```mermaid
@@ -84,16 +84,20 @@ flowchart TB
         RepoMap["RepoMap 仓库地图<br/>(目录树 / LOC / 语言占比 / 入口探测 / 模块边界 / .proto 契约)"]
     end
 
-    subgraph Engine["统一 Agent 执行层 (pkg/agent SPI)"]
-        SPI["AgentRunner SPI<br/>(单文档单只读会话 / 进程与超时看门狗 / Usage 归一)"]
-        OC["OpenCodeRunner<br/>(默认首期实现)"]
-        Ext["未来可插拔<br/>(ClaudeCode / Codex / HTTP Server)"]
-        SPI --> OC
-        SPI -.-> Ext
+    subgraph Pool["按仓按需托管 OpenCode Serve 池 (pkg/agent 防腐层)"]
+        PoolMgr["OpenCodePoolRunner<br/>(max_active_workers=4 / idle_ttl=30m / LRU 回收 / Basic Auth)"]
+        WorkerA["Worker A (cwd = repo_A 只读 worktree)<br/>127.0.0.1:ephemeral_port"]
+        WorkerB["Worker B (cwd = repo_B 只读 worktree)<br/>127.0.0.1:ephemeral_port"]
+        PoolMgr --> WorkerA
+        PoolMgr --> WorkerB
     end
 
-    subgraph Sandbox["只读代码沙箱 (pkg/sandbox)"]
-        RepoFS["Git 工作树只读视图<br/>(read / grep / glob / list)"]
+    subgraph ChatUI["Canvas Studio 实时 Chat 精修"]
+        Studio["复用同仓存活 Worker 与 agent_session_id<br/>(0 冷启动 / 完整代码记忆 / SSE 实时流)"]
+    end
+
+    subgraph Sandbox["OS 级物理隔离只读沙箱"]
+        RepoFS["独立只读 git worktree<br/>(read / grep / glob / list; external_directory 硬拦截)"]
     end
 
     subgraph Gate["物理真实层确定性治理 (零 AST 依赖)"]
@@ -101,17 +105,14 @@ flowchart TB
         Drift["无 AST Code Drift / Spec Drift<br/>(git diff -U0 hunk + snippet_hash)"]
     end
 
-    subgraph FastPath["低延迟辅助通道"]
-        ChatLLM["极简直连流式 LLM 客户端<br/>(Canvas Studio 秒级问答与文字润色)"]
-    end
-
-    DocType --> SPI
-    RefDocs --> SPI
-    ReviewNotes --> SPI
-    RepoMap --> SPI
-    OC -->|"自主探索"| RepoFS
-    OC -->|"结构化槽位输出"| Verifier
-    Verifier -->|"写入物理锚点与 snippet_hash"| Store["PG 临时审校态 / Graduate to Git MR"]
+    DocType --> PoolMgr
+    RefDocs --> PoolMgr
+    ReviewNotes --> PoolMgr
+    RepoMap --> PoolMgr
+    Studio -->|"POST /api/session/{id}/prompt + GET /api/event SSE"| PoolMgr
+    WorkerA -->|"自主探索 (物理隔离)"| RepoFS
+    WorkerA -->|"结构化槽位输出"| Verifier
+    Verifier -->|"写入物理锚点 / snippet_hash / agent_session_id"| Store["PG 临时审校态 / Graduate to Git MR"]
     Store --> Drift
 ```
 
@@ -148,30 +149,64 @@ flowchart TB
 
 ---
 
-### D-2：抽象可插拔 `AgentRunner` SPI（`pkg/agent/`），取代硬编码双引擎
+### D-2：按仓按需托管 `opencode serve` 池架构（已拍板方案 A）
 
-将现有 `pkg/opencode/` 的通用契约上浮为可插拔的 **`pkg/agent/` SPI**，彻底告别业务代码里写死 `if engine == "opencode" else native`：
+基于 2026-12-29 本机 `opencode v2.4.1 serve` 实测（详见附录 A），确立**「100% Pure OpenCode + 按仓按需托管 `opencode serve` 池 + 空闲 TTL 自动回收」**为统一执行底座，同时保留轻量 `pkg/agent/` `AgentRunner` 防腐接口层以隔离 OpenCode 协议版本演进。
+
+#### D-2.1 选型依据（基于 `opencode v2.4.1` 实测对比）
+
+| 运行形态 | 核心优势 | 实测短板与风险 | 结论 |
+| :--- | :--- | :--- | :---: |
+| **方案 A：按仓按需托管 `opencode serve` 池** | 完美绕开 v2.4.1 `POST /api/session` 绑定 `cwd` 限制；**OS 级跨仓物理隔离**（`external_directory: deny` 彻底阻断越界读取）；生成后 `idle_ttl` 内 Chat 精修 **0 冷启动 + 完整代码记忆**；空闲回收可控内存 | 存在多进程内存开销，需 `max_active_workers` 与 LRU 回收治理（单进程空载 ~279MB、3 会话后 ~467MB） | **已采纳** |
+| **方案 B：全局单实例 `opencode serve`（`cwd = data/repos`）** | 全局仅 1 个进程，内存占用最低 | 实测 `POST /api/session` 忽略 `X-OpenCode-Directory` 绑定启动 `cwd`，同根多仓导致 `external_directory: deny` **无法阻断跨仓读取**；长期单进程内存持续上涨 | 放弃 |
+| **方案 C：每次请求拉起 `opencode run` CLI 子进程** | 每次完全独立进程隔离，无需池管理 | 每次 Chat 精修均承受冷启动开销；黑盒执行难以提供低延迟实时打字机流与交互式步骤进度 | 放弃 |
+
+#### D-2.2 Worker 池生命周期、隔离与容量治理
+
+1. **Worker 归属键与只读 `git worktree`**：
+   - 每个 Worker 按 `(repo_id, subdirectory, ref_name, commit_sha)` 唯一标识，启动 `cwd` 严格指向独立的只读 `git worktree`（彻底隔离 `gitsync` 分支切换与并发写入抖动）。
+2. **池容量与内存护栏**：
+   - `max_active_workers`（推荐默认 **`4`**，按 ~350–500 MB/进程将总常驻内存封顶在 ~2 GB 内），超出容量时优先通过 LRU 策略回收最久空闲 Worker；
+   - `idle_ttl`（推荐默认 **`30m`**）：当 Worker 无活跃生成任务且无活跃 Chat 会话且空闲超期后，发送 `SIGTERM` 优雅退出（超时 `5s` 则 `SIGKILL` 进程组）。
+3. **安全红线**：
+   - 强制监听 `127.0.0.1:<ephemeral_port>`，每个 Worker 注入独立随机 `OPENCODE_SERVER_PASSWORD`（HTTP Basic Auth，未认证实测返回 `401`）；
+   - **严禁将 `opencode serve` 端口暴露给前端或外部网络**（实测 `/api/config` 会直接明文返回配置中的 `apiKey`），所有请求必须经 `code-archdoc-server` 后端代理并严格校验平台 RBAC。
+4. **配置热更新**：
+   - 当管理员在 `AdminLLMConfigPage` 新增/修改模型或轮换 API Key 时，池管理器将既有空闲 Worker 标记为 `stale` 并立即回收；运行中 Worker 在当前任务结束后滚动替换，新拉起 Worker 自动写入最新 `0600` 权限隔离 `opencode.json`。
+
+#### D-2.3 `opencode v2.4.1` 实测 HTTP/SSE 协议契约与防腐层 (`pkg/agent/`)
+
+保留极简 `pkg/agent/` `AgentRunner` 接口（首期唯一实现 `OpenCodePoolRunner`），将协议细节严格隔离于 `pkg/agent/opencode/` 内：
 
 ```go
-// AgentRunner 统一抽象只读代码分析与结构化文档生成的智能体运行时。
+// AgentRunner 隔离 OpenCode 版本协议差异，统一承载文档生成、续跑与实时 Chat 精修。
 type AgentRunner interface {
     Name() string
-    Capabilities() RunnerCapabilities // 支持续跑、流式步骤事件、MCP 挂载等
     HealthCheck(ctx context.Context) HealthStatus
     RunDocument(ctx context.Context, req DocGenRequest, onEvent EventHandler) (*DocGenResult, error)
     ContinueSession(ctx context.Context, req ContinueRequest, onEvent EventHandler) (*DocGenResult, error)
+    SendChatTurn(ctx context.Context, req ChatTurnRequest, onEvent EventHandler) (*ChatTurnResult, error)
+    Interrupt(ctx context.Context, workerKey WorkerKey, sessionID string) error
 }
 ```
 
-- **首期默认实现**：`OpenCodeRunner`（整合现有 `pkg/opencode/` 的只读沙箱隔离、`0600` 临时 `OPENCODE_CONFIG` 桥接、`Setpgid` 进程组强杀、8MB JSONL 缓冲、Idle 看门狗与 `--session` 断点续跑）；
-- **预留扩展点**：未来无需改动 `services/` 即可接入 `ClaudeCodeRunner`、`CodexRunner`、OpenCode HTTP Server 长驻模式，或在受限隔离网内提供极简兜底 Runner；
-- **Agent 标准输入包**（全部以只读数据注入，无重型 JSON 分片倾倒）：
-  1. `RepoMap` 首屏轻量地图（目录树、入口文件、模块边界、`.proto` 服务摘要）；
-  2. `DocType v2` 写作指令、模板骨架与章节验收清单（`acceptance_criteria`）；
-  3. 历史 `hybrid` 人工补充内容与长期审阅指导（`persist_for_regen`）；
-  4. 上位架构参考文档（`RefDocs`）、子模块汇总（`ModuleDigests`）与术语词表；
-  5. 可选：本平台只读 MCP 跨仓雷达连接信息（对齐 [`ADR-14`](./14-mcp-server-and-codearts-mr-gate.md)）。
-- **继续保留 [`ADR-08`](./08-dual-engine-doc-generation.md) 已验证的核心不变量**：`1 GenTask = 1 Scope × 1 DocType` 单文档任务粒度、单文档单只读会话、`locked` 槽位豁免与字节级保护、严格只读权限（禁写文件 / 禁 Shell）。
+- **实测确认的 v2.4.1 API 端点（全部位于 `/api/...` 前缀下，非根路径）**：
+  - 探活与元信息：`GET /api/info`、`GET /api/agent`、`GET /api/event`（SSE 事件流）；
+  - 会话管理：`POST /api/session`、`GET /api/session/{id}/message`、`PATCH /api/session/{id}`、`DELETE /api/session/{id}`；
+  - 交互与控制：`POST /api/session/{id}/prompt`（入参 `{"text": "..."}`）、`POST /api/session/{id}/model`（**独立模型切换端点**，入参含 `"model"` 键；实测 `/prompt` 内传 `model` 会被忽略）、`POST /api/session/{id}/interrupt`（实测立即返回 `{"interrupted": true}` 并当场断开上游 LLM HTTP 流）。
+- **只读沙箱配置**：`default_agent: "archdoc-readonly-docgen"`，权限策略按 v2 后匹配优先原则配置——首条 `*:deny`，仅放行 `read` / `grep` / `glob` / `list`，显式 `deny` `edit`、`shell`、`webfetch`、`websearch`、`subagent`、`skill`、`browser`、`question`、`external_directory` 以及 `*.env` / `*.env.*` 敏感文件（注：v2 `read` 工具参数名为 `path`）。
+- **细粒度事件观测**：订阅 `/api/event` 推送的关键生命周期事件（`session.step.started`、`session.step.first-token`、`session.tool.called`、`session.text.delta`、`session.usage.updated`、`session.execution.succeeded` / `failed` / `interrupted`），实时桥接至前端任务中心进度面板与 Canvas Studio Chat 打字机输出。
+- **Agent 标准输入包**（无重型 JSON 分片倾倒）：`RepoMap` 首屏轻量地图、`DocType v2` 写作指令与 `acceptance_criteria`、历史 `hybrid` 内容与长期审阅指导、上位 `RefDocs` / `ModuleDigests` / 术语词表，以及可选本平台只读 MCP 跨仓雷达连接（对齐 [`ADR-14`](./14-mcp-server-and-codearts-mr-gate.md)）。
+- **继续保留 [`ADR-08`](./08-dual-engine-doc-generation.md) 核心不变量**：`1 GenTask = 1 Scope × 1 DocType` 单文档任务粒度、单文档单只读会话、`locked` 槽位豁免与字节级保护。
+
+#### D-2.4 “文档生成 → Canvas Studio Chat 精修”同 Session 无缝接力与保鲜策略
+
+文档生成完成后，将 `agent_session_id`、`base_commit_sha` 与 `worker_key` 关联落库；在 `idle_ttl` 黄金窗口内进入 Canvas Studio 发起 Chat 精修，直接续用原 Session（实测 Turn 2 ack 仅 `18~33ms`，完整保留前序工具输出与代码理解记忆，直接命中上游 Prompt Cache）。
+
+为防止记忆过期失真，强制执行 **3 条保鲜铁律**：
+1. **手工直编感知**：若用户在 Web 工作台手工修改过文档正文，下一轮 Chat 精修首段自动注入最新章节正文 / Diff，显式要求模型以最新人工内容为基线；
+2. **基线变更与回收无感重建**：若仓库切换了分支/Commit，或原 Worker 已过 `idle_ttl` 被回收，系统自动拉起新 Worker 并创建新 Session，注入当前文档正文与 `RepoMap` 无感续接；
+3. **长会话滚动换新**：当单 Session 轮次或上下文 Token 逼近阈值时，自动滚动新建干净 Session 并携带精简文档现状，防止上下文膨胀退化。
 
 ---
 
@@ -260,20 +295,21 @@ acceptance_criteria:
 | 处置类别 | 表名 | 变更要点 |
 | :--- | :--- | :--- |
 | **直接删除（1 张）** | `archdoc_code_ir_facets` | 彻底废弃分片索引、`ir_cache/` 磁盘压缩文件及 LRU 淘汰逻辑 |
-| **结构精简（4 张）** | `archdoc_repo_snapshots` | 瘦身为轻量 `RepoMap` 快照：移除 `ir_schema_version`、`glossary_path`、`glossary_model`，保留范围/分支/SHA/文件数/LOC/`stats_json`（可存精简 `repomap_json`） |
+| **结构精简（5 张）** | `archdoc_repo_snapshots` | 瘦身为轻量 `RepoMap` 快照：移除 `ir_schema_version`、`glossary_path`、`glossary_model`，保留范围/分支/SHA/文件数/LOC/`stats_json`（可存精简 `repomap_json`） |
 | | `archdoc_doc_types` | 移除 `ir_facets_json` 列 |
-| | `archdoc_gen_tasks` | `engine` 泛化为 `agent_runner`（默认 `opencode`），移除 `estimated_tokens` / `budget_advice_json`（静态分片预估字段），可选增补 `agent_session_id` 与 `steps_used` 运行态指标 |
+| | `archdoc_gen_tasks` | `engine` 泛化为 `agent_runner`（默认 `opencode`），移除 `estimated_tokens` / `budget_advice_json`（静态分片预估字段），增补 `agent_session_id` 与 `steps_used` 运行态指标 |
 | | `archdoc_section_evidences` | `evidences_json` 锚点结构改为物理路径 + 行窗口（`line_start`/`line_end`）+ `fq_symbol` + `snippet_hash` |
-| **保持不变（19 张业务表 + 7 张索引表）** | `archdoc_doc_type_revisions`、`archdoc_repo_modules`、`archdoc_repo_module_policies`、`archdoc_gen_slot_tasks`、`archdoc_documents`、`archdoc_document_revisions`、`archdoc_review_comments`、`archdoc_chat_*`、`archdoc_repo_remote_heads`、`archdoc_document_drifts`、`archdoc_llm_configs`、`archdoc_llm_usage_logs`、`archdoc_quality_metrics`、`archdoc_reference_docs*`、`archdoc_scope_doc_repo_bindings`、`archdoc_repo_git_auths` 及 ADR-13 全部 7 张 `archdoc_index_*` / `archdoc_graph_*` / `archdoc_release_*` / `archdoc_glossary_terms` | 领域文档、审校批注、参考文档、Git 凭据、模型配置、度量审计与北极星索引层均完全复用 |
+| | `archdoc_chat_sessions` | 增补 `agent_session_id` 与 `base_commit_sha`，支撑“文档生成 → Canvas Studio Chat 精修”同 Session 无缝接力与保鲜判定 |
+| **保持不变（18 张业务表 + 7 张索引表）** | `archdoc_doc_type_revisions`、`archdoc_repo_modules`、`archdoc_repo_module_policies`、`archdoc_gen_slot_tasks`、`archdoc_documents`、`archdoc_document_revisions`、`archdoc_review_comments`、`archdoc_chat_messages`、`archdoc_chat_proposal_items`、`archdoc_repo_remote_heads`、`archdoc_document_drifts`、`archdoc_llm_configs`、`archdoc_llm_usage_logs`、`archdoc_quality_metrics`、`archdoc_reference_docs*`、`archdoc_scope_doc_repo_bindings`、`archdoc_repo_git_auths` 及 ADR-13 全部 7 张 `archdoc_index_*` / `archdoc_graph_*` / `archdoc_release_*` / `archdoc_glossary_terms` | 领域文档、审校批注、参考文档、Git 凭据、模型配置、度量审计与北极星索引层均完全复用 |
 
 #### 预计代码瘦身幅度
 
 | 拟删除 / 大幅精简模块 | 预计削减行数 |
 | :--- | :---: |
 | `pkg/codeir/`（剔除 `treesitter/`、`slice.go`、构建/配置提取器、`store.go` 等，仅保留精简版 `pkg/repomap/` + `extractor_proto.go`） | **~6,500–7,200 行** |
-| `pkg/llm/`（剔除 `budget.go`、`prompt.go` 分片序列化、`glossary.go`、`source_tools.go`、`tool_loop.go` 及对应测试） | **~3,500–4,200 行** |
-| `services/generation_service.go`（移除 Native Push 槽位并发/Glossary/重试旁路，仅保留统一 `AgentRunner` 编排） | **~1,200–1,800 行** |
-| **合计可净删减高维护成本代码** | **约 11,000–13,000 行** |
+| `pkg/llm/`（因生成与 Chat 精修全部收归 `OpenCodePoolRunner`，可退役 `budget.go`、`prompt.go`、`glossary.go`、`source_tools.go`、`tool_loop.go`、`chat_refine.go`、`review_plan.go`、`stream_splitter.go` 及对应测试） | **~4,500–5,500 行** |
+| `services/generation_service.go`（移除 Native Push 槽位并发/Glossary/重试旁路，仅保留统一 `OpenCodePoolRunner` 编排） | **~1,200–1,800 行** |
+| **合计可净删减高维护成本代码** | **约 12,000–14,500 行** |
 
 ---
 
@@ -288,34 +324,50 @@ acceptance_criteria:
 
 ---
 
-## 6. 待深入研讨与拍板的 5 个开放议题（Open Questions）
+## 6. 开放议题决议追踪（Decision Log）
 
-本 ADR 当前为 `Proposed` 提案，进入实施前建议重点围绕以下 5 个决策点对齐拍板：
-
-| 编号 | 决策议题 | 备选方案 | 当前倾向 |
-| :---: | :--- | :--- | :--- |
-| **OQ-1** | **引擎彻底度：是否 100% 砍掉 Native Push 整篇生成？** | **A.** 100% 砍掉，整篇生成强制要求至少一种 `AgentRunner` 可用；<br>**B.** 保留一个极简内置 Go Agent（只含 `read`/`grep`/`list` 3 个工具，零 IR 分片）用于无外部 CLI 的离线兜底 | 倾向 **A**（内网部署环境可控，彻底避免维护两套 Agent 逻辑；若确有纯二进制零外部依赖诉求再议 B） |
-| **OQ-2** | **Canvas Studio Chat 局部精修走哪条路径？** | **A.** 混合模式：日常问答/单段润色走极简直连流式 LLM API（秒级首字延迟），用户勾选“深入核实源码/跨槽位精修”时委派 `AgentRunner`；<br>**B.** 统一接入长驻 Agent Server（如 OpenCode HTTP Server） | 倾向 **A**（兼顾交互秒级响应与深度精修能力，实现成本低） |
-| **OQ-3** | **Agent 运行形态与多适配器优先级** | **A.** 首期沿用 OpenCode CLI 子进程模式，SPI 预留多实现；<br>**B.** 同步评估 OpenCode HTTP/Server 常驻模式（消除冷启动、更丝滑的实时步骤流式进度）；<br>**C.** 同步规划 Claude Code / Codex CLI 适配器 | 倾向 **A 起步，验证 B**（常驻模式对进度可观测性和并发控制收益明显，但需核实多会话只读隔离能力） |
-| **OQ-4** | **大仓与单文档运行护栏默认值** | 需确定单文档 `max_steps`、Wall-Clock 超时、单任务 Token 软告警/硬熔断阈值、`opencodeSem` 默认并发数，以及超大仓（如 >10 万 LOC）是否提示强制按 Monorepo 模块拆单 | 建议实测 3 类代表仓（小 Go 仓 / 中 C++ 仓 / 大 Monorepo）后冻结默认值 |
-| **OQ-5** | **与 Git-first（`ADR-12/13/14`）的合拢粒度** | 既然未上线，是否借本次 Clean-Slate 重构直接将生成文档的元信息对齐 Frontmatter 1.0，并将“提 MR 移交 Git（`Graduate to Git`）”作为一等导出出口？ | 倾向**是**（可一次性消灭 `slot_id` 注释模板与外部 Git 文档的双轨映射） |
+| 编号 | 决策议题 | 状态 | 决议 / 待定默认建议 |
+| :---: | :--- | :---: | :--- |
+| **OQ-1** | **引擎彻底度：是否 100% 砍掉 Native Push 整篇生成？** | **已拍板（Decided）** | **100% 砍掉** Native Push 整篇生成与自研 Tool Loop，全系统收归 **Pure OpenCode**（防腐层保留 `pkg/agent/` `AgentRunner` 接口） |
+| **OQ-2** | **Canvas Studio Chat 局部精修走哪条路径？** | **已拍板（Decided）** | **统一走同仓 `opencode serve` 池**，复用生成阶段 `agent_session_id`（黄金窗口内 0 冷启动、完整代码记忆、SSE 实时流）；配合 `D-2.4` 三条保鲜铁律 |
+| **OQ-3** | **Agent 运行形态选型** | **已拍板（Decided）** | 选定 **方案 A：按仓按需托管 `opencode serve` 池 + 空闲 TTL 自动回收**（基于本机 `opencode v2.4.1` 实测数据，详见附录 A） |
+| **OQ-4** | **大仓与 Worker 池护栏默认值** | **待确认** | 推荐初始值：`max_active_workers=4`（~2GB 内存封顶）、`idle_ttl=30m`、`max_steps=40`、单文档超时 `10m`、`idle_stream_timeout=90s`；超大仓（>10万 LOC）提示按 Monorepo 模块拆单 |
+| **OQ-5** | **与 Git-first（`ADR-12/13/14`）的合拢粒度** | **待确认** | 倾向借本次 Clean-Slate 重构直接对齐 Frontmatter 1.0，并将“提 MR 移交 Git（`Graduate to Git`）”作为一等导出出口 |
 
 ---
 
-## 7. 若决议通过后的实施路线图预览
+## 7. 若全部议题冻结后的实施路线图预览
 
-待第 6 节关键议题拍板并正式将本 ADR 状态转为 `Accepted` 后，建议按 3 个独立可验证波次推进：
+待 `OQ-4` / `OQ-5` 确认并将本 ADR 转为 `Accepted` 后，按 3 个独立可验证波次推进：
 
 - **Wave A — 核心底座与规范冻结**：
   - 冻结 `DocType` Schema v2 与 Blueprint DSL v2，同步更新内置 5 大模板；
   - 新建纯 Go `pkg/repomap/`（含 `Tree` / `Modules` / 纯 Go `.proto` AST）；
   - 重构 `pkg/verifier/` Gate 1 为物理真实层 `SandboxReader` + `snippet_hash`；
   - 重构 `pkg/drift/` 为 `git diff -U0` hunk + `snippet_hash` 无 AST 判定。
-- **Wave B — 执行引擎与数据模型 Clean-Slate 收敛**：
-  - 抽象 `pkg/agent/` SPI 并迁入 `OpenCodeRunner`；
-  - 瘦身 `services/generation_service.go` 与 `models/`（移除 `archdoc_code_ir_facets` 表、CGO `treesitter/`、`pkg/codeir/slice.go` 及废弃的 Push 模块）；
+- **Wave B — OpenCode Serve 池与数据模型 Clean-Slate 收敛**：
+  - 实现 `pkg/agent/` 防腐层与 `OpenCodePoolRunner`（按仓 `worktree` 绑定、`max_active_workers` / `idle_ttl` LRU 回收、Basic Auth、`/api/event` SSE 桥接、`/api/session/{id}/model` 切换与 `/interrupt` 取消）；
+  - 改造文档生成与 Canvas Studio Chat 精修统一走 `OpenCodePoolRunner` 与同 Session 保鲜接力；
+  - 瘦身 `services/generation_service.go`、`models/`（移除 `archdoc_code_ir_facets` 表、CGO `treesitter/`、`pkg/codeir/slice.go` 及废弃的 `pkg/llm/` 模块）；
   - 验证全仓 3 入口实现 **`CGO_ENABLED=0 make build`** 纯 Go 静态构建。
 - **Wave C — 极简前端与端到端回归**：
   - 重构 `DocTypeEditorDrawer` / `BlueprintVisualEditor` / `BlueprintSourceEditor`（移除 `ir_facets` / `token_budget` / 工具开关，新增 `acceptance_criteria` 与折叠 `focus_globs`）；
-  - 更新 `GenerateTaskModal`、`TaskCenterPage` 与 `AdminLLMConfigPage`；
+  - 更新 `GenerateTaskModal`、`TaskCenterPage`、`Canvas Studio Chat`（接入实时步骤与 SSE 流）与 `AdminLLMConfigPage`；
   - 退役 `02-code-ir-facets-subscription-guide.md`，完成全量 `make test` / `make lint` / `make lint-arch` 与代表仓库实测验收。
+
+---
+
+## 附录 A：`opencode v2.4.1 serve` 本机实测基线归档（2026-12-29）
+
+为支撑 `D-2` 方案 A 拍板，在本机使用已安装的 `opencode v2.4.1` 配合**本地 Mock OpenAI 兼容 SSE 端点**与隔离沙箱目录完成了端到端实测（注：本机宿主智谱 Key 返回 HTTP `401`，故真实上游延迟与 Prompt Cache 命中率待接入有效内网模型后复测；协议、权限、并发、会话与中断行为均已对真实二进制验证）：
+
+| 验证维度 | 实测结果 | 对架构设计的直接约束 |
+| :--- | :--- | :--- |
+| **冷启动与内存** | 冷启动 **`0.95s ~ 1.4s`**；空载 RSS **`279 MB`**；执行 3 会话 / 9 轮请求后升至 **`467 MB`** | 必须设置 `max_active_workers`（默认 `4`）与 `idle_ttl`（默认 `30m`）自动回收 |
+| **API 前缀与鉴权** | 全部 API 位于 **`/api/...`**（根路径仅返 SPA HTML）；未带 `OPENCODE_SERVER_PASSWORD` Basic Auth 返回 **`401`** | 不可沿用旧版 v1 文档的根路径与 `/prompt_async` / `/abort` / `?directory=` |
+| **多目录 `cwd` 绑定** | `GET /api/agent` 识别 `X-OpenCode-Directory`，但 **`POST /api/session` 始终将 Session 绑定至服务端启动 `cwd`**；相对 `cwd` 的 `repo_alpha/alpha_service.go` 可正常读取 | 直接促成选择**方案 A（按仓独立 `cwd` 启动 Worker）**，避免多仓共用根目录破坏隔离 |
+| **只读与越界安全** | 配置 `default_agent: "archdoc-readonly-docgen"` 后工具列表收窄为 `["glob", "grep", "read", "skill"]`（`edit`/`shell` 不暴露）；读取 `../outside/secret_outside.txt`（相对与绝对路径）均返回 **`Permission denied: external_directory`** | 配置中须额外显式禁用 `skill` 与 `*.env` / `*.env.*` 读取权限 |
+| **动态模型切换** | `POST /api/session/{id}/prompt` 内传 `model` 被忽略；存在独立端点 **`POST /api/session/{id}/model`**（缺 `"model"` 键返回 `400 Missing key at ["model"]`） | 切换模型必须调用独立 `/api/session/{id}/model` 或按模型启动配置 |
+| **同 Session 连续精修** | Turn 2~6 ack 仅 **`18 ~ 33ms`**，端到端 **`126 ~ 280ms`**（Mock LLM）；历史消息按 `2 → 4 → 6 → 8 → 10 → 12` 完整保留工具输出 | 验证生成 → Chat 精修同 Session 接力可行性与极佳交互延迟 |
+| **SSE 事件与中断** | `/api/event` 推送 `session.step.started` / `first-token` / `tool.called` / `text.delta` / `usage.updated` / `session.execution.succeeded` / `failed` / `interrupted`；`POST /api/session/{id}/interrupt` 立即返回 `{"interrupted": true}` 并断开上游 LLM HTTP 流 | 可直接支撑前端步骤进度展示、实时打字机与可靠取消 |
+| **敏感配置安全警示** | `GET /api/config` 会直接**明文返回**配置中的 `apiKey` | **严禁**将 `opencode serve` 端口暴露给前端或外部网络，仅限 `127.0.0.1` + Basic Auth 由后端代理 |
