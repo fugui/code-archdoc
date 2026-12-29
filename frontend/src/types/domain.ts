@@ -29,7 +29,6 @@ export interface VerifyPolicyConfig {
   allowed_mermaid_types?: string[];
   max_mermaid_nodes?: number;
   max_mermaid_edges?: number;
-  block_on_secret_leak?: boolean;
 }
 
 export interface ModuleDigestSourceConfig {
@@ -40,6 +39,7 @@ export interface ModuleDigestSourceConfig {
 }
 
 export interface DocTypeMeta {
+  schema_version?: number;
   name?: string;
   display_name?: string;
   short_name?: string;
@@ -51,9 +51,6 @@ export interface DocTypeMeta {
   timeout_seconds?: number;
   max_output_tokens?: number;
   scope_profile?: ScopeProfileConfig;
-  ir_facets?: FacetName[];
-  context_inputs?: ContextInputName[];
-  repo_ir_facets?: CanonicalFacetName[];
   module_digest_source?: ModuleDigestSourceConfig;
   slots?: SlotDefinition[];
   verify_policy?: VerifyPolicyConfig;
@@ -150,18 +147,46 @@ export interface ApiErrorBody {
   details?: Record<string, unknown>;
 }
 
+export type EvidenceLevel = 'exact_contract' | 'text_match' | 'file_exists' | 'unverified';
+
 export interface EvidenceAnchor {
   anchor_id: string;
   anchor_key: string;
-  scope?: 'module' | 'repo' | '';
+  scope?: 'module' | 'repo' | 'module_doc' | '';
   file_path: string;
   symbol_kind: string;
   fq_symbol: string;
+  evidence_level?: EvidenceLevel;
+  snippet_hash?: string;
+  snippet_hash_algo?: string;
   content_fingerprint: string;
   commit_sha: string;
   line_start: number;
   line_end: number;
   confidence: 'exact' | 'heuristic';
+  reason?: string;
+}
+
+export type TaskStreamEventType =
+  | 'snapshot'
+  | 'step'
+  | 'tool'
+  | 'delta'
+  | 'slot_done'
+  | 'usage'
+  | 'succeeded'
+  | 'failed'
+  | 'interrupted';
+
+export interface TaskEventVO {
+  task_id: number;
+  type: TaskStreamEventType;
+  slot_id?: string;
+  tool_name?: string;
+  summary?: string;
+  completed_slots?: number;
+  total_slots?: number;
+  timestamp: string;
 }
 
 export interface UnverifiedRef {
@@ -523,12 +548,10 @@ export interface SlotDefinition {
   title: string;
   ownership: SectionOwnership;
   required: boolean;
-  ir_facets: FacetName[];
-  token_budget: number;
-  min_chars: number;
-  instruction_hint?: string;
-  enable_source_tools?: boolean;
-  max_tool_rounds?: number;
+  min_chars?: number;
+  instruction?: string;
+  acceptance_criteria?: string[];
+  focus_globs?: string[];
 }
 
 export interface DocTypeSummaryVO {
@@ -542,7 +565,6 @@ export interface DocTypeSummaryVO {
   is_active: boolean;
   preferred_model: string;
   timeout_seconds: number;
-  ir_facets: FacetName[];
   slot_count: number;
   latest_revision_id: number | null;
   latest_revision_no: number;
@@ -951,8 +973,6 @@ export interface LLMConfigVO {
   has_api_key: boolean;
   timeout_seconds: number;
   max_retries: number;
-  max_tokens_per_task: number;
-  max_files_per_task: number;
   is_active: boolean;
   is_default: boolean;
   last_probe_status: 'unknown' | 'ok' | 'failed';
@@ -1081,14 +1101,12 @@ export interface SchedulerStatsVO {
 
 export interface StorageStatsVO {
   sandbox: SandboxStorageStatVO;
-  ir_cache: IRCacheStorageStatVO;
   publish_dir: PublishStorageStatVO;
   scheduler: SchedulerStatsVO;
 }
 
 export interface ReapResultVO {
   reaped_sandboxes: number;
-  reaped_ir_facets: number;
   freed_bytes: number;
   skipped_active_leases: number;
 }

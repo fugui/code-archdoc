@@ -319,7 +319,7 @@ export const SectionCard: React.FC<SectionCardProps> = ({
         )}
       </div>
 
-      {/* 章节证据锚点标签栏 */}
+      {/* 章节证据锚点标签栏（ADR-15 四级证据分级展示） */}
       {section.evidences && section.evidences.length > 0 && (
         <div className="code-archdoc-evidence-bar">
           <span className="code-archdoc-evidence-bar-label">
@@ -327,32 +327,45 @@ export const SectionCard: React.FC<SectionCardProps> = ({
             <span>源码证据 ({section.evidences.length})</span>
           </span>
           <div className="code-archdoc-evidence-chips">
-            {section.evidences.map((ev) => (
-              <button
-                key={ev.anchor_id || `${ev.file_path}-${ev.line_start}-${ev.fq_symbol}`}
-                type="button"
-                className={`code-archdoc-evidence-chip ${
-                  ev.confidence === 'exact'
-                    ? 'code-archdoc-evidence-chip--exact'
-                    : 'code-archdoc-evidence-chip--heuristic'
-                }`}
-                onClick={() => onInspectEvidence(ev)}
-                title={`${ev.fq_symbol || ev.file_path} (${ev.file_path}:${ev.line_start}-${ev.line_end}) · ${
-                  ev.confidence === 'exact' ? '精确 AST 定位' : '启发式定位'
-                }`}
-              >
-                <span className="code-archdoc-evidence-chip-file">{ev.file_path}</span>
-                {ev.line_start > 0 && (
-                  <span className="code-archdoc-evidence-chip-lines">
-                    L{ev.line_start}
-                    {ev.line_end > ev.line_start ? `-${ev.line_end}` : ''}
-                  </span>
-                )}
-                {ev.fq_symbol && (
-                  <span className="code-archdoc-evidence-chip-sym">{ev.fq_symbol}</span>
-                )}
-              </button>
-            ))}
+            {section.evidences.map((ev) => {
+              const level =
+                ev.evidence_level ||
+                (ev.confidence === 'exact' ? 'exact_contract' : 'text_match');
+              const levelLabel =
+                level === 'exact_contract'
+                  ? '精确契约'
+                  : level === 'text_match'
+                    ? '文本命中'
+                    : level === 'file_exists'
+                      ? '文件存在'
+                      : '待核实';
+              const isExact = level === 'exact_contract' || level === 'text_match';
+              return (
+                <button
+                  key={ev.anchor_id || `${ev.file_path}-${ev.line_start}-${ev.fq_symbol}`}
+                  type="button"
+                  className={`code-archdoc-evidence-chip ${
+                    isExact
+                      ? 'code-archdoc-evidence-chip--exact'
+                      : 'code-archdoc-evidence-chip--heuristic'
+                  }`}
+                  onClick={() => onInspectEvidence(ev)}
+                  title={`${ev.fq_symbol || ev.file_path} (${ev.file_path}:${ev.line_start}-${ev.line_end}) · ${levelLabel}${ev.snippet_hash ? ` · ${ev.snippet_hash}` : ''}`}
+                >
+                  <span className="code-badge code-badge--muted">{levelLabel}</span>
+                  <span className="code-archdoc-evidence-chip-file">{ev.file_path}</span>
+                  {ev.line_start > 0 && (
+                    <span className="code-archdoc-evidence-chip-lines">
+                      L{ev.line_start}
+                      {ev.line_end > ev.line_start ? `-${ev.line_end}` : ''}
+                    </span>
+                  )}
+                  {ev.fq_symbol && (
+                    <span className="code-archdoc-evidence-chip-sym">{ev.fq_symbol}</span>
+                  )}
+                </button>
+              );
+            })}
           </div>
         </div>
       )}

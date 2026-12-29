@@ -7,14 +7,15 @@ import {
   ChevronRight,
   FileText,
   Lock,
+  Settings2,
   Trash2,
   Unlock,
 } from 'lucide-react';
 import { useConfirm } from '@code/common';
 import IntegerInput from '../common/IntegerInput';
-import type { FacetName, SectionOwnership, SlotDefinition } from '../../types';
+import type { SectionOwnership, SlotDefinition } from '../../types';
 import {
-  FACET_CATALOG,
+  validateFocusGlob,
   type BlueprintBlock,
   type BlueprintHeadingLevel,
   type DocBlueprint,
@@ -52,6 +53,7 @@ export const BlueprintVisualEditor: React.FC<BlueprintVisualEditorProps> = ({
 }) => {
   const confirm = useConfirm();
   const [collapsedKeys, setCollapsedKeys] = useState<Record<string, boolean>>({});
+  const [advancedOpenKeys, setAdvancedOpenKeys] = useState<Record<string, boolean>>({});
   const [unlockedKeys, setUnlockedKeys] = useState<Record<string, boolean>>({});
 
   const slotCount = blueprint.blocks.filter((b) => b.kind === 'slot').length;
@@ -113,6 +115,10 @@ export const BlueprintVisualEditor: React.FC<BlueprintVisualEditorProps> = ({
     setCollapsedKeys((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
+  const toggleAdvanced = (key: string) => {
+    setAdvancedOpenKeys((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
   const updateSlotField = (
     index: number,
     patch: Partial<SlotDefinition>,
@@ -129,16 +135,6 @@ export const BlueprintVisualEditor: React.FC<BlueprintVisualEditorProps> = ({
         },
       };
     });
-  };
-
-  const toggleSlotFacet = (index: number, facet: FacetName) => {
-    const blk = blueprint.blocks[index];
-    if (!blk || blk.kind !== 'slot') return;
-    const current = blk.slot.ir_facets ?? [];
-    const nextFacets = current.includes(facet)
-      ? current.filter((f) => f !== facet)
-      : [...current, facet];
-    updateSlotField(index, { ir_facets: nextFacets });
   };
 
   if (blueprint.blocks.length === 0) {
@@ -219,15 +215,17 @@ export const BlueprintVisualEditor: React.FC<BlueprintVisualEditorProps> = ({
         const slotBlk: SlotBlueprintBlock = blk;
         const slot = slotBlk.slot;
         const isCollapsed = Boolean(collapsedKeys[slotBlk.key]);
+        const isAdvancedOpen = Boolean(advancedOpenKeys[slotBlk.key]);
         const isPersistedLocked =
           persistedSlotIds.has(slot.slot_id) && !unlockedKeys[slotBlk.key];
         const isPersistedUnlocked =
           persistedSlotIds.has(slot.slot_id) && Boolean(unlockedKeys[slotBlk.key]);
-        const hasHeavyFacet =
-          slot.ir_facets.includes('symbols') || slot.ir_facets.includes('runtime_primitives');
-        const showHeavyBudgetTip = hasHeavyFacet && slot.token_budget < 10000;
-        const sourceToolsEnabled = Boolean(slot.enable_source_tools);
-        const hintLen = Array.from(slot.instruction_hint ?? '').length;
+        const instrLen = Array.from(slot.instruction ?? '').length;
+        const criteriaText = (slot.acceptance_criteria ?? []).join('\n');
+        const focusGlobs = slot.focus_globs ?? [];
+        const focusGlobErrors = focusGlobs
+          .map((g) => validateFocusGlob(g))
+          .filter((msg): msg is string => msg !== null);
 
         return (
           <div key={slotBlk.key} className="code-archdoc-blueprint-slot-card">
@@ -270,14 +268,8 @@ export const BlueprintVisualEditor: React.FC<BlueprintVisualEditorProps> = ({
                 type="text"
                 className="code-archdoc-input code-archdoc-blueprint-title-input"
                 value={slot.title}
-                placeholder="输入章节标题（将同步写入 template.md 与工作台大纲）"
-                onChange={(e) =>
-                  updateSlotField(
-                    index,
-                    { title: e.target.value },
-                    { divergedTemplateHeading: undefined },
-                  )
-                }
+                placeholder="章节标题（例如：1. 系统定位与模块边界）"
+                onChange={(e) => updateSlotField(index, { title: e.target.value })}
               />
 
               <div className="code-archdoc-slot-item-ops">
@@ -314,64 +306,20 @@ export const BlueprintVisualEditor: React.FC<BlueprintVisualEditorProps> = ({
               </div>
             </div>
 
-            {slotBlk.divergedTemplateHeading && (
-              <div className="code-archdoc-blueprint-inline-tip code-archdoc-blueprint-inline-tip--info">
-                <AlertTriangle size={13} />
-                <span>
-                  已对齐为槽位标题，保存后生效（原 template.md 标题：
-                  <code>{slotBlk.divergedTemplateHeading}</code>）
-                </span>
-              </div>
-            )}
-
             {isCollapsed ? (
               <div className="code-archdoc-blueprint-collapsed-summary">
                 <code className="code-archdoc-mono">{slot.slot_id}</code>
                 <span>· {slot.ownership}</span>
                 <span>· {slot.required ? '必填' : '可选'}</span>
-                <span>· 预算 {slot.token_budget}</span>
-                <span>· 分片 {slot.ir_facets.length} 项</span>
-                {sourceToolsEnabled && (
-                  <span className="code-badge code-badge--purple">
-                    源码工具 ≤ {slot.max_tool_rounds || 4} 轮
-                  </span>
+                {(slot.acceptance_criteria?.length ?? 0) > 0 && (
+                  <span>· 审阅清单 {slot.acceptance_criteria?.length} 条</span>
                 )}
+                {focusGlobs.length > 0 && <span>· 关注路径 {focusGlobs.length} 项</span>}
               </div>
             ) : (
               <div className="code-archdoc-blueprint-slot-body">
-                {/* 参数胶囊条 */}
+                {/* ADR-15 v2 一级区域：标题（头部）、所有权、是否必填、写作指令、审阅清单 */}
                 <div className="code-archdoc-blueprint-param-grid">
-                  <div className="code-archdoc-form-field">
-                    <label className="code-archdoc-field-label">
-                      槽位标识 (slot_id)
-                      {isPersistedLocked && (
-                        <button
-                          type="button"
-                          className="code-archdoc-slot-unlock-btn"
-                          onClick={() => void handleUnlockSlotId(slotBlk)}
-                          title="既有槽位标识默认锁定，点击确认风险后解锁"
-                        >
-                          <Lock size={11} />
-                          <span>解锁修改</span>
-                        </button>
-                      )}
-                      {isPersistedUnlocked && (
-                        <span className="code-badge code-badge--warning">
-                          <Unlock size={10} />
-                          <span>已解锁（高风险）</span>
-                        </span>
-                      )}
-                    </label>
-                    <input
-                      type="text"
-                      className="code-archdoc-input code-archdoc-mono-input"
-                      value={slot.slot_id}
-                      disabled={isPersistedLocked}
-                      placeholder="例如: core_request_flows"
-                      onChange={(e) => updateSlotField(index, { slot_id: e.target.value.trim() })}
-                    />
-                  </div>
-
                   <div className="code-archdoc-form-field">
                     <label className="code-archdoc-field-label">默认所有权 (ownership)</label>
                     <select
@@ -389,36 +337,6 @@ export const BlueprintVisualEditor: React.FC<BlueprintVisualEditorProps> = ({
                     </select>
                   </div>
 
-                  <div className="code-archdoc-form-field">
-                    <label className="code-archdoc-field-label">Token 预算 (token_budget)</label>
-                    <IntegerInput
-                      className="code-archdoc-input"
-                      min={500}
-                      max={64000}
-                      value={slot.token_budget}
-                      onChange={(next) =>
-                        updateSlotField(index, {
-                          token_budget: next,
-                        })
-                      }
-                    />
-                  </div>
-
-                  <div className="code-archdoc-form-field">
-                    <label className="code-archdoc-field-label">最少有效字符 (min_chars)</label>
-                    <IntegerInput
-                      className="code-archdoc-input"
-                      min={0}
-                      max={10000}
-                      value={slot.min_chars}
-                      onChange={(next) =>
-                        updateSlotField(index, {
-                          min_chars: next,
-                        })
-                      }
-                    />
-                  </div>
-
                   <div className="code-archdoc-form-field code-archdoc-form-field--checkbox">
                     <label className="code-archdoc-checkbox-label">
                       <input
@@ -426,107 +344,133 @@ export const BlueprintVisualEditor: React.FC<BlueprintVisualEditorProps> = ({
                         checked={slot.required}
                         onChange={(e) => updateSlotField(index, { required: e.target.checked })}
                       />
-                      <span>必填章节（Verifier 门禁）</span>
+                      <span>必填章节（Verifier 门禁校验）</span>
                     </label>
-                  </div>
-
-                  <div className="code-archdoc-form-field code-archdoc-blueprint-tools-field">
-                    <label className="code-archdoc-checkbox-label">
-                      <input
-                        type="checkbox"
-                        checked={sourceToolsEnabled}
-                        onChange={(e) => {
-                          const enabled = e.target.checked;
-                          updateSlotField(index, {
-                            enable_source_tools: enabled,
-                            max_tool_rounds: enabled
-                              ? slot.max_tool_rounds && slot.max_tool_rounds > 0
-                                ? slot.max_tool_rounds
-                                : 4
-                              : 0,
-                          });
-                        }}
-                      />
-                      <span>开放只读源码工具</span>
-                    </label>
-                    {sourceToolsEnabled && (
-                      <div className="code-archdoc-blueprint-rounds-wrap">
-                        <span className="code-archdoc-field-hint">最大轮次</span>
-                        <IntegerInput
-                          className="code-archdoc-input code-archdoc-blueprint-rounds-input"
-                          min={1}
-                          max={6}
-                          value={slot.max_tool_rounds ?? 4}
-                          onChange={(next) =>
-                            updateSlotField(index, {
-                              max_tool_rounds: next,
-                            })
-                          }
-                        />
-                      </div>
-                    )}
                   </div>
                 </div>
 
-                {/* 订阅 Code IR 分片 Chip 组 */}
                 <div className="code-archdoc-form-field">
                   <label className="code-archdoc-field-label">
-                    订阅 Code IR 分片 (ir_facets)
-                    {slot.ir_facets.length === 0 && (
-                      <span className="code-badge code-badge--warning">建议至少订阅 1 项</span>
-                    )}
+                    写作指令 (instruction)
+                    <span className="code-archdoc-field-hint">{instrLen} / 2000</span>
                   </label>
-                  <div className="code-archdoc-facet-chips">
-                    {FACET_CATALOG.map((item) => {
-                      const active = slot.ir_facets.includes(item.value);
-                      return (
-                        <button
-                          key={item.value}
-                          type="button"
-                          title={item.description}
-                          className={`code-archdoc-facet-chip ${
-                            active ? 'code-archdoc-facet-chip--active' : ''
-                          }`}
-                          onClick={() => toggleSlotFacet(index, item.value)}
-                        >
-                          <span>{item.value}</span>
-                          <span className="code-archdoc-blueprint-chip-sub">{item.shortLabel}</span>
-                          <span
-                            className={`code-archdoc-blueprint-weight code-archdoc-blueprint-weight--${item.weight}`}
-                          >
-                            {item.weightLabel}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  {showHeavyBudgetTip && (
-                    <div className="code-archdoc-blueprint-inline-tip code-archdoc-blueprint-inline-tip--warning">
-                      <AlertTriangle size={13} />
-                      <span>
-                        已订阅较重分片（symbols / runtime_primitives），建议将 Token 预算设为{' '}
-                        <code>10000</code> 以上，避免模型生成上下文被截断。
-                      </span>
-                    </div>
-                  )}
-                </div>
-
-                {/* 多行章节写作提示 */}
-                <div className="code-archdoc-form-field">
-                  <div className="code-archdoc-blueprint-hint-header">
-                    <label className="code-archdoc-field-label">
-                      章节写作提示 (instruction_hint)
-                    </label>
-                    <span className="code-archdoc-field-hint">{hintLen} / 1000</span>
-                  </div>
                   <textarea
                     className="code-archdoc-textarea"
                     rows={3}
-                    maxLength={1000}
-                    value={slot.instruction_hint ?? ''}
-                    placeholder="填写该章节给大模型的专属写作要点、必需 Mermaid 图类型或重点关注文件..."
-                    onChange={(e) => updateSlotField(index, { instruction_hint: e.target.value })}
+                    value={slot.instruction ?? ''}
+                    placeholder="描述本章要覆盖的核心事实、架构图要求与源码引用要求..."
+                    onChange={(e) => updateSlotField(index, { instruction: e.target.value })}
                   />
+                </div>
+
+                <div className="code-archdoc-form-field">
+                  <label className="code-archdoc-field-label">
+                    审阅验收清单 (acceptance_criteria，每行一条，供人工审阅核查)
+                  </label>
+                  <textarea
+                    className="code-archdoc-textarea"
+                    rows={3}
+                    value={criteriaText}
+                    placeholder={'用 Mermaid 时序图展示关键请求链路\n区分免密与受保护路由，标出角色检查点'}
+                    onChange={(e) => {
+                      const items = e.target.value
+                        .split(/\r?\n/)
+                        .map((s) => s.trim())
+                        .filter((s) => s !== '');
+                      updateSlotField(index, { acceptance_criteria: items });
+                    }}
+                  />
+                </div>
+
+                {/* 折叠高级区：slot_id、focus_globs、min_chars */}
+                <div className="code-archdoc-blueprint-advanced">
+                  <button
+                    type="button"
+                    className="btn btn-text btn-small"
+                    onClick={() => toggleAdvanced(slotBlk.key)}
+                  >
+                    {isAdvancedOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                    <Settings2 size={13} />
+                    <span>
+                      高级选项（slot_id: {slot.slot_id || '未填写'} · min_chars:{' '}
+                      {slot.min_chars ?? 0}
+                      {focusGlobs.length > 0 ? ` · focus_globs: ${focusGlobs.length}` : ''}）
+                    </span>
+                  </button>
+
+                  {isAdvancedOpen && (
+                    <div className="code-archdoc-blueprint-param-grid">
+                      <div className="code-archdoc-form-field">
+                        <label className="code-archdoc-field-label">
+                          槽位标识 (slot_id)
+                          {isPersistedLocked && (
+                            <button
+                              type="button"
+                              className="code-archdoc-slot-unlock-btn"
+                              onClick={() => void handleUnlockSlotId(slotBlk)}
+                              title="既有槽位标识默认锁定，点击确认风险后解锁"
+                            >
+                              <Lock size={11} />
+                              <span>解锁修改</span>
+                            </button>
+                          )}
+                          {isPersistedUnlocked && (
+                            <span className="code-badge code-badge--warning">
+                              <Unlock size={10} />
+                              <span>已解锁（高风险）</span>
+                            </span>
+                          )}
+                        </label>
+                        <input
+                          type="text"
+                          className="code-archdoc-input code-archdoc-mono-input"
+                          value={slot.slot_id}
+                          disabled={isPersistedLocked}
+                          placeholder="例如: core_request_flows"
+                          onChange={(e) =>
+                            updateSlotField(index, { slot_id: e.target.value.trim() })
+                          }
+                        />
+                      </div>
+
+                      <div className="code-archdoc-form-field">
+                        <label className="code-archdoc-field-label">
+                          最少有效字符 (min_chars)
+                        </label>
+                        <IntegerInput
+                          className="code-archdoc-input"
+                          min={0}
+                          max={100000}
+                          value={slot.min_chars ?? 0}
+                          onChange={(next) => updateSlotField(index, { min_chars: next })}
+                        />
+                      </div>
+
+                      <div className="code-archdoc-form-field" style={{ gridColumn: '1 / -1' }}>
+                        <label className="code-archdoc-field-label">
+                          首轮关注路径提示 (focus_globs，逗号或换行分隔相对路径，禁绝对路径与 ..)
+                        </label>
+                        <input
+                          type="text"
+                          className="code-archdoc-input code-archdoc-mono-input"
+                          value={focusGlobs.join(', ')}
+                          placeholder="例如: handlers/**, proto/**, pkg/security/**"
+                          onChange={(e) => {
+                            const globs = e.target.value
+                              .split(/[,\n]/)
+                              .map((s) => s.trim())
+                              .filter((s) => s !== '');
+                            updateSlotField(index, { focus_globs: globs });
+                          }}
+                        />
+                        {focusGlobErrors.length > 0 && (
+                          <span className="code-archdoc-field-hint code-archdoc-text-danger">
+                            <AlertTriangle size={12} /> {focusGlobErrors[0]}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             )}

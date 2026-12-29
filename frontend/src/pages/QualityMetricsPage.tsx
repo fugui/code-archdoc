@@ -365,7 +365,7 @@ export const QualityMetricsPage: React.FC = () => {
       key: 'code_drift',
       label: 'Code Drift（代码语义变更）',
       value: driftSummary.code_drift_docs,
-      sub: '基于 AST 指纹，行号平移 0 误报',
+      sub: '基于 git diff -U0 与 snippet_hash，行号平移 0 误报',
       icon: <FileCode2 size={20} />,
       iconTone: 'primary',
       targetPath: '/drift',
@@ -408,7 +408,7 @@ export const QualityMetricsPage: React.FC = () => {
       key: 'task_active',
       label: '执行中 / 排队',
       value: taskSummary.active,
-      sub: '正在抽取 Code IR 或执行 LLM 并发生成',
+      sub: '正在构建 RepoMap 或执行 OpenCode 并发生成',
       icon: <Activity size={20} />,
       iconTone: 'purple',
       targetPath: '/tasks',
@@ -514,7 +514,7 @@ export const QualityMetricsPage: React.FC = () => {
               <span>双维漂移与保鲜健康度</span>
             </h2>
             <p className="code-archdoc-overview-section-sub">
-              基于 AST 语义指纹与 DocType 修订对比，实时追踪已发布文档的保鲜水位与远端巡检状态
+              基于 snippet_hash 行级重定位与 DocType v2 修订对比，实时追踪已发布文档的保鲜水位与远端巡检状态
             </p>
           </div>
 
@@ -718,7 +718,7 @@ export const QualityMetricsPage: React.FC = () => {
                   <p className="code-archdoc-metrics-heatmap-sub">
                     按历史平均人工修改比例降序排列，快速识别需要补充{' '}
                     <code className="code-archdoc-mono">instruction_hint</code> 或优化{' '}
-                    <code className="code-archdoc-mono">ir_facets</code> 的薄弱槽位
+                    <code className="code-archdoc-mono">focus_globs</code> 与写作指令的薄弱槽位
                   </p>
                 </div>
               </div>

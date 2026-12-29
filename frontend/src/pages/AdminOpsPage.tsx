@@ -178,7 +178,7 @@ export const AdminOpsPage: React.FC = () => {
     const ok = await confirm({
       title: '执行存储空间 LRU 回收',
       content:
-        '按最近最少使用顺序回收冗余 Git 沙箱与 Code IR 压缩分片，过程中将自动跳过存在活跃 Task 租约的工作目录。是否继续？',
+        '按最近最少使用顺序回收冗余 Git 沙箱与子模块只读视图，过程中将自动跳过存在活跃 Task 租约的工作目录。是否继续？',
       confirmText: '立即回收',
       type: 'warning',
     });
@@ -190,7 +190,7 @@ export const AdminOpsPage: React.FC = () => {
       setLastReapResult(res);
       const freedMB = (res.freed_bytes / (1024 * 1024)).toFixed(1);
       showToast(
-        `已完成 LRU 配额回收：沙箱 ${res.reaped_sandboxes} 个、IR 分片 ${res.reaped_ir_facets} 个，释放 ${freedMB} MB`,
+        `已完成 LRU 配额回收：沙箱与只读视图 ${res.reaped_sandboxes} 个，释放 ${freedMB} MB`,
         'success',
       );
       await loadStats();
@@ -219,7 +219,7 @@ export const AdminOpsPage: React.FC = () => {
         <div>
           <h1 className="code-archdoc-page-title">运行与存储运维</h1>
           <p className="code-archdoc-page-subtitle">
-            统一监控本地 Git 只读沙箱、Code IR 压缩分片缓存、已发布文档目录占用与双优先级调度队列实时态势。
+            统一监控本地 Git 只读沙箱、子模块只读视图、已发布文档目录占用与任务调度队列实时态势。
           </p>
         </div>
 
@@ -253,8 +253,7 @@ export const AdminOpsPage: React.FC = () => {
         <div className="code-archdoc-alert code-archdoc-alert--success">
           <CheckCircle2 size={16} />
           <span>
-            最近一次手动回收完成：清理沙箱 {lastReapResult.reaped_sandboxes} 个、IR 分片{' '}
-            {lastReapResult.reaped_ir_facets} 个，共释放{' '}
+            最近一次手动回收完成：清理沙箱与只读视图 {lastReapResult.reaped_sandboxes} 个，共释放{' '}
             {(lastReapResult.freed_bytes / (1024 * 1024)).toFixed(1)} MB（跳过受保护活跃租约{' '}
             {lastReapResult.skipped_active_leases} 个）。
           </span>
@@ -285,7 +284,6 @@ export const AdminOpsPage: React.FC = () => {
             <div className="code-archdoc-ops-quota-list">
               {(() => {
                 const sbPct = calcUsagePercent(stats.sandbox.used_mb, stats.sandbox.max_mb);
-                const irPct = calcUsagePercent(stats.ir_cache.used_mb, stats.ir_cache.max_mb);
                 return (
                   <>
                     <div className="code-archdoc-ops-quota-item">
@@ -306,27 +304,6 @@ export const AdminOpsPage: React.FC = () => {
                       <div className="code-archdoc-ops-quota-meta">
                         <span>本地缓存仓库：{stats.sandbox.repo_count} 个</span>
                         <span>活跃租约保护：{stats.sandbox.active_leases} 个</span>
-                      </div>
-                    </div>
-
-                    <div className="code-archdoc-ops-quota-item">
-                      <div className="code-archdoc-ops-quota-top">
-                        <span className="code-archdoc-ops-quota-name">
-                          Code IR 压缩分片缓存 (ir_cache)
-                        </span>
-                        <span className="code-archdoc-ops-quota-num">
-                          {stats.ir_cache.used_mb} MB / {stats.ir_cache.max_mb} MB ({irPct}%)
-                        </span>
-                      </div>
-                      <div className="code-archdoc-ops-quota-track">
-                        <div
-                          className={`code-archdoc-ops-quota-fill ${progressModifierClass(irPct)}`}
-                          style={{ width: `${Math.max(irPct, 2)}%` }}
-                        />
-                      </div>
-                      <div className="code-archdoc-ops-quota-meta">
-                        <span>活跃分片：{stats.ir_cache.facet_count} 个</span>
-                        <span>已 LRU 回收：{stats.ir_cache.evicted_count} 个</span>
                       </div>
                     </div>
 

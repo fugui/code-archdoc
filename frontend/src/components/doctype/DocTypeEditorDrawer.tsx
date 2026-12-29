@@ -27,12 +27,9 @@ import {
   updateDocType,
 } from '../../api/admin';
 import type {
-  CanonicalFacetName,
-  ContextInputName,
   DocTypeDetailVO,
   DocTypeMeta,
   DocTypeRevisionSummaryVO,
-  FacetName,
   LLMConfigVO,
   ModuleDigestSourceConfig,
   ScopeProfileConfig,
@@ -41,7 +38,6 @@ import type {
 } from '../../types';
 import {
   compileFromBlueprint,
-  computeCanonicalFacetsUnion,
   createDefaultBlueprint,
   decompileToBlueprint,
   detectUnconfirmedMissingSlotIds,
@@ -49,7 +45,7 @@ import {
   nextBlueprintKey,
   parseDSLToBlueprint,
   serializeBlueprintToDSL,
-  shouldDefaultAutoFacetsUnion,
+  validateFocusGlob,
   type BlueprintDiagnostic,
   type DocBlueprint,
 } from '../../utils/docTypeBlueprint';
@@ -75,14 +71,13 @@ const SLUG_REGEX = /^[a-z0-9][a-z0-9_-]{1,62}$/;
 const SLOT_ID_REGEX = /^[a-z][a-z0-9_]{1,48}$/;
 
 const DEFAULT_GENERATION_PROMPT =
-  '你是资深企业级软件架构师。请严格基于代码静态抽取事实 (Code IR) 撰写清晰、准确、零幻觉的技术设计文档。';
+  '你是资深企业级软件架构师。请严格基于仓库源码只读探索与 RepoMap 静态事实撰写清晰、准确、零幻觉的技术设计文档。';
 
 const DEFAULT_VERIFY_POLICY: VerifyPolicyConfig = {
   strict_symbol_check: false,
   require_mermaid: false,
   max_mermaid_nodes: 35,
   max_mermaid_edges: 60,
-  block_on_secret_leak: true,
 };
 
 const DEFAULT_SCOPE_PROFILE: ScopeProfileConfig = {
@@ -128,15 +123,11 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
   const [description, setDescription] = useState<string>('');
   const [preferredModel, setPreferredModel] = useState<string>('');
   const [llmConfigs, setLLMConfigs] = useState<LLMConfigVO[]>([]);
-  const [timeoutSeconds, setTimeoutSeconds] = useState<number>(300);
+  const [timeoutSeconds, setTimeoutSeconds] = useState<number>(7200);
   const [maxOutputTokens, setMaxOutputTokens] = useState<string>('');
   const [isActive, setIsActive] = useState<boolean>(true);
 
-  // 顶层 ir_facets 与高级治理策略
-  const [autoAggregateFacets, setAutoAggregateFacets] = useState<boolean>(true);
-  const [manualTopFacets, setManualTopFacets] = useState<FacetName[]>(['tree', 'deps']);
-  const [repoIRFacets, setRepoIRFacets] = useState<CanonicalFacetName[]>([]);
-  const [contextInputs, setContextInputs] = useState<ContextInputName[]>([]);
+  // 高级治理策略
   const [moduleDigestSource, setModuleDigestSource] = useState<ModuleDigestSourceConfig>(
     DEFAULT_MODULE_DIGEST_SOURCE,
   );
@@ -166,20 +157,10 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
 
   const compiledArtifacts = useMemo(() => compileFromBlueprint(blueprint), [blueprint]);
   const previewTemplateText = useMemo(
-    () => formatBlueprintTemplatePreview(blueprint, { includeHints: previewIncludeHints }),
+    () => formatBlueprintTemplatePreview(blueprint, { withSlotPlaceholders: previewIncludeHints }),
     [blueprint, previewIncludeHints],
   );
   const currentSlots = compiledArtifacts.slots;
-
-  const autoUnionFacets = useMemo(
-    () => computeCanonicalFacetsUnion(currentSlots),
-    [currentSlots],
-  );
-
-  const totalBudget = useMemo(
-    () => currentSlots.reduce((sum, sl) => sum + (sl.token_budget || 0), 0),
-    [currentSlots],
-  );
 
   const hasSourceErrors = useMemo(
     () =>
@@ -243,13 +224,9 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
       setCategory('');
       setDescription('');
       setPreferredModel('');
-      setTimeoutSeconds(300);
+      setTimeoutSeconds(7200);
       setMaxOutputTokens('');
       setIsActive(true);
-      setAutoAggregateFacets(true);
-      setManualTopFacets(['tree', 'deps']);
-      setRepoIRFacets([]);
-      setContextInputs([]);
       setModuleDigestSource({ ...DEFAULT_MODULE_DIGEST_SOURCE });
       setVerifyPolicy({ ...DEFAULT_VERIFY_POLICY });
       setScopeProfile({ ...DEFAULT_SCOPE_PROFILE, include_globs: [], exclude_globs: [] });
@@ -284,10 +261,10 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
         const loadedSlots = Array.isArray(detail.slots)
           ? detail.slots.map((s) => ({
               ...s,
-              ir_facets: [...(s.ir_facets || [])],
-              ...(s.enable_source_tools && (!s.max_tool_rounds || s.max_tool_rounds <= 0)
-                ? { max_tool_rounds: 4 }
+              ...(Array.isArray(s.acceptance_criteria)
+                ? { acceptance_criteria: [...s.acceptance_criteria] }
                 : {}),
+              ...(Array.isArray(s.focus_globs) ? { focus_globs: [...s.focus_globs] } : {}),
             }))
           : [];
         const { blueprint: decompiledBp, diagnostics } = decompileToBlueprint(
@@ -298,19 +275,6 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
         setSourceDraft(serializeBlueprintToDSL(decompiledBp));
         setDecompileWarnings(diagnostics);
 
-        const rawTopFacets = Array.isArray(detail.ir_facets) ? detail.ir_facets : [];
-        const shouldAuto = shouldDefaultAutoFacetsUnion(rawTopFacets, loadedSlots);
-        setAutoAggregateFacets(shouldAuto);
-        setManualTopFacets(
-          rawTopFacets.length > 0 ? [...rawTopFacets] : computeCanonicalFacetsUnion(loadedSlots),
-        );
-
-        setRepoIRFacets(
-          Array.isArray(meta.repo_ir_facets) ? [...meta.repo_ir_facets] : [],
-        );
-        setContextInputs(
-          Array.isArray(meta.context_inputs) ? [...meta.context_inputs] : [],
-        );
         if (meta.module_digest_source) {
           setModuleDigestSource({
             doc_type_slug: meta.module_digest_source.doc_type_slug || detail.slug,
@@ -336,7 +300,6 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
             : undefined,
           max_mermaid_nodes: meta.verify_policy?.max_mermaid_nodes ?? 35,
           max_mermaid_edges: meta.verify_policy?.max_mermaid_edges ?? 60,
-          block_on_secret_leak: meta.verify_policy?.block_on_secret_leak !== false,
         });
 
         setScopeProfile({
@@ -505,10 +468,10 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
             title: `${idx}. 新章节标题`,
             ownership: 'auto',
             required: true,
-            ir_facets: ['tree', 'deps'],
-            token_budget: 8000,
             min_chars: 40,
-            instruction_hint: '',
+            instruction: '',
+            acceptance_criteria: [],
+            focus_globs: [],
           },
         },
       ],
@@ -531,7 +494,6 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
   const validateBeforeSave = (
     effectiveSlots: SlotDefinition[],
     effectiveTemplateMD: string,
-    effectiveTopFacets: FacetName[],
   ): string | null => {
     const trimmedSlug = slug.trim();
     if (isCreate && !SLUG_REGEX.test(trimmedSlug)) {
@@ -547,9 +509,9 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
       return '文档分组 (category) 长度不能超过 32 个字符';
     }
     const timeoutErr = validateIntValue(timeoutSeconds, {
-      label: '单任务超时 (秒)',
-      min: 30,
-      max: 1800,
+      label: '单任务总超时上限 (秒)',
+      min: 60,
+      max: 14400,
     });
     if (timeoutErr) {
       return timeoutErr;
@@ -562,7 +524,7 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
     if (!maxOutRes.ok) {
       return maxOutRes.error;
     }
-    if (contextInputs.includes('module_digests')) {
+    if (moduleDigestSource.doc_type_slug.trim() && moduleDigestSource.slot_id.trim()) {
       const digestMaxCharsErr = validateIntValue(moduleDigestSource.max_chars ?? 600, {
         label: '单模块摘要最大字符 (max_chars)',
         min: 100,
@@ -596,9 +558,6 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
     if (depthErr) {
       return depthErr;
     }
-    if (effectiveTopFacets.length === 0) {
-      return '请至少订阅 1 个 Code IR 分片（在任意章节槽位勾选分片，或切换为手动模式勾选）';
-    }
     if (effectiveSlots.length === 0) {
       return '至少需要定义 1 个章节槽位';
     }
@@ -614,30 +573,18 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
       if (!sl.title.trim()) {
         return `槽位 "${sl.slot_id}" 缺少章节标题`;
       }
-      const budgetErr = validateIntValue(sl.token_budget, {
-        label: `槽位 "${sl.slot_id}" 的 Token 预算 (token_budget)`,
-        min: 500,
-        max: 64000,
-      });
-      if (budgetErr) {
-        return budgetErr;
-      }
-      const minCharsErr = validateIntValue(sl.min_chars, {
+      const minCharsErr = validateIntValue(sl.min_chars ?? 0, {
         label: `槽位 "${sl.slot_id}" 的最少有效字符 (min_chars)`,
         min: 0,
-        max: 10000,
+        max: 100000,
       });
       if (minCharsErr) {
         return minCharsErr;
       }
-      if (sl.enable_source_tools) {
-        const roundsErr = validateIntValue(sl.max_tool_rounds ?? 4, {
-          label: `槽位 "${sl.slot_id}" 的源码工具最大轮次`,
-          min: 1,
-          max: 6,
-        });
-        if (roundsErr) {
-          return roundsErr;
+      for (const glob of sl.focus_globs ?? []) {
+        const gErr = validateFocusGlob(glob);
+        if (gErr) {
+          return `槽位 "${sl.slot_id}" ${gErr}`;
         }
       }
       if (!effectiveTemplateMD.includes(`<!-- slot:${sl.slot_id} -->`)) {
@@ -672,11 +619,7 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
       if (!ok) return;
     }
 
-    const effectiveTopFacets: FacetName[] = autoAggregateFacets
-      ? computeCanonicalFacetsUnion(compiled.slots)
-      : manualTopFacets;
-
-    const errMsg = validateBeforeSave(compiled.slots, compiled.templateMD, effectiveTopFacets);
+    const errMsg = validateBeforeSave(compiled.slots, compiled.templateMD);
     if (errMsg) {
       showToast(errMsg, 'error');
       return;
@@ -705,11 +648,8 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
         : {}),
     };
 
-    const hasModuleDigests = contextInputs.includes('module_digests');
     const validDigestSource =
-      hasModuleDigests &&
-      moduleDigestSource.doc_type_slug.trim() &&
-      moduleDigestSource.slot_id.trim()
+      moduleDigestSource.doc_type_slug.trim() && moduleDigestSource.slot_id.trim()
         ? {
             doc_type_slug: moduleDigestSource.doc_type_slug.trim(),
             slot_id: moduleDigestSource.slot_id.trim(),
@@ -733,9 +673,6 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
           ...(preferredModel.trim() ? { preferred_model: preferredModel.trim() } : {}),
           timeout_seconds: timeoutSeconds,
           ...(parsedMaxOut && parsedMaxOut > 0 ? { max_output_tokens: parsedMaxOut } : {}),
-          ir_facets: effectiveTopFacets,
-          ...(repoIRFacets.length > 0 ? { repo_ir_facets: repoIRFacets } : {}),
-          ...(contextInputs.length > 0 ? { context_inputs: contextInputs } : {}),
           ...(validDigestSource ? { module_digest_source: validDigestSource } : {}),
           scope_profile: cleanScopeProfile,
           verify_policy: verifyPolicy,
@@ -749,17 +686,21 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
         // 以原 meta 为基底合并更新，无损保留未知扩展字段 (ExtraFields)
         const baseMeta: DocTypeMeta = {
           ...(loadedDetail?.meta ?? {}),
+          schema_version: 2,
           name: editingSlug,
           display_name: displayName.trim(),
           description: description.trim(),
           is_active: isActive,
           timeout_seconds: timeoutSeconds,
-          ir_facets: effectiveTopFacets,
           scope_profile: cleanScopeProfile,
           verify_policy: verifyPolicy,
           slots: compiled.slots,
         };
-        delete (baseMeta as unknown as Record<string, unknown>).model_tier;
+        const rawMetaRec = baseMeta as unknown as Record<string, unknown>;
+        delete rawMetaRec.model_tier;
+        delete rawMetaRec.ir_facets;
+        delete rawMetaRec.repo_ir_facets;
+        delete rawMetaRec.context_inputs;
         if (preferredModel.trim()) {
           baseMeta.preferred_model = preferredModel.trim();
         } else {
@@ -780,16 +721,6 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
           baseMeta.max_output_tokens = parsedMaxOut;
         } else {
           delete baseMeta.max_output_tokens;
-        }
-        if (repoIRFacets.length > 0) {
-          baseMeta.repo_ir_facets = repoIRFacets;
-        } else {
-          delete baseMeta.repo_ir_facets;
-        }
-        if (contextInputs.length > 0) {
-          baseMeta.context_inputs = contextInputs;
-        } else {
-          delete baseMeta.context_inputs;
         }
         if (validDigestSource) {
           baseMeta.module_digest_source = validDigestSource;
@@ -864,7 +795,7 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
               <span className="code-badge code-badge--success">
                 <CheckCircle2 size={12} />
                 <span>
-                  蓝图与模板校验通过 ({currentSlots.length} 个槽位 · 预算 {totalBudget.toLocaleString()})
+                  蓝图与模板校验通过 ({currentSlots.length} 个槽位 · schema v2)
                 </span>
               </span>
             )}
@@ -1004,7 +935,7 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
                       spellCheck={false}
                       value={genPromptMD}
                       onChange={(e) => setGenPromptMD(e.target.value)}
-                      placeholder="系统级生成指令与风格约束（与下方各槽位 instruction_hint 协同注入模型提示词）..."
+                      placeholder="系统级生成指令与风格约束（与下方各槽位 instruction 协同注入 OpenCode Agent）..."
                     />
                   )}
                 </div>
@@ -1085,9 +1016,7 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
                 <div className="code-archdoc-blueprint-metrics">
                   <span>{currentSlots.length} 个槽位</span>
                   <span>·</span>
-                  <span>总预算 {totalBudget.toLocaleString()}</span>
-                  <span>·</span>
-                  <span>去重分片 {autoUnionFacets.length} 项</span>
+                  <span>蓝图 v2</span>
                 </div>
 
                 {blueprintMode === 'visual' && (
@@ -1190,11 +1119,6 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
               timeoutSeconds={timeoutSeconds}
               maxOutputTokens={maxOutputTokens}
               isActive={isActive}
-              autoUnionFacets={autoUnionFacets}
-              autoAggregateFacets={autoAggregateFacets}
-              manualTopFacets={manualTopFacets}
-              repoIRFacets={repoIRFacets}
-              contextInputs={contextInputs}
               moduleDigestSource={moduleDigestSource}
               verifyPolicy={verifyPolicy}
               scopeProfile={scopeProfile}
@@ -1207,16 +1131,6 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
               onTimeoutSecondsChange={setTimeoutSeconds}
               onMaxOutputTokensChange={setMaxOutputTokens}
               onIsActiveChange={setIsActive}
-              onAutoAggregateFacetsChange={(auto) => {
-                setAutoAggregateFacets(auto);
-                if (!auto && manualTopFacets.length === 0) {
-                  setManualTopFacets(autoUnionFacets.length > 0 ? [...autoUnionFacets] : ['tree']);
-                }
-              }}
-              onManualTopFacetsChange={setManualTopFacets}
-              onAlignTopFacetsWithUnion={() => setManualTopFacets([...autoUnionFacets])}
-              onRepoIRFacetsChange={setRepoIRFacets}
-              onContextInputsChange={setContextInputs}
               onModuleDigestSourceChange={setModuleDigestSource}
               onVerifyPolicyChange={setVerifyPolicy}
               onScopeProfileChange={setScopeProfile}

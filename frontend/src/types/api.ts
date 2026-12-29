@@ -1,11 +1,8 @@
 import type {
   ArchBindingFilter,
-  CanonicalFacetName,
   ChatIntentMode,
   ChatScopeType,
-  ContextInputName,
   DriftFilterType,
-  FacetName,
   GenEngine,
   ModuleDigestSourceConfig,
   ModuleDiscoveryStrategy,
@@ -196,8 +193,6 @@ export interface UpsertLLMConfigPayload {
   clear_api_key?: boolean;
   timeout_seconds: number;
   max_retries: number;
-  max_tokens_per_task: number;
-  max_files_per_task: number;
   is_active?: boolean;
   is_default?: boolean;
 }
@@ -219,9 +214,6 @@ export interface CreateDocTypePayload {
   timeout_seconds: number;
   max_output_tokens?: number;
   scope_profile?: ScopeProfileConfig;
-  ir_facets: FacetName[];
-  repo_ir_facets?: CanonicalFacetName[];
-  context_inputs?: ContextInputName[];
   module_digest_source?: ModuleDigestSourceConfig;
   verify_policy?: VerifyPolicyConfig;
   slots: SlotDefinition[];

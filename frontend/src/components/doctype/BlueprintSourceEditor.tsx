@@ -54,11 +54,11 @@ export const BlueprintSourceEditor: React.FC<BlueprintSourceEditorProps> = ({
       `\`\`\`slot ${slotId}`,
       `ownership: auto`,
       `required: true`,
-      `ir_facets: [tree, deps]`,
-      `token_budget: 8000`,
       `min_chars: 40`,
-      `enable_source_tools: false`,
-      `hint: 请说明本章节需要梳理的核心架构事实。`,
+      `focus_globs: ["src/**"]`,
+      `instruction: 请说明本章节需要梳理的核心架构事实。`,
+      `acceptance_criteria:`,
+      `  - 引用真实源码文件与函数`,
       `\`\`\``,
     ].join('\n');
 
@@ -166,14 +166,11 @@ export const BlueprintSourceEditor: React.FC<BlueprintSourceEditorProps> = ({
               <code>```mermaid</code>）会自动透传。
             </div>
             <div>
-              <strong>支持参数（含别名与默认值）：</strong>
+              <strong>支持参数（ADR-15 蓝图 v2）：</strong>
               <code>ownership</code>（auto|hybrid|locked，默认 auto）、<code>required</code>（默认 true）、
-              <code>ir_facets</code> / <code>facets</code>（9 大规范分片，拒绝 module_context）、
-              <code>token_budget</code> / <code>budget</code>（500~64000，默认 8000）、
-              <code>min_chars</code>（0~10000，默认 40）、<code>enable_source_tools</code> /{' '}
-              <code>source_tools</code>（默认 false）、<code>max_tool_rounds</code> /{' '}
-              <code>tool_rounds</code>（0~6）、<code>hint</code> / <code>instruction_hint</code>（支持{' '}
-              <code>|</code> 多行缩进块，最多 1000 字）。无紧邻标题时须显式写 <code>title:</code>。
+              <code>min_chars</code>（0~100000，默认 40）、<code>focus_globs</code>（相对路径数组，禁绝对路径与 ..）、
+              <code>instruction</code>（支持 <code>|</code> 多行缩进块，最多 2000 字）、
+              <code>acceptance_criteria</code>（人工审阅验收清单列表）。无紧邻标题时须显式写 <code>title:</code>。
             </div>
           </div>
         </div>
@@ -187,7 +184,7 @@ export const BlueprintSourceEditor: React.FC<BlueprintSourceEditorProps> = ({
         value={source}
         onKeyDown={handleKeyDown}
         onChange={(e) => onChange(e.target.value)}
-        placeholder={'# 文档主标题\n\n## 1. 章节标题\n\n```slot overview_summary\nir_facets: [tree, deps]\nhint: 结合目录树与依赖说明边界。\n```'}
+        placeholder={'# 文档主标题\n\n## 1. 章节标题\n\n```slot overview_summary\nownership: auto\nrequired: true\nfocus_globs: ["src/**"]\ninstruction: 结合目录结构与入口源码说明边界。\nacceptance_criteria:\n  - 关键结论均有真实源码引用\n```'}
       />
 
       {diagnostics.length > 0 && (

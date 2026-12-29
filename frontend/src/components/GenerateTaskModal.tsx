@@ -18,22 +18,21 @@ import { listRepoModules, refreshRepoModules } from '../api/repos';
 import {
   cancelTask,
   getTaskDetail,
-  listEngines,
   retrySlotTask,
   retryTask,
+  streamTaskEvents,
   triggerBatchGenerateTask,
   triggerGenerateTask,
 } from '../api/tasks';
 import type {
   DocTypeSummaryVO,
   EffectiveRefDocVO,
-  EngineInfoVO,
-  GenEngine,
   GenSlotTaskVO,
   GenTaskDetailVO,
   RepoModuleVO,
   SlotTaskStatus,
   SwitchRepoBranchVO,
+  TaskEventVO,
   TaskStatus,
 } from '../types';
 import { formatApiError, formatTaskErrorCode } from '../utils/errorMessages';
@@ -46,13 +45,11 @@ import {
   groupEffectiveRefDocsByScope,
 } from '../utils/refDocUtils';
 import {
-  PREFERRED_ENGINE_STORAGE_KEY,
   formatEngineLabel,
   getNonTerminalTaskIds,
   getSubmitButtonLabel,
   getTaskRetryActionMeta,
   normalizeSubmittedTasks,
-  resolvePreferredEngine,
   summarizeSplitTasks,
 } from '../utils/taskSubmitUtils';
 import { shortSha } from '../utils/urlQuery';
@@ -91,8 +88,8 @@ const TERMINAL_STATUSES = new Set<TaskStatus>(['ready', 'failed', 'canceled']);
 
 const STAGE_ORDER: Array<{ key: TaskStatus; label: string }> = [
   { key: 'pending', label: '1. 排队入队' },
-  { key: 'extracting', label: '2. Code IR 抽取' },
-  { key: 'generating', label: '3. LLM 槽位生成' },
+  { key: 'extracting', label: '2. RepoMap 构建' },
+  { key: 'generating', label: '3. OpenCode 章节生成' },
   { key: 'verifying', label: '4. Verifier 校验' },
   { key: 'ready', label: '5. 生成就绪' },
 ];
@@ -102,9 +99,9 @@ function taskStatusMeta(status: TaskStatus): { label: string; tag: StatusType } 
     case 'pending':
       return { label: '排队中', tag: 'pending' };
     case 'extracting':
-      return { label: 'Code IR 抽取中', tag: 'running' };
+      return { label: 'RepoMap 构建中', tag: 'running' };
     case 'generating':
-      return { label: 'LLM 生成中', tag: 'running' };
+      return { label: 'OpenCode 生成中', tag: 'running' };
     case 'verifying':
       return { label: 'Verifier 校验中', tag: 'running' };
     case 'ready':
@@ -138,29 +135,6 @@ function stageIndex(status: TaskStatus): number {
   return idx >= 0 ? idx : 0;
 }
 
-const DEFAULT_NATIVE_ENGINE: EngineInfoVO = {
-  name: 'native',
-  display_name: 'Native 内置引擎',
-  available: true,
-  default: true,
-};
-
-function safeReadSavedEngine(): string | null {
-  try {
-    return window.localStorage.getItem(PREFERRED_ENGINE_STORAGE_KEY);
-  } catch {
-    return null;
-  }
-}
-
-function safeWriteSavedEngine(engine: GenEngine): void {
-  try {
-    window.localStorage.setItem(PREFERRED_ENGINE_STORAGE_KEY, engine);
-  } catch {
-    // 忽略受限环境下的 localStorage 写入异常
-  }
-}
-
 export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
   open,
   scope,
@@ -188,8 +162,6 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
 
   const [selectedSlugs, setSelectedSlugs] = useState<string[]>([]);
   const [mode, setMode] = useState<'generate' | 'regenerate'>(initialMode);
-  const [engines, setEngines] = useState<EngineInfoVO[]>([DEFAULT_NATIVE_ENGINE]);
-  const [selectedEngine, setSelectedEngine] = useState<GenEngine>('native');
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [canceling, setCanceling] = useState<boolean>(false);
   const [retryingSlotId, setRetryingSlotId] = useState<number | null>(null);
@@ -198,6 +170,39 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
   const [splitTasks, setSplitTasks] = useState<GenTaskDetailVO[]>([]);
   const [drilldownTaskId, setDrilldownTaskId] = useState<number | null>(null);
   const [pollError, setPollError] = useState<string>('');
+  const [liveEvents, setLiveEvents] = useState<TaskEventVO[]>([]);
+
+  const monitoringTaskId = taskDetail?.id ?? null;
+  const monitoringIsActive = Boolean(taskDetail && !TERMINAL_STATUSES.has(taskDetail.status));
+
+  useEffect(() => {
+    if (!open || !monitoringTaskId) {
+      setLiveEvents([]);
+      return;
+    }
+    const ctrl = new AbortController();
+    setLiveEvents([]);
+    void streamTaskEvents({
+      taskId: monitoringTaskId,
+      signal: ctrl.signal,
+      onSnapshot: (snap) => {
+        setTaskDetail(snap);
+      },
+      onEvent: (ev) => {
+        setLiveEvents((prev) => [...prev.slice(-19), ev]);
+        if (ev.type === 'slot_done' || ev.type === 'succeeded' || ev.type === 'failed' || ev.type === 'interrupted') {
+          void getTaskDetail(monitoringTaskId)
+            .then((fresh) => setTaskDetail(fresh))
+            .catch(() => {});
+        }
+      },
+    }).catch(() => {
+      // SSE 断开或不支持时由既有定时轮询兜底
+    });
+    return () => {
+      ctrl.abort();
+    };
+  }, [open, monitoringTaskId, monitoringIsActive]);
 
   // 单仓活动分支状态（允许在配置态内直接切换，切换后立即更新后续提交入参）
   const [activeBranch, setActiveBranch] = useState<string>(scope?.branch || 'master');
@@ -303,23 +308,6 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
     } else {
       setSelectedSlugs([]);
     }
-
-    let active = true;
-    void listEngines()
-      .then((res) => {
-        if (!active) return;
-        const list = Array.isArray(res.engines) && res.engines.length > 0 ? res.engines : [DEFAULT_NATIVE_ENGINE];
-        setEngines(list);
-        setSelectedEngine(resolvePreferredEngine(list, res.default_engine || 'native', safeReadSavedEngine()));
-      })
-      .catch(() => {
-        if (!active) return;
-        setEngines([DEFAULT_NATIVE_ENGINE]);
-        setSelectedEngine('native');
-      });
-    return () => {
-      active = false;
-    };
   }, [open, initialTaskId, initialDocTypeSlugs, initialMode, activeDocTypes]);
 
   const scopeSubdir = scope?.subdirectory ?? '';
@@ -460,11 +448,6 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
     }
   };
 
-  const handleSelectEngine = (engine: GenEngine) => {
-    setSelectedEngine(engine);
-    safeWriteSavedEngine(engine);
-  };
-
   const handleSubmitGenerate = async () => {
     if (!scope) return;
     if (selectedSlugs.length === 0) {
@@ -490,7 +473,6 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
           include_repo_scope: includeRepoScope,
           doc_types: selectedSlugs,
           mode,
-          engine: selectedEngine,
           exclude_ref_doc_ids: excludeRefDocIds.length > 0 ? excludeRefDocIds : undefined,
         });
         notifiedReadyRef.current = null;
@@ -505,7 +487,6 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
           ref_name: activeBranch,
           doc_types: selectedSlugs,
           mode,
-          engine: selectedEngine,
           arch_element_id: scope.archElementId,
           exclude_ref_doc_ids: excludeRefDocIds.length > 0 ? excludeRefDocIds : undefined,
         });
@@ -973,44 +954,10 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
             )}
 
             <div className="code-archdoc-engine-panel">
-              <div className="code-archdoc-engine-selector-row">
-                <span className="text-secondary">
-                  <Cpu size={14} className="code-archdoc-inline-icon" /> 生成引擎：
-                </span>
-                <div className="code-archdoc-engine-selector" role="radiogroup" aria-label="文档生成引擎">
-                  {engines.map((eng) => {
-                    const active = selectedEngine === eng.name;
-                    const disabledReason = !eng.available ? eng.reason || '当前不可用' : undefined;
-                    return (
-                      <button
-                        key={eng.name}
-                        type="button"
-                        role="radio"
-                        aria-checked={active}
-                        disabled={!eng.available || submitting}
-                        title={disabledReason || eng.display_name}
-                        className={`code-archdoc-engine-option ${
-                          active ? 'code-archdoc-engine-option--active' : ''
-                        }`}
-                        onClick={() => handleSelectEngine(eng.name)}
-                      >
-                        <span>{eng.display_name}</span>
-                        {eng.version && (
-                          <span className="code-archdoc-engine-ver code-archdoc-mono">
-                            v{eng.version}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
+              <div className="code-archdoc-engine-hint">
+                <Cpu size={14} className="code-archdoc-inline-icon" />{' '}
+                统一由常驻 OpenCode 只读引擎探索源码并逐槽位生成，零业务 Token/文件配额限制（默认 2 小时总时长硬上限与无进展看门狗），全程保留 Verifier 四重门禁与锁定章节保护。
               </div>
-
-              {selectedEngine === 'opencode' && (
-                <div className="code-archdoc-engine-hint">
-                  OpenCode 引擎将在严格只读沙箱中自主查阅源码上下文，适合复杂业务梳理；单篇耗时通常长于 Native 引擎，并保留 Verifier 四重门禁与锁定章节保护。
-                </div>
-              )}
             </div>
 
             <div className="code-archdoc-task-mode-row">
@@ -1257,18 +1204,9 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
                     text={taskStatusMeta(taskDetail.status).label}
                     size="sm"
                   />
-                  <span
-                    className={`code-archdoc-engine-badge code-archdoc-engine-badge--${
-                      taskDetail.engine === 'opencode' ? 'opencode' : 'native'
-                    }`}
-                  >
-                    {formatEngineLabel(taskDetail.engine)}
+                  <span className="code-archdoc-engine-badge code-archdoc-engine-badge--opencode">
+                    {formatEngineLabel(taskDetail.engine || 'opencode')}
                   </span>
-                  {taskDetail.estimated_tokens > 0 && (
-                    <span className="text-secondary">
-                      预估消耗 {taskDetail.estimated_tokens.toLocaleString()} Tokens
-                    </span>
-                  )}
                 </div>
                 <span className="code-archdoc-mono">{progressPct}%</span>
               </div>
@@ -1310,6 +1248,22 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
               </div>
             </div>
 
+            {liveEvents.length > 0 && (
+              <div className="code-archdoc-refdoc-snapshot-bar" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '4px' }}>
+                <span className="text-secondary">实时执行流（OpenCode SSE，最近 {liveEvents.length} 条）：</span>
+                <div style={{ maxHeight: '140px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                  {liveEvents.map((ev, i) => (
+                    <div key={`${ev.timestamp}-${i}`} className="code-archdoc-mono" style={{ fontSize: '12px' }}>
+                      <span className="code-badge code-badge--muted">{ev.type}</span>{' '}
+                      {ev.tool_name ? `[${ev.tool_name}] ` : ''}
+                      {ev.slot_id ? `(${ev.slot_id}) ` : ''}
+                      {ev.summary || (ev.completed_slots && ev.total_slots ? `已完成 ${ev.completed_slots}/${ev.total_slots}` : '')}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {pollError && (
               <div className="code-archdoc-alert code-archdoc-alert--warning">
                 <AlertTriangle size={16} />
@@ -1324,57 +1278,6 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
                   <div className="code-archdoc-alert-title">{taskErrorDisplay.title}</div>
                   <div>{taskErrorDisplay.message}</div>
                 </div>
-              </div>
-            )}
-
-            {/* 预算熔断结构化建议（SC-09） */}
-            {taskDetail.budget_advice && (
-              <div className="code-archdoc-budget-box">
-                <div className="code-archdoc-alert-title">预算熔断分析与优化建议</div>
-                <div className="code-archdoc-budget-metrics">
-                  <span>
-                    Token：{taskDetail.budget_advice.estimated_tokens.toLocaleString()} /{' '}
-                    {taskDetail.budget_advice.max_tokens_per_task.toLocaleString()}
-                  </span>
-                  <span>
-                    有效文件：{taskDetail.budget_advice.effective_files} /{' '}
-                    {taskDetail.budget_advice.max_files_per_task}
-                  </span>
-                </div>
-                {taskDetail.budget_advice.top_directories?.length > 0 && (
-                  <div>
-                    <div className="text-secondary">Top 消耗目录：</div>
-                    <ul className="code-archdoc-budget-list">
-                      {taskDetail.budget_advice.top_directories.map((dir) => (
-                        <li key={dir.path}>
-                          <code className="code-archdoc-mono">{dir.path}</code> — 约{' '}
-                          {dir.estimated_tokens.toLocaleString()} Tokens（{dir.file_count} 文件）
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-                {taskDetail.budget_advice.module_breakdown &&
-                  taskDetail.budget_advice.module_breakdown.length > 0 && (
-                    <div>
-                      <div className="text-secondary">各模块预估预算拆解：</div>
-                      <ul className="code-archdoc-budget-list">
-                        {taskDetail.budget_advice.module_breakdown.map((mb) => (
-                          <li key={mb.subdirectory || 'root'}>
-                            <code className="code-archdoc-mono">{mb.subdirectory || '整仓 (Root)'}</code> — 约{' '}
-                            {mb.estimated_tokens.toLocaleString()} Tokens（{mb.effective_files} 文件）
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                {taskDetail.budget_advice.suggestions?.length > 0 && (
-                  <ul className="code-archdoc-budget-list">
-                    {taskDetail.budget_advice.suggestions.map((tip) => (
-                      <li key={tip}>{tip}</li>
-                    ))}
-                  </ul>
-                )}
               </div>
             )}
 

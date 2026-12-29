@@ -135,7 +135,7 @@ export const VerifierBanner: React.FC<VerifierBannerProps> = ({ report, onJumpTo
                     </button>
                     <span className="code-badge code-badge--muted">{ref.ref_kind}</span>
                     <code className="code-archdoc-mono">{ref.value}</code>
-                    <span className="text-muted">（未在当前快照 Code IR 中找到精确匹配）</span>
+                    <span className="text-muted">（未在当前快照源码或契约中找到唯一精确匹配）</span>
                   </li>
                 ))}
               </ul>

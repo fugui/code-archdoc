@@ -27,7 +27,7 @@ import {
 import { useModuleUser } from '../context/ModuleUserContext';
 import type { LLMConfigVO, LLMProbeResultVO } from '../types';
 import { formatApiError } from '../utils/errorMessages';
-import { MAX_PG_INT, validateHttpBaseUrl, validateRequiredInt } from '../utils/numberInput';
+import { validateHttpBaseUrl, validateRequiredInt } from '../utils/numberInput';
 import { formatDateTime } from '../utils/urlQuery';
 import './AdminLLMConfigPage.css';
 
@@ -40,8 +40,6 @@ interface LLMFormState {
   clearApiKey: boolean;
   timeoutSeconds: string;
   maxRetries: string;
-  maxTokensPerTask: string;
-  maxFilesPerTask: string;
   isActive: boolean;
   isDefault: boolean;
 }
@@ -55,8 +53,6 @@ const EMPTY_FORM: LLMFormState = {
   clearApiKey: false,
   timeoutSeconds: '180',
   maxRetries: '3',
-  maxTokensPerTask: '200000',
-  maxFilesPerTask: '2000',
   isActive: true,
   isDefault: false,
 };
@@ -142,8 +138,6 @@ export const AdminLLMConfigPage: React.FC = () => {
       clearApiKey: false,
       timeoutSeconds: String(cfg.timeout_seconds),
       maxRetries: String(cfg.max_retries),
-      maxTokensPerTask: String(cfg.max_tokens_per_task),
-      maxFilesPerTask: String(cfg.max_files_per_task),
       isActive: cfg.is_active,
       isDefault: cfg.is_default,
     });
@@ -299,24 +293,6 @@ export const AdminLLMConfigPage: React.FC = () => {
       showToast(retriesRes.error, 'error');
       return;
     }
-    const maxTokensRes = validateRequiredInt(form.maxTokensPerTask, {
-      label: '单任务 Token 熔断上限',
-      min: 1000,
-      max: MAX_PG_INT,
-    });
-    if (!maxTokensRes.ok) {
-      showToast(maxTokensRes.error, 'error');
-      return;
-    }
-    const maxFilesRes = validateRequiredInt(form.maxFilesPerTask, {
-      label: '单任务有效源码文件数上限',
-      min: 1,
-      max: MAX_PG_INT,
-    });
-    if (!maxFilesRes.ok) {
-      showToast(maxFilesRes.error, 'error');
-      return;
-    }
     if (form.isDefault && !form.isActive) {
       showToast('默认模型必须处于启用状态，请先勾选「启用该模型」或取消默认标记', 'error');
       return;
@@ -333,8 +309,6 @@ export const AdminLLMConfigPage: React.FC = () => {
         clear_api_key: editingConfig ? form.clearApiKey : false,
         timeout_seconds: timeoutRes.value,
         max_retries: retriesRes.value,
-        max_tokens_per_task: maxTokensRes.value,
-        max_files_per_task: maxFilesRes.value,
         is_active: form.isActive,
         is_default: isLockedActiveDefault ? true : form.isDefault,
       };
@@ -499,9 +473,9 @@ export const AdminLLMConfigPage: React.FC = () => {
                   </div>
 
                   <div className="code-archdoc-llm-kv-item">
-                    <span className="code-archdoc-llm-kv-label">单任务熔断预算</span>
+                    <span className="code-archdoc-llm-kv-label">配额策略</span>
                     <span className="code-archdoc-llm-kv-val">
-                      {cfg.max_tokens_per_task.toLocaleString()} tok / {cfg.max_files_per_task} 文件
+                      零业务配额 · 2h 总超时兜底
                     </span>
                   </div>
 
@@ -789,50 +763,6 @@ export const AdminLLMConfigPage: React.FC = () => {
                   setForm((p) => ({
                     ...p,
                     maxRetries: e.target.value,
-                  }))
-                }
-              />
-            </div>
-          </div>
-
-          <div className="code-archdoc-llm-row">
-            <div className="code-archdoc-form-field">
-              <label className="code-archdoc-field-label" htmlFor="llm-form-max-tokens">
-                单任务 Token 熔断上限
-              </label>
-              <input
-                id="llm-form-max-tokens"
-                type="number"
-                inputMode="numeric"
-                className="code-archdoc-input"
-                min={1000}
-                step={1}
-                value={form.maxTokensPerTask}
-                onChange={(e) =>
-                  setForm((p) => ({
-                    ...p,
-                    maxTokensPerTask: e.target.value,
-                  }))
-                }
-              />
-            </div>
-
-            <div className="code-archdoc-form-field">
-              <label className="code-archdoc-field-label" htmlFor="llm-form-max-files">
-                单任务有效源码文件数上限
-              </label>
-              <input
-                id="llm-form-max-files"
-                type="number"
-                inputMode="numeric"
-                className="code-archdoc-input"
-                min={1}
-                step={1}
-                value={form.maxFilesPerTask}
-                onChange={(e) =>
-                  setForm((p) => ({
-                    ...p,
-                    maxFilesPerTask: e.target.value,
                   }))
                 }
               />

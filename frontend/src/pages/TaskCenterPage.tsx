@@ -58,9 +58,9 @@ function taskStatusMeta(status: TaskStatus): { label: string; tag: StatusType } 
     case 'pending':
       return { label: '排队中', tag: 'pending' };
     case 'extracting':
-      return { label: 'Code IR 抽取', tag: 'running' };
+      return { label: 'RepoMap 构建', tag: 'running' };
     case 'generating':
-      return { label: 'LLM 生成中', tag: 'running' };
+      return { label: 'OpenCode 生成中', tag: 'running' };
     case 'verifying':
       return { label: 'Verifier 校验', tag: 'running' };
     case 'ready':
