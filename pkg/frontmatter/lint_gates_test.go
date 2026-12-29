@@ -200,6 +200,18 @@ func TestSecretHighEntropyFalsePositivesExcluded(t *testing.T) {
 		"执行器能力范围文件定义：CFGActuatorRanges_v0.1",
 		"RefWindowValuetotalStepPerfLen−1=LeftRefWindowValuetotalStepPerfLen−1+EDtarget∗nktotalStepPerfLen",
 		"DEMO-PKG_V100R001C00B*.DC.SUBSYS.SDK.tar.gz:MOD",
+		// P2 实测误报（工程表达式 / 点号修饰符 / 查询串 / 终端提示符 / 扩展文件名）
+		"R=R_calibration+0.088391m",
+		"CFGOffsetAbs=CFG-defaultCalibrationFactor",
+		"DB_OCC.VS_AXIS_CTRL_01.Settings.Em$",
+		"VS.A.B.C.PARAM_02#1B_LONG_SIGNAL",
+		"DIAG.Dirt_Diag.LS.SS2LS_DIFF+LS2BF_ENC+BM2COG_COMB.Iter",
+		"isPublic=1&subsystemRoot=93&functionModule=136",
+		"svc_deploy02@build-host-02",
+		"C_AXIS_left_avg+Percentage_WP_high_threshold*Min",
+		"SIG_AXIS_01.XMinusPos~SIG_AXIS_08.XPlusPos",
+		"IS_ZONE_CTL.AxisRange.Z1..Z100",
+		"DEMO-PKG_V100R001C00B*.DC.SUBSYS.SDK.tgz",
 	}
 	for _, line := range safe {
 		issues := lintOne(t, "docs/safe.md", "# ok\n\n"+line+"\n")
@@ -217,6 +229,12 @@ func TestSecretHighEntropyFalsePositivesExcluded(t *testing.T) {
 		"postgres://admin:superpass123@10.0.0.5:5432/prod",
 		"-----BEGIN RSA PRIVATE KEY-----",
 		"k = \"aB9!kL2@mN5#pQ8$rS3%tU6^vW1&xY4*\"",
+		"password=Zx9Kq2Lm7Np4Rs8Tv3Wx6Yz1",
+		"user=alice&token=Zx9Kq2Lm7Np4Rs8Tv3Wx6Yz1",
+		"user=alice&sig=Zx9Kq2Lm7Np4Rs8Tv3Wx6Yz1",
+		"SG.xY7zA2bC4dE6fG8h9jK1lM.3nO5pQ7rS9tU1vW3x",
+		"K9mP2xQ7vL4nR1wT6yZ3aB8cD5eF0gH=",
+		"K9mP2xQ7@vL4nR1wT6yZ3aB8c",
 	}
 	for _, line := range danger {
 		issues := lintOne(t, "docs/danger.md", "# x\n\n"+line+"\n")
