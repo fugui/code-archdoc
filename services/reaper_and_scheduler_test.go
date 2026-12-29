@@ -31,9 +31,8 @@ func TestResourceReaperProtectsActiveLeasesAndEnforcesQuota(t *testing.T) {
 
 	tmpDir := t.TempDir()
 	sandboxDir := filepath.Join(tmpDir, "sandbox_dir")
-	irCacheDir := filepath.Join(tmpDir, "ir_cache")
 	publishDir := filepath.Join(tmpDir, "publish_dir")
-	for _, d := range []string{sandboxDir, irCacheDir, publishDir} {
+	for _, d := range []string{sandboxDir, publishDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatalf("创建临时目录失败: %v", err)
 		}
@@ -145,36 +144,11 @@ func TestResourceReaperProtectsActiveLeasesAndEnforcesQuota(t *testing.T) {
 		t.Fatalf("更新文档发布引用失败: %v", err)
 	}
 
-	mkFacet := func(snapID uint, rel string, age time.Duration) (*models.CodeIRFacet, string) {
-		absPath := filepath.Join(irCacheDir, rel)
-		writeFileWithAge(absPath, payload10KB, age)
-		f := &models.CodeIRFacet{
-			SnapshotID:      snapID,
-			FacetName:       "symbols",
-			StoragePath:     absPath,
-			ContentSHA256:   "sha256:test",
-			ItemCount:       10,
-			SizeBytes:       int64(len(payload10KB)),
-			CompressedBytes: int64(len(payload10KB)),
-			LastAccessedAt:  now.Add(-age),
-		}
-		if err := db.Create(f).Error; err != nil {
-			t.Fatalf("创建分片失败: %v", err)
-		}
-		return f, absPath
-	}
-
-	facetActive, pathActive := mkFacet(snapActive.ID, "active/symbols.json.gz", 72*time.Hour)
-	facetDraftOld, pathDraftOld := mkFacet(snapDraftOld.ID, "draft_old/symbols.json.gz", 48*time.Hour)
-	facetPublished, pathPublished := mkFacet(snapPublished.ID, "published/symbols.json.gz", 60*time.Hour)
-
 	// 配额设为 28KB（总占用 30KB > 90% 高水位 25.2KB；低水位 75% = 21KB；清理 1 份 10KB 后剩 20KB <= 21KB）
 	reaper := services.NewResourceReaper(services.ReaperConfig{
 		SandboxDir:      sandboxDir,
-		IRCacheDir:      irCacheDir,
 		PublishDir:      publishDir,
 		SandboxMaxBytes: 28 * 1024,
-		IRCacheMaxBytes: 28 * 1024,
 		ReapInterval:    50 * time.Millisecond,
 	}, snapStore, govStore, leaseMgr, nil)
 
@@ -183,19 +157,9 @@ func TestResourceReaperProtectsActiveLeasesAndEnforcesQuota(t *testing.T) {
 		t.Fatalf("执行 Reap 失败: %v", err)
 	}
 
-	// 断言 1：活跃租约的沙箱目录与分片文件完好无损
+	// 断言 1：活跃租约的沙箱目录完好无损
 	if _, err := os.Stat(sbActive); err != nil {
 		t.Fatalf("活跃租约沙箱 repo_101 不应被回收: %v", err)
-	}
-	if _, err := os.Stat(pathActive); err != nil {
-		t.Fatalf("活跃租约分片文件不应被回收: %v", err)
-	}
-	var dbActiveFacet models.CodeIRFacet
-	if err := db.First(&dbActiveFacet, facetActive.ID).Error; err != nil {
-		t.Fatalf("查询活跃分片失败: %v", err)
-	}
-	if dbActiveFacet.EvictedAt != nil {
-		t.Fatalf("活跃租约分片不应被标记 evicted_at")
 	}
 
 	// 断言 2：非活跃最旧沙箱 repo_102 被回收，较新的 repo_103 在降至低水位后保留
@@ -206,33 +170,11 @@ func TestResourceReaperProtectsActiveLeasesAndEnforcesQuota(t *testing.T) {
 		t.Fatalf("降至低水位后 repo_103 应保留: %v", err)
 	}
 
-	// 断言 3：非活跃旧草稿分片优先于已发布快照分片被 os.Remove 并标 evicted_at
-	if _, err := os.Stat(pathDraftOld); !os.IsNotExist(err) {
-		t.Fatalf("非活跃旧草稿分片文件应已被 os.Remove")
-	}
-	var dbDraftFacet models.CodeIRFacet
-	if err := db.First(&dbDraftFacet, facetDraftOld.ID).Error; err != nil {
-		t.Fatalf("查询旧草稿分片失败: %v", err)
-	}
-	if dbDraftFacet.EvictedAt == nil {
-		t.Fatalf("非活跃旧草稿分片必须标记 evicted_at")
-	}
-
-	// 即使 snapPublished 的 last_accessed_at 更旧（60h vs 48h），因属于第二优先级，清理草稿分片后已低于低水位，必须保留！
-	if _, err := os.Stat(pathPublished); err != nil {
-		t.Fatalf("第一优先级清理后已达低水位，已发布分片不应被误删: %v", err)
-	}
-	var dbPubFacet models.CodeIRFacet
-	if err := db.First(&dbPubFacet, facetPublished.ID).Error; err != nil {
-		t.Fatalf("查询已发布分片失败: %v", err)
-	}
-	if dbPubFacet.EvictedAt != nil {
-		t.Fatalf("已发布分片不应标记 evicted_at")
-	}
-
-	if res.ReapedSandboxes != 1 || res.ReapedIRFacets != 1 || res.SkippedActiveLeases < 2 || res.FreedBytes < 20*1024 {
+	if res.ReapedSandboxes != 1 || res.SkippedActiveLeases < 1 || res.FreedBytes < 10*1024 {
 		t.Fatalf("回收统计不符合预期: %+v", res)
 	}
+	_ = snapPublished
+	_ = snapDraftOld
 }
 
 // TestSchedulerInteractivePreemptsBatchAndQueuesOverConcurrency 验证 F-27 双优先级调度：

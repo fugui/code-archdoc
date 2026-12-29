@@ -19,10 +19,9 @@ import (
 	"code-archdoc/handlers"
 	"code-archdoc/internal/testutil"
 	"code-archdoc/models"
-	"code-archdoc/pkg/codeir"
-	"code-archdoc/pkg/codeir/treesitter"
+	"code-archdoc/pkg/agent"
 	"code-archdoc/pkg/doctype"
-	"code-archdoc/pkg/llm"
+	"code-archdoc/pkg/verifier"
 	"code-archdoc/services"
 	commonAudit "code-common/backend/audit"
 	"code-common/backend/gitsync"
@@ -54,18 +53,6 @@ func (g *countingGitSyncer) Sync(ctx context.Context, opts gitsync.SyncOptions) 
 	}, nil
 }
 
-type countingExtractor struct {
-	inner codeir.LanguageExtractor
-	calls atomic.Int32
-}
-
-func (c *countingExtractor) Name() string                 { return "counting-" + c.inner.Name() }
-func (c *countingExtractor) SupportedLanguages() []string { return c.inner.SupportedLanguages() }
-func (c *countingExtractor) ExtractFile(ctx context.Context, file codeir.FileEntry, content []byte) (*codeir.ExtractionResult, error) {
-	c.calls.Add(1)
-	return c.inner.ExtractFile(ctx, file, content)
-}
-
 type m2TestEnv struct {
 	db          *gorm.DB
 	router      *gin.Engine
@@ -73,7 +60,7 @@ type m2TestEnv struct {
 	snapSvc     *services.SnapshotService
 	genSvc      *services.GenerationOrchestrator
 	gitSyncer   *countingGitSyncer
-	cppCounter  *countingExtractor
+	agentRunner *stubHandlerAgentRunner
 	owner       models.User
 	ownerTok    string
 	otherUser   models.User
@@ -99,20 +86,12 @@ func setupM2TestEnv(t *testing.T, maxLLMConcurrency int) *m2TestEnv {
 
 	tmpData := t.TempDir()
 	docTypesDir := filepath.Join(tmpData, "doc_types")
-	irCacheDir := filepath.Join(tmpData, "ir_cache")
 	sandboxDir := filepath.Join(tmpData, "sandbox_dir")
 
 	reg, err := doctype.NewRegistry(docTypesDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	facetStore, err := codeir.NewLocalFSFacetStore(irCacheDir, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	cppCounter := &countingExtractor{inner: treesitter.NewCppExtractor()}
-	agg := codeir.NewAggregator(cppCounter, treesitter.NewCExtractor())
 
 	gitSyncer := &countingGitSyncer{
 		fixtureDir: fixtureDir,
@@ -136,11 +115,11 @@ func setupM2TestEnv(t *testing.T, maxLLMConcurrency int) *m2TestEnv {
 		t.Fatalf("SeedAndSyncAll 失败: %v", err)
 	}
 
-	snapSvc := services.NewSnapshotService(snapStore, facetStore, agg, gitSyncer, sandboxDir, 1048576)
-	llmClient := llm.NewClientWithOptions(&http.Client{Timeout: 10 * time.Second}, 10*time.Millisecond)
+	agentRunner := newDefaultStubAgentRunner()
+	snapSvc := services.NewSnapshotService(snapStore, gitSyncer, sandboxDir, 1048576)
 	genSvc := services.NewGenerationOrchestrator(
-		masterStore, docTypeStore, docTypeSvc, snapSvc, taskStore, docStore, govStore, llmClient, maxLLMConcurrency,
-	)
+		masterStore, docTypeStore, docTypeSvc, snapSvc, taskStore, docStore, govStore, maxLLMConcurrency,
+	).WithAgentRunner(agentRunner, maxLLMConcurrency)
 
 	_ = commonAudit.Close(context.Background())
 	commonAudit.Init(db, commonAudit.InitOptions{
@@ -183,7 +162,7 @@ func setupM2TestEnv(t *testing.T, maxLLMConcurrency int) *m2TestEnv {
 		snapSvc:     snapSvc,
 		genSvc:      genSvc,
 		gitSyncer:   gitSyncer,
-		cppCounter:  cppCounter,
+		agentRunner: agentRunner,
 		owner:       owner,
 		ownerTok:    issueTestToken(t, owner),
 		otherUser:   other,
@@ -193,20 +172,18 @@ func setupM2TestEnv(t *testing.T, maxLLMConcurrency int) *m2TestEnv {
 	}
 }
 
-func configureMockLLMInDB(t *testing.T, env *m2TestEnv, baseURL string, maxTokensPerTask, maxFilesPerTask int) {
+func configureMockLLMInDB(t *testing.T, env *m2TestEnv, baseURL string) {
 	t.Helper()
 	cfg := models.LLMConfig{
-		Name:             "M2-Default-Model",
-		BaseURL:          baseURL,
-		ModelName:        "mock-deepseek-v3",
-		APIKey:           "sk-mock-llm-token-9999",
-		APIKeyMasked:     "sk-****9999",
-		TimeoutSeconds:   30,
-		MaxRetries:       0,
-		MaxTokensPerTask: maxTokensPerTask,
-		MaxFilesPerTask:  maxFilesPerTask,
-		IsActive:         true,
-		IsDefault:        true,
+		Name:           "M2-Default-Model",
+		BaseURL:        baseURL,
+		ModelName:      "mock-deepseek-v3",
+		APIKey:         "sk-mock-llm-token-9999",
+		APIKeyMasked:   "sk-****9999",
+		TimeoutSeconds: 30,
+		MaxRetries:     0,
+		IsActive:       true,
+		IsDefault:      true,
 	}
 	if err := env.db.Create(&cfg).Error; err != nil {
 		t.Fatal(err)
@@ -300,17 +277,7 @@ func TestDocTypeSeedSyncAndReadOnlyAPI(t *testing.T) {
 
 func TestBudgetCircuitBreakerZeroLLMCallEndToEnd(t *testing.T) {
 	env := setupM2TestEnv(t, 4)
-
-	var llmCalls atomic.Int32
-	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		llmCalls.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"model":"mock","choices":[{"message":{"content":"{}"}}]}`))
-	}))
-	defer mockLLM.Close()
-
-	// 将 max_tokens_per_task 设为极小值 100（SC-09）
-	configureMockLLMInDB(t, env, mockLLM.URL, 100, 2000)
+	configureMockLLMInDB(t, env, "http://127.0.0.1:0/v1")
 
 	body, _ := json.Marshal(map[string]any{
 		"repo_id":   env.repo.ID,
@@ -331,7 +298,6 @@ func TestBudgetCircuitBreakerZeroLLMCallEndToEnd(t *testing.T) {
 
 	env.genSvc.WaitAll()
 
-	// 查询任务状态：应为 failed (TOKEN_BUDGET_EXCEEDED)，含 budget_advice，且 Mock LLM 收到请求数严格为 0！
 	reqGet := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/tasks/%d", created.ID), nil)
 	reqGet.Header.Set("Authorization", "Bearer "+env.ownerTok)
 	recGet := httptest.NewRecorder()
@@ -343,59 +309,46 @@ func TestBudgetCircuitBreakerZeroLLMCallEndToEnd(t *testing.T) {
 	if err := json.Unmarshal(recGet.Body.Bytes(), &detail); err != nil {
 		t.Fatal(err)
 	}
-	// ADR-15：已废除业务 Token/文件配额硬熔断，即使旧字段设置极小上限，任务仍正常执行至 ready
-	if detail.Status != models.TaskStatusReady || detail.ErrorCode == llm.ErrorCodeTokenBudgetExceeded {
+	// ADR-15：已废除业务 Token/文件配额硬熔断，任务正常执行至 ready
+	if detail.Status != models.TaskStatusReady {
 		t.Fatalf("ADR-15 废除业务配额拒单后任务应正常 ready，实际: status=%s code=%s msg=%s",
 			detail.Status, detail.ErrorCode, detail.ErrorMessage)
 	}
-	_ = llmCalls.Load()
 }
 
 func TestSingleflightMultiDocTypeReuseSnapshotAndGlossary(t *testing.T) {
 	env := setupM2TestEnv(t, 4)
 	env.gitSyncer.delay = 40 * time.Millisecond
 
-	var glossaryCalls atomic.Int32
-	var slotCalls atomic.Int32
-
-	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var payload struct {
-			Messages []llm.Message `json:"messages"`
+	var docCalls atomic.Int32
+	env.agentRunner.runDocFn = func(_ context.Context, req agent.DocGenRequest, _ agent.EventHandler) (*agent.DocGenResult, error) {
+		docCalls.Add(1)
+		slots := make(map[string]agent.SlotOutput, len(req.Slots))
+		for _, sl := range req.Slots {
+			out := agent.SlotOutput{
+				SlotID:   sl.SlotID,
+				Markdown: "核心实现位于 `src/order/order_service.cpp` 中的 `order::OrderService::Pay`，用于完成订单支付状态流转与共享内存上报。",
+				CitedAnchors: []verifier.CitedAnchorCandidate{{
+					FilePath: "src/order/order_service.cpp",
+					FQSymbol: "order::OrderService::Pay",
+				}},
+			}
+			slots[sl.SlotID] = out
+			if req.OnSlotCompleted != nil {
+				_ = req.OnSlotCompleted(out)
+			}
 		}
-		_ = json.NewDecoder(r.Body).Decode(&payload)
-		userMsg := ""
-		if len(payload.Messages) >= 2 {
-			userMsg = payload.Messages[1].Content
-		}
+		return &agent.DocGenResult{
+			SessionID:   "ses-sf",
+			InstanceGen: 1,
+			Slots:       slots,
+			Usage:       agent.UsageSummary{PromptTokens: 400, CachedPromptTokens: 250, CompletionTokens: 120},
+		}, nil
+	}
 
-		w.Header().Set("Content-Type", "application/json")
-		if strings.Contains(userMsg, "repo_structure_for_glossary") {
-			glossaryCalls.Add(1)
-			time.Sleep(40 * time.Millisecond)
-			content := `{"module_summaries":[{"path":"src/order","summary":"核心订单与支付服务"}],"terms":[{"term":"OrderService","definition":"核心订单处理类"}]}`
-			resp, _ := json.Marshal(map[string]any{
-				"model":   "mock-fast",
-				"choices": []map[string]any{{"message": map[string]string{"role": "assistant", "content": content}}},
-				"usage":   map[string]any{"prompt_tokens": 200, "completion_tokens": 50},
-			})
-			_, _ = w.Write(resp)
-			return
-		}
+	configureMockLLMInDB(t, env, "http://127.0.0.1:0/v1")
 
-		slotCalls.Add(1)
-		content := `{"markdown":"核心实现位于 ` + "`src/order/order_service.cpp`" + ` 中的 ` + "`order::OrderService::Pay`" + `，用于完成订单支付状态流转与共享内存上报。","cited_anchors":[{"file_path":"src/order/order_service.cpp","fq_symbol":"order::OrderService::Pay"}]}`
-		resp, _ := json.Marshal(map[string]any{
-			"model":   "mock-flagship",
-			"choices": []map[string]any{{"message": map[string]string{"role": "assistant", "content": content}}},
-			"usage":   map[string]any{"prompt_tokens": 400, "completion_tokens": 120, "prompt_tokens_details": map[string]int{"cached_tokens": 250}},
-		})
-		_, _ = w.Write(resp)
-	}))
-	defer mockLLM.Close()
-
-	configureMockLLMInDB(t, env, mockLLM.URL, 500000, 2000)
-
-	// 并发提交两笔请求（system-architecture 与 data-and-contract），验证 Singleflight 严格只做 1 次 Git 同步、1 次 L1 抽取、1 次 Glossary 生成（SC-02）
+	// 并发提交两笔请求（system-architecture 与 data-and-contract），验证 Singleflight 严格只做 1 次 Git 同步与 RepoSnapshot 构建（SC-02）
 	var wg sync.WaitGroup
 	taskIDs := make([]uint, 2)
 	docTypeArgs := [][]string{{"system-architecture"}, {"data-and-contract"}}
@@ -429,12 +382,9 @@ func TestSingleflightMultiDocTypeReuseSnapshotAndGlossary(t *testing.T) {
 	if env.gitSyncer.calls.Load() != 1 {
 		t.Fatalf("SC-02 违规：同快照并发触发 Git 同步应仅执行 1 次，实际 %d 次", env.gitSyncer.calls.Load())
 	}
-	// cpp_order_service 有 5 个 cpp/h 文件，只抽取 1 次应恰好解析 5 次
-	if env.cppCounter.calls.Load() != 5 {
-		t.Fatalf("SC-02 违规：L1 C++ 抽取应仅执行 1 轮（5 个文件），实际调用 %d 次", env.cppCounter.calls.Load())
-	}
-	if glossaryCalls.Load() != 1 {
-		t.Fatalf("SC-02 违规：glossary.json.gz 应仅调用 LLM 生成 1 次，实际 %d 次", glossaryCalls.Load())
+	var snapCount int64
+	if err := env.db.Model(&models.RepoSnapshot{}).Count(&snapCount).Error; err != nil || snapCount != 1 {
+		t.Fatalf("SC-02 违规：同提交并发触发仅应落库 1 条 RepoSnapshot，实际 %d (err=%v)", snapCount, err)
 	}
 
 	// 验证两笔任务均进入 ready 且落库了 DocumentRevision 与 LLMUsageLog
@@ -452,54 +402,32 @@ func TestSingleflightMultiDocTypeReuseSnapshotAndGlossary(t *testing.T) {
 	if err := env.db.Model(&models.LLMUsageLog{}).Count(&usageCount).Error; err != nil {
 		t.Fatal(err)
 	}
-	if usageCount < int64(1+slotCalls.Load()) {
+	if usageCount < int64(docCalls.Load()) {
 		t.Fatalf("期望 archdoc_llm_usage_logs 记录全部调用埋点，实际 %d", usageCount)
 	}
 }
 
 func TestTaskCancelStopsSubsequentLLMCalls(t *testing.T) {
-	// 并发设为 1，确保槽位按序发出以便精准观察取消后后续槽位零请求
 	env := setupM2TestEnv(t, 1)
 
-	firstSlotStarted := make(chan struct{}, 1)
-	var slotCalls atomic.Int32
-
-	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var payload struct {
-			Messages []llm.Message `json:"messages"`
+	runStarted := make(chan struct{}, 1)
+	var docCalls atomic.Int32
+	env.agentRunner.runDocFn = func(ctx context.Context, req agent.DocGenRequest, _ agent.EventHandler) (*agent.DocGenResult, error) {
+		docCalls.Add(1)
+		select {
+		case runStarted <- struct{}{}:
+		default:
 		}
-		_ = json.NewDecoder(r.Body).Decode(&payload)
-		userMsg := ""
-		if len(payload.Messages) >= 2 {
-			userMsg = payload.Messages[1].Content
+		select {
+		case <-ctx.Done():
+			return nil, agent.ErrInterrupted
+		case <-time.After(2 * time.Second):
+			return &agent.DocGenResult{SessionID: "ses-cancel", InstanceGen: 1, Slots: map[string]agent.SlotOutput{}}, nil
 		}
+	}
 
-		w.Header().Set("Content-Type", "application/json")
-		if strings.Contains(userMsg, "repo_structure_for_glossary") {
-			_, _ = w.Write([]byte(`{"model":"mock-fast","choices":[{"message":{"content":"{\"module_summaries\":[],\"terms\":[]}"}}]}`))
-			return
-		}
+	configureMockLLMInDB(t, env, "http://127.0.0.1:0/v1")
 
-		n := slotCalls.Add(1)
-		if n == 1 {
-			select {
-			case firstSlotStarted <- struct{}{}:
-			default:
-			}
-			// 首槽位阻塞 500ms（响应客户端取消）
-			select {
-			case <-r.Context().Done():
-				return
-			case <-time.After(500 * time.Millisecond):
-			}
-		}
-		_, _ = w.Write([]byte(`{"model":"mock-flagship","choices":[{"message":{"content":"{\"markdown\":\"ok\"}"}}]}`))
-	}))
-	defer mockLLM.Close()
-
-	configureMockLLMInDB(t, env, mockLLM.URL, 500000, 2000)
-
-	// 提交 5 槽位的 system-architecture 任务
 	body, _ := json.Marshal(map[string]any{
 		"repo_id":   env.repo.ID,
 		"doc_types": []string{"system-architecture"},
@@ -515,11 +443,10 @@ func TestTaskCancelStopsSubsequentLLMCalls(t *testing.T) {
 	var created services.GenTaskDetailVO
 	_ = json.Unmarshal(rec.Body.Bytes(), &created)
 
-	// 等待首槽位进入阻塞态后立刻取消任务
 	select {
-	case <-firstSlotStarted:
+	case <-runStarted:
 	case <-time.After(5 * time.Second):
-		t.Fatal("等待首槽位启动超时")
+		t.Fatal("等待 Agent 执行启动超时")
 	}
 
 	reqCancel := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/tasks/%d/cancel", created.ID), nil)
@@ -539,11 +466,10 @@ func TestTaskCancelStopsSubsequentLLMCalls(t *testing.T) {
 	if detail.Status != models.TaskStatusCanceled {
 		t.Fatalf("取消后任务状态应为 canceled，实际 %s", detail.Status)
 	}
-	if slotCalls.Load() != 1 {
-		t.Fatalf("取消后剩余槽位不应再发出 LLM 请求：期望 slotCalls=1，实际 %d", slotCalls.Load())
+	if docCalls.Load() != 1 {
+		t.Fatalf("取消后不应再发出后续调用：期望 docCalls=1，实际 %d", docCalls.Load())
 	}
 
-	// 对已终态任务再次取消应返回 409 CONFLICT
 	reqCancelAgain := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/tasks/%d/cancel", created.ID), nil)
 	reqCancelAgain.Header.Set("Authorization", "Bearer "+env.ownerTok)
 	recCancelAgain := httptest.NewRecorder()
@@ -559,61 +485,56 @@ func TestSingleSlotRetryPreservesOtherSlotsByteForByte(t *testing.T) {
 	var failSecondSlot atomic.Bool
 	failSecondSlot.Store(true)
 
-	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var payload struct {
-			Messages []llm.Message `json:"messages"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&payload)
-		userMsg := ""
-		if len(payload.Messages) >= 2 {
-			userMsg = payload.Messages[1].Content
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		if strings.Contains(userMsg, "repo_structure_for_glossary") {
-			_, _ = w.Write([]byte(`{"model":"mock-fast","choices":[{"message":{"content":"{\"module_summaries\":[],\"terms\":[]}"}}]}`))
-			return
-		}
-
-		if strings.Contains(userMsg, "slot_id: `call_chain_guide`") {
-			if failSecondSlot.Load() {
-				w.WriteHeader(http.StatusInternalServerError)
-				_, _ = w.Write([]byte(`{"error":"transient upstream failure"}`))
-				return
+	env.agentRunner.runDocFn = func(_ context.Context, req agent.DocGenRequest, _ agent.EventHandler) (*agent.DocGenResult, error) {
+		slots := make(map[string]agent.SlotOutput, len(req.Slots))
+		for _, sl := range req.Slots {
+			if sl.SlotID == "call_chain_guide" {
+				if failSecondSlot.Load() {
+					// 模拟该槽位未产出（在编排层自动标为 failed）
+					continue
+				}
+				out := agent.SlotOutput{
+					SlotID:   sl.SlotID,
+					Markdown: "【重试补齐】核心调用链路经 `src/main.cpp` 进入 `order::OrderService::Pay` 完成支付状态流转与共享内存写入。",
+					CitedAnchors: []verifier.CitedAnchorCandidate{{
+						FilePath: "src/order/order_service.cpp",
+						FQSymbol: "order::OrderService::Pay",
+					}},
+				}
+				slots[sl.SlotID] = out
+				if req.OnSlotCompleted != nil {
+					_ = req.OnSlotCompleted(out)
+				}
+				continue
 			}
-			content := `{"markdown":"【重试补齐】核心调用链路经 ` + "`src/main.cpp`" + ` 进入 ` + "`order::OrderService::Pay`" + ` 完成支付状态流转与共享内存写入。","cited_anchors":[{"file_path":"src/order/order_service.cpp","fq_symbol":"order::OrderService::Pay"}]}`
-			resp, _ := json.Marshal(map[string]any{
-				"model":   "mock-fast",
-				"choices": []map[string]any{{"message": map[string]string{"role": "assistant", "content": content}}},
-				"usage":   map[string]any{"prompt_tokens": 180, "completion_tokens": 60},
-			})
-			_, _ = w.Write(resp)
-			return
+			var md string
+			if sl.SlotID == "directory_map" {
+				md = "第 1 槽位固定内容：仓库包含 `CMakeLists.txt`、`proto/order.proto`、`src/order/order_service.cpp` 与 `src/main.cpp`。"
+			} else {
+				md = "第 3 槽位固定内容：新增接口需先修改 `proto/order.proto`，再更新 `include/order/order_service.h` 与 `src/order/order_service.cpp`。"
+			}
+			out := agent.SlotOutput{
+				SlotID:   sl.SlotID,
+				Markdown: md,
+				CitedAnchors: []verifier.CitedAnchorCandidate{{
+					FilePath: "src/order/order_service.cpp",
+					FQSymbol: "order::OrderService::Pay",
+				}},
+			}
+			slots[sl.SlotID] = out
+			if req.OnSlotCompleted != nil {
+				_ = req.OnSlotCompleted(out)
+			}
 		}
+		return &agent.DocGenResult{
+			SessionID:   "ses-retry",
+			InstanceGen: 1,
+			Slots:       slots,
+			Usage:       agent.UsageSummary{PromptTokens: 180, CompletionTokens: 60},
+		}, nil
+	}
 
-		// 第 1 / 第 3 槽位正常返回唯一内容
-		var md string
-		if strings.Contains(userMsg, "slot_id: `directory_map`") {
-			md = "第 1 槽位固定内容：仓库包含 `CMakeLists.txt`、`proto/order.proto`、`src/order/order_service.cpp` 与 `src/main.cpp`。"
-		} else {
-			md = "第 3 槽位固定内容：新增接口需先修改 `proto/order.proto`，再更新 `include/order/order_service.h` 与 `src/order/order_service.cpp`。"
-		}
-		contentJSON, _ := json.Marshal(map[string]any{
-			"markdown": md,
-			"cited_anchors": []map[string]string{
-				{"file_path": "src/order/order_service.cpp", "fq_symbol": "order::OrderService::Pay"},
-			},
-		})
-		resp, _ := json.Marshal(map[string]any{
-			"model":   "mock-fast",
-			"choices": []map[string]any{{"message": map[string]string{"role": "assistant", "content": string(contentJSON)}}},
-			"usage":   map[string]any{"prompt_tokens": 150, "completion_tokens": 50},
-		})
-		_, _ = w.Write(resp)
-	}))
-	defer mockLLM.Close()
-
-	configureMockLLMInDB(t, env, mockLLM.URL, 500000, 2000)
+	configureMockLLMInDB(t, env, "http://127.0.0.1:0/v1")
 
 	// 1. 生成 3 槽位的 code-walkthrough，其中第 2 槽位失败、第 1/3 槽位成功
 	body, _ := json.Marshal(map[string]any{
@@ -890,43 +811,35 @@ func TestListTasksFilterSummaryAndEnrichment(t *testing.T) {
 func TestModelRoutingPreferredModelAndStrictNoFallback(t *testing.T) {
 	env := setupM2TestEnv(t, 4)
 
-	var defaultCalls, preferredCalls atomic.Int32
-	mockDefault := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defaultCalls.Add(1)
-		var payload struct {
-			Messages []llm.Message `json:"messages"`
+	var preferredCalls atomic.Int32
+	env.agentRunner.runDocFn = func(_ context.Context, req agent.DocGenRequest, _ agent.EventHandler) (*agent.DocGenResult, error) {
+		if req.Model.ModelID == "glm-4-plus" {
+			preferredCalls.Add(1)
 		}
-		_ = json.NewDecoder(r.Body).Decode(&payload)
-		userMsg := ""
-		if len(payload.Messages) >= 2 {
-			userMsg = payload.Messages[1].Content
+		slots := make(map[string]agent.SlotOutput, len(req.Slots))
+		for _, sl := range req.Slots {
+			out := agent.SlotOutput{
+				SlotID:   sl.SlotID,
+				Markdown: "指定模型生成内容 `src/order/order_service.cpp`。",
+			}
+			slots[sl.SlotID] = out
+			if req.OnSlotCompleted != nil {
+				_ = req.OnSlotCompleted(out)
+			}
 		}
-		w.Header().Set("Content-Type", "application/json")
-		if strings.Contains(userMsg, "repo_structure_for_glossary") {
-			_, _ = w.Write([]byte(`{"model":"deepseek-v3","choices":[{"message":{"content":"{\"module_summaries\":[],\"terms\":[]}"}}]}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"model":"deepseek-v3","choices":[{"message":{"content":"{\"markdown\":\"默认模型生成内容 ` + "`src/order/order_service.cpp`" + `\",\"cited_anchors\":[]}"}}]}`))
-	}))
-	defer mockDefault.Close()
-
-	mockPreferred := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		preferredCalls.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"model":"glm-4-plus","choices":[{"message":{"content":"{\"markdown\":\"GLM指定模型生成内容 ` + "`src/order/order_service.cpp`" + `\",\"cited_anchors\":[]}"}}]}`))
-	}))
-	defer mockPreferred.Close()
+		return &agent.DocGenResult{SessionID: "ses-routing", InstanceGen: 1, Slots: slots}, nil
+	}
 
 	if err := env.db.Create(&models.LLMConfig{
-		Name: "DeepSeek-V3", BaseURL: mockDefault.URL, ModelName: "deepseek-v3",
-		TimeoutSeconds: 30, MaxRetries: 0, MaxTokensPerTask: 500000, MaxFilesPerTask: 2000,
+		Name: "DeepSeek-V3", BaseURL: "http://127.0.0.1:0/v1", ModelName: "deepseek-v3",
+		TimeoutSeconds: 30, MaxRetries: 0,
 		IsActive: true, IsDefault: true,
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := env.db.Create(&models.LLMConfig{
-		Name: "GLM-4", BaseURL: mockPreferred.URL, ModelName: "glm-4-plus",
-		TimeoutSeconds: 30, MaxRetries: 0, MaxTokensPerTask: 500000, MaxFilesPerTask: 2000,
+		Name: "GLM-4", BaseURL: "http://127.0.0.1:0/v1", ModelName: "glm-4-plus",
+		TimeoutSeconds: 30, MaxRetries: 0,
 		IsActive: true, IsDefault: false,
 	}).Error; err != nil {
 		t.Fatal(err)
@@ -948,7 +861,7 @@ func TestModelRoutingPreferredModelAndStrictNoFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. 触发 agents-context 生成：术语表走默认模型 DeepSeek-V3，3 个槽位走指定的 GLM-4
+	// 1. 触发 agents-context 生成：所有槽位走指定的 GLM-4 (glm-4-plus)
 	body1, _ := json.Marshal(map[string]any{
 		"repo_id":   env.repo.ID,
 		"doc_types": []string{"agents-context"},
@@ -965,19 +878,19 @@ func TestModelRoutingPreferredModelAndStrictNoFallback(t *testing.T) {
 	_ = json.Unmarshal(rec1.Body.Bytes(), &task1)
 	env.genSvc.WaitAll()
 
-	if defaultCalls.Load() != 1 || preferredCalls.Load() == 0 {
-		t.Fatalf("期望术语表调用默认模型 1 次、槽位调用指定模型 GLM-4，实际 default=%d preferred=%d", defaultCalls.Load(), preferredCalls.Load())
+	if preferredCalls.Load() == 0 {
+		t.Fatalf("期望调用指定模型 GLM-4，实际 preferred=%d", preferredCalls.Load())
 	}
 
-	// 验证槽位子任务记录了 model_name="GLM-4"
+	// 验证槽位子任务记录了 glm-4-plus 模型标识
 	reqGet1 := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/tasks/%d", task1.ID), nil)
 	reqGet1.Header.Set("Authorization", "Bearer "+env.ownerTok)
 	recGet1 := httptest.NewRecorder()
 	env.router.ServeHTTP(recGet1, reqGet1)
 	var detail1 services.GenTaskDetailVO
 	_ = json.Unmarshal(recGet1.Body.Bytes(), &detail1)
-	if detail1.Status != models.TaskStatusReady || len(detail1.SlotTasks) == 0 || detail1.SlotTasks[0].ModelName != "GLM-4" {
-		t.Fatalf("期望任务成功且槽位 model_name=GLM-4，实际 status=%s slots=%+v", detail1.Status, detail1.SlotTasks)
+	if detail1.Status != models.TaskStatusReady || len(detail1.SlotTasks) == 0 || !strings.Contains(detail1.SlotTasks[0].ModelName, "glm-4-plus") {
+		t.Fatalf("期望任务成功且槽位 model_name 包含 glm-4-plus，实际 status=%s slots=%+v", detail1.Status, detail1.SlotTasks)
 	}
 
 	// 2. 停用默认模型 DeepSeek-V3（GLM-4 仍启用）：触发跟随默认模型的 ops-and-config，必须明确失败且绝不回退到 GLM-4！
@@ -1018,49 +931,39 @@ func TestModelRoutingPreferredModelAndStrictNoFallback(t *testing.T) {
 // T-ADR08-04：单文档无竞态拆单、队列满原子保护、兄弟非内联锚点保留与全败任务单槽位恢复
 func TestSplitTasksQueueFullAndAllFailedSlotRetryRecovery(t *testing.T) {
 	env := setupM2TestEnv(t, 4)
+	env.gitSyncer.delay = 40 * time.Millisecond
 
-	var glossaryCalls atomic.Int32
 	var failAllSlots atomic.Bool
-
-	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var payload struct {
-			Messages []llm.Message `json:"messages"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&payload)
-		userMsg := ""
-		if len(payload.Messages) >= 2 {
-			userMsg = payload.Messages[1].Content
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if strings.Contains(userMsg, "repo_structure_for_glossary") {
-			glossaryCalls.Add(1)
-			_, _ = w.Write([]byte(`{"model":"mock-fast","choices":[{"message":{"content":"{\"module_summaries\":[],\"terms\":[]}"}}]}`))
-			return
-		}
+	env.agentRunner.runDocFn = func(_ context.Context, req agent.DocGenRequest, _ agent.EventHandler) (*agent.DocGenResult, error) {
 		if failAllSlots.Load() {
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"error":"upstream down"}`))
-			return
+			return &agent.DocGenResult{SessionID: "ses-fail", InstanceGen: 1, Slots: map[string]agent.SlotOutput{}}, nil
 		}
-		// 仅通过 cited_anchors 传非内联证据，测试兄弟槽位证据保留
-		contentObj := map[string]any{
-			"markdown": "基于源码静态分析生成章节正文（不含内联路径文本）。",
-			"cited_anchors": []map[string]string{
-				{"file_path": "src/order/order_service.cpp", "fq_symbol": "order::OrderService::Pay"},
-			},
+		slots := make(map[string]agent.SlotOutput, len(req.Slots))
+		for _, sl := range req.Slots {
+			// 仅通过 cited_anchors 传非内联证据，测试兄弟槽位证据保留
+			out := agent.SlotOutput{
+				SlotID:   sl.SlotID,
+				Markdown: "基于源码静态分析生成章节正文（不含内联路径文本）。",
+				CitedAnchors: []verifier.CitedAnchorCandidate{{
+					FilePath: "src/order/order_service.cpp",
+					FQSymbol: "order::OrderService::Pay",
+				}},
+			}
+			slots[sl.SlotID] = out
+			if req.OnSlotCompleted != nil {
+				_ = req.OnSlotCompleted(out)
+			}
 		}
-		contentBytes, _ := json.Marshal(contentObj)
-		respBytes, _ := json.Marshal(map[string]any{
-			"model":   "mock-fast",
-			"choices": []map[string]any{{"message": map[string]string{"role": "assistant", "content": string(contentBytes)}}},
-			"usage":   map[string]any{"prompt_tokens": 120, "completion_tokens": 40},
-		})
-		_, _ = w.Write(respBytes)
-	}))
-	defer mockLLM.Close()
-	configureMockLLMInDB(t, env, mockLLM.URL, 500000, 2000)
+		return &agent.DocGenResult{
+			SessionID:   "ses-split",
+			InstanceGen: 1,
+			Slots:       slots,
+			Usage:       agent.UsageSummary{PromptTokens: 120, CompletionTokens: 40},
+		}, nil
+	}
+	configureMockLLMInDB(t, env, "http://127.0.0.1:0/v1")
 
-	// 1. 一次传入 3 个 doc_types -> 拆为 3 个单文档任务，共享 1 次 gitSync 与 1 次 glossary
+	// 1. 一次传入 3 个 doc_types -> 拆为 3 个单文档任务，共享 1 次 gitSync 与 1 次 RepoSnapshot
 	splitBody, _ := json.Marshal(map[string]any{
 		"repo_id":   env.repo.ID,
 		"doc_types": []string{"system-architecture", "data-and-contract", "ops-and-config"},
@@ -1087,8 +990,8 @@ func TestSplitTasksQueueFullAndAllFailedSlotRetryRecovery(t *testing.T) {
 	}
 	env.genSvc.WaitAll()
 
-	if env.gitSyncer.calls.Load() != 1 || glossaryCalls.Load() != 1 {
-		t.Fatalf("SC-02 共享缓存失效: gitSync=%d glossary=%d", env.gitSyncer.calls.Load(), glossaryCalls.Load())
+	if env.gitSyncer.calls.Load() != 1 {
+		t.Fatalf("SC-02 共享缓存失效: gitSync=%d", env.gitSyncer.calls.Load())
 	}
 	for _, tk := range splitResp.Tasks {
 		detail, err := env.genSvc.GetTaskDetail(context.Background(), tk.ID)
@@ -1217,37 +1120,30 @@ func TestSplitTasksQueueFullAndAllFailedSlotRetryRecovery(t *testing.T) {
 
 func TestRetryTaskLifecycleRBACAndKinds(t *testing.T) {
 	env := setupM2TestEnv(t, 2)
-
-	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var payload struct {
-			Messages []llm.Message `json:"messages"`
+	env.agentRunner.runDocFn = func(_ context.Context, req agent.DocGenRequest, _ agent.EventHandler) (*agent.DocGenResult, error) {
+		slots := make(map[string]agent.SlotOutput, len(req.Slots))
+		for _, sl := range req.Slots {
+			out := agent.SlotOutput{
+				SlotID:   sl.SlotID,
+				Markdown: "重试后成功生成的内容 `src/order/order_service.cpp` `order::OrderService::Pay`。",
+				CitedAnchors: []verifier.CitedAnchorCandidate{{
+					FilePath: "src/order/order_service.cpp",
+					FQSymbol: "order::OrderService::Pay",
+				}},
+			}
+			slots[sl.SlotID] = out
+			if req.OnSlotCompleted != nil {
+				_ = req.OnSlotCompleted(out)
+			}
 		}
-		_ = json.NewDecoder(r.Body).Decode(&payload)
-		userMsg := ""
-		if len(payload.Messages) >= 2 {
-			userMsg = payload.Messages[1].Content
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if strings.Contains(userMsg, "repo_structure_for_glossary") {
-			_, _ = w.Write([]byte(`{"model":"mock-fast","choices":[{"message":{"content":"{\"module_summaries\":[],\"terms\":[]}"}}]}`))
-			return
-		}
-		contentObj := map[string]any{
-			"markdown": "重试后成功生成的内容 `src/order/order_service.cpp` `order::OrderService::Pay`。",
-			"cited_anchors": []map[string]string{
-				{"file_path": "src/order/order_service.cpp", "fq_symbol": "order::OrderService::Pay"},
-			},
-		}
-		contentBytes, _ := json.Marshal(contentObj)
-		respBytes, _ := json.Marshal(map[string]any{
-			"model":   "mock-fast",
-			"choices": []map[string]any{{"message": map[string]string{"role": "assistant", "content": string(contentBytes)}}},
-			"usage":   map[string]any{"prompt_tokens": 100, "completion_tokens": 40},
-		})
-		_, _ = w.Write(respBytes)
-	}))
-	defer mockLLM.Close()
-	configureMockLLMInDB(t, env, mockLLM.URL, 500000, 2000)
+		return &agent.DocGenResult{
+			SessionID:   "ses-retry-lifecycle",
+			InstanceGen: 1,
+			Slots:       slots,
+			Usage:       agent.UsageSummary{PromptTokens: 100, CompletionTokens: 40},
+		}, nil
+	}
+	configureMockLLMInDB(t, env, "http://127.0.0.1:0/v1")
 
 	doRetry := func(tok string, taskPath string, payload any) *httptest.ResponseRecorder {
 		var bodyReader *bytes.Reader
@@ -1497,4 +1393,51 @@ func TestRetryTaskLifecycleRBACAndKinds(t *testing.T) {
 		t.Fatalf("增量刷新重试应剔除已锁定槽位 directory_map，实际 target_slots=%v", incResp.TargetSlots)
 	}
 	env.genSvc.WaitAll()
+}
+
+// TestTaskEventsSSEStreamAndRBAC 验证 ADR-15 新增的 GET /api/tasks/:task_id/events SSE 实时进度流与权限门禁。
+func TestTaskEventsSSEStreamAndRBAC(t *testing.T) {
+	env := setupM2TestEnv(t, 2)
+	configureMockLLMInDB(t, env, "http://127.0.0.1:0/v1")
+
+	body, _ := json.Marshal(map[string]any{
+		"repo_id":   env.repo.ID,
+		"doc_types": []string{"code-walkthrough"},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/tasks/generate", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+env.ownerTok)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	env.router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("提交任务失败: %d %s", rec.Code, rec.Body.String())
+	}
+	var created services.GenTaskDetailVO
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+	env.genSvc.WaitAll()
+
+	// 1. 不存在任务返回 404
+	req404 := httptest.NewRequest(http.MethodGet, "/api/tasks/999999/events", nil)
+	req404.Header.Set("Authorization", "Bearer "+env.ownerTok)
+	rec404 := httptest.NewRecorder()
+	env.router.ServeHTTP(rec404, req404)
+	if rec404.Code != http.StatusNotFound {
+		t.Fatalf("不存在任务订阅 SSE 期望 404，实际 %d", rec404.Code)
+	}
+
+	// 2. 合法认证用户订阅终态任务立即回放 snapshot + done 并结束流
+	reqSSE := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/tasks/%d/events", created.ID), nil)
+	reqSSE.Header.Set("Authorization", "Bearer "+env.ownerTok)
+	recSSE := httptest.NewRecorder()
+	env.router.ServeHTTP(recSSE, reqSSE)
+	if recSSE.Code != http.StatusOK {
+		t.Fatalf("任务事件 SSE 期望 200，实际 %d (%s)", recSSE.Code, recSSE.Body.String())
+	}
+	if !strings.Contains(recSSE.Header().Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("期望 Content-Type 为 text/event-stream，实际 %q", recSSE.Header().Get("Content-Type"))
+	}
+	sseBody := recSSE.Body.String()
+	if !strings.Contains(sseBody, "event: snapshot") || !strings.Contains(sseBody, "event: succeeded") {
+		t.Fatalf("终态任务事件流应包含 snapshot 与 succeeded，实际:\n%s", sseBody)
+	}
 }

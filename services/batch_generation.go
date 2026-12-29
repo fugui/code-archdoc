@@ -9,7 +9,6 @@ import (
 
 	"code-archdoc/models"
 	"code-archdoc/pkg/doctype"
-	"code-archdoc/pkg/llm"
 	"code-archdoc/pkg/sandbox"
 	commonModels "code-common/backend/models"
 
@@ -223,42 +222,26 @@ func (o *GenerationOrchestrator) executeBatchGenerateTask(
 	releaseRepoLease := o.leaseMgr.AcquireRepo(repo.ID)
 	defer releaseRepoLease()
 
-	// 1. 一次全仓基础快照同步（Agent 模式下走纯 Go RepoMap 轻量快照；旧路径跳过预算熔断）
-	var baseSnapID uint
-	resolvedRefName := refName
-	if o.agentRunner != nil {
-		_, _, commitSHA, rm, cleanupView, prepErr := o.prepareAgentWorkspace(ctx, dbCtx, repo, "", refName)
-		if cleanupView != nil {
-			cleanupView()
-		}
-		if prepErr != nil {
-			if ctx.Err() != nil {
-				o.markBatchTaskCanceled(dbCtx, parentTaskID, models.TaskStatusExtracting)
-				return
-			}
-			o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusExtracting, "EXTRACT_FAILED", prepErr.Error(), nil, 0)
-			return
-		}
-		snapRec, snapErr := o.ensureLightweightSnapshot(dbCtx, repo.ID, "", refName, commitSHA, rm)
-		if snapErr != nil {
-			o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusExtracting, "SNAPSHOT_SAVE_FAILED", snapErr.Error(), nil, 0)
-			return
-		}
-		baseSnapID = snapRec.ID
-		resolvedRefName = snapRec.RefName
-	} else {
-		baseSnap, err := o.snapSvc.EnsureSnapshot(ctx, repo, "", refName)
-		if err != nil {
-			if ctx.Err() != nil {
-				o.markBatchTaskCanceled(dbCtx, parentTaskID, models.TaskStatusExtracting)
-				return
-			}
-			o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusExtracting, "EXTRACT_FAILED", err.Error(), nil, 0)
-			return
-		}
-		baseSnapID = baseSnap.Snapshot.ID
-		resolvedRefName = baseSnap.Snapshot.RefName
+	// 1. 一次全仓基础快照同步（ADR-15 纯 Go RepoMap 轻量快照）
+	_, _, commitSHA, rm, cleanupView, prepErr := o.prepareAgentWorkspace(ctx, dbCtx, repo, "", refName)
+	if cleanupView != nil {
+		cleanupView()
 	}
+	if prepErr != nil {
+		if ctx.Err() != nil {
+			o.markBatchTaskCanceled(dbCtx, parentTaskID, models.TaskStatusExtracting)
+			return
+		}
+		o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusExtracting, "EXTRACT_FAILED", prepErr.Error())
+		return
+	}
+	snapRec, snapErr := o.ensureLightweightSnapshot(dbCtx, repo.ID, "", refName, commitSHA, rm)
+	if snapErr != nil {
+		o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusExtracting, "SNAPSHOT_SAVE_FAILED", snapErr.Error())
+		return
+	}
+	baseSnapID := snapRec.ID
+	resolvedRefName := snapRec.RefName
 	releaseSnapLease := o.leaseMgr.AcquireSnapshot(baseSnapID)
 	defer releaseSnapLease()
 
@@ -267,25 +250,22 @@ func (o *GenerationOrchestrator) executeBatchGenerateTask(
 		"progress_percent": 15,
 	})
 
-	// 2. 加载 DocType 资产并校验模型配置可用性（ADR-15：移除 BATCH_TOKEN_BUDGET_EXCEEDED 业务配额拒单）
-	assets := make([]*doctype.AssetBundle, 0, len(slugs))
+	// 2. 加载 DocType 资产并校验模型配置可用性（ADR-15：已彻底移除 BATCH_TOKEN_BUDGET_EXCEEDED）
 	for _, slug := range slugs {
 		dtModel, dtRev, dtErr := o.docTypeRepo.GetBySlug(dbCtx, slug)
 		if dtErr != nil || dtModel == nil || dtRev == nil {
-			o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusExtracting, "DOC_TYPE_NOT_FOUND", fmt.Sprintf("加载文档类型 %s 失败", slug), nil, 0)
+			o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusExtracting, "DOC_TYPE_NOT_FOUND", fmt.Sprintf("加载文档类型 %s 失败", slug))
 			return
 		}
 		asset, loadErr := o.loadDocTypeAssetFromRevision(dtRev, slug)
 		if loadErr != nil {
-			o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusExtracting, "DOC_TYPE_INVALID", loadErr.Error(), nil, 0)
+			o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusExtracting, "DOC_TYPE_INVALID", loadErr.Error())
 			return
 		}
-		assets = append(assets, asset)
-	}
-
-	if _, cfgErr := o.loadLLMEndpointsAndLimits(dbCtx, assets); cfgErr != nil {
-		o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusExtracting, "LLM_CONFIG_INVALID", cfgErr.Error(), nil, 0)
-		return
+		if _, mErr := o.buildAgentModelRef(dbCtx, asset.Meta.PreferredModel); mErr != nil {
+			o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusExtracting, "LLM_CONFIG_INVALID", mErr.Error())
+			return
+		}
 	}
 
 	if ctx.Err() != nil {
@@ -326,7 +306,7 @@ func (o *GenerationOrchestrator) executeBatchGenerateTask(
 			if subErr != nil {
 				// 队列满等错误记录在父任务并跳过后续创建
 				o.cancelChildTasksByIDs(dbCtx, stage1IDs)
-				o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusGenerating, "BATCH_CHILD_DISPATCH_FAILED", subErr.Error(), nil, 0)
+				o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusGenerating, "BATCH_CHILD_DISPATCH_FAILED", subErr.Error())
 				return
 			}
 			stage1IDs = append(stage1IDs, childID)
@@ -354,7 +334,7 @@ func (o *GenerationOrchestrator) executeBatchGenerateTask(
 			repoChildID, subErr := o.submitBatchChildTask(dbCtx, parentTaskID, repo, "", resolvedRefName, []string{slug}, childMode, engine, excludeRefDocIDs, operatorID)
 			if subErr != nil {
 				o.cancelChildTasksByIDs(dbCtx, stage2IDs)
-				o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusGenerating, "BATCH_CHILD_DISPATCH_FAILED", subErr.Error(), nil, 0)
+				o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusGenerating, "BATCH_CHILD_DISPATCH_FAILED", subErr.Error())
 				return
 			}
 			stage2IDs = append(stage2IDs, repoChildID)
@@ -376,7 +356,7 @@ func (o *GenerationOrchestrator) executeBatchGenerateTask(
 	// 5. 汇总所有子任务终态决定父任务终态
 	children, cErr := o.taskRepo.ListChildTasks(dbCtx, parentTaskID)
 	if cErr != nil {
-		o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusGenerating, "BATCH_SUMMARY_FAILED", cErr.Error(), nil, 0)
+		o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusGenerating, "BATCH_SUMMARY_FAILED", cErr.Error())
 		return
 	}
 	failedCount := 0
@@ -390,7 +370,7 @@ func (o *GenerationOrchestrator) executeBatchGenerateTask(
 		}
 	}
 	if len(children) > 0 && readyCount == 0 && failedCount == len(children) {
-		o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusGenerating, "ALL_CHILDREN_FAILED", "全部批量子任务执行失败", nil, 0)
+		o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusGenerating, "ALL_CHILDREN_FAILED", "全部批量子任务执行失败")
 		return
 	}
 
@@ -466,7 +446,7 @@ func (o *GenerationOrchestrator) submitBatchChildTask(
 	}); err != nil {
 		o.unregisterCancel(child.ID)
 		cancel()
-		o.markTaskFailed(ctx, child.ID, models.TaskStatusPending, "QUEUE_FULL", err.Error(), nil, 0)
+		o.markTaskFailed(ctx, child.ID, models.TaskStatusPending, "QUEUE_FULL", err.Error())
 		return 0, err
 	}
 	return child.ID, nil
@@ -527,92 +507,12 @@ func (o *GenerationOrchestrator) cancelChildTasksByIDs(ctx context.Context, ids 
 	}
 }
 
-func (o *GenerationOrchestrator) estimateBatchTokens(
-	baseSnap *SnapshotReady,
-	assets []*doctype.AssetBundle,
-	moduleSubdirs []string,
-	includeRepoScope bool,
-) (int, []models.BudgetModuleItem) {
-	glossaryCached := o.snapSvc.HasCachedGlossary(context.Background(), baseSnap.Loc)
-	perAssetBase := make([]int, len(assets))
-	for i, asset := range assets {
-		b := llm.EstimateAndCheckBudget(llm.BudgetCheckInput{
-			IR:               baseSnap.IR,
-			DocTypes:         []*doctype.AssetBundle{asset},
-			GlossaryCached:   glossaryCached || i > 0,
-			MaxTokensPerTask: 0,
-			MaxFilesPerTask:  0,
-		})
-		perAssetBase[i] = maxIntVal(b.Advice.EstimatedTokens, 1000)
-	}
-	totalFiles := maxIntVal(baseSnap.IR.Tree.TotalFiles, 1)
-
-	breakdown := make([]models.BudgetModuleItem, 0, len(moduleSubdirs)+1)
-	sumTokens := 0
-
-	for _, sub := range moduleSubdirs {
-		prefix := sub + "/"
-		modFiles := 0
-		for _, f := range baseSnap.IR.Tree.Files {
-			if strings.HasPrefix(f.RelPath, prefix) {
-				modFiles++
-			}
-		}
-		ratio := float64(maxIntVal(modFiles, 1)) / float64(totalFiles)
-		if ratio > 1 {
-			ratio = 1
-		}
-		modSum := 0
-		for _, baseTok := range perAssetBase {
-			est := int(float64(baseTok) * ratio)
-			if est < 500 {
-				est = 500
-			}
-			modSum += est
-		}
-		sumTokens += modSum
-		breakdown = append(breakdown, models.BudgetModuleItem{
-			Subdirectory:    sub,
-			EstimatedTokens: modSum,
-			EffectiveFiles:  modFiles,
-		})
-	}
-
-	if includeRepoScope {
-		repoSum := 0
-		for _, baseTok := range perAssetBase {
-			// 整仓汇总基于模块摘要（轻量预算，约为全仓基线的 25% 或至少 2000）
-			repoEst := baseTok / 4
-			if len(moduleSubdirs) == 0 {
-				repoEst = baseTok
-			}
-			if repoEst < 2000 {
-				repoEst = 2000
-			}
-			repoSum += repoEst
-		}
-		sumTokens += repoSum
-		breakdown = append(breakdown, models.BudgetModuleItem{
-			Subdirectory:    "",
-			EstimatedTokens: repoSum,
-			EffectiveFiles:  baseSnap.IR.Tree.TotalFiles,
-		})
-	}
-
-	return sumTokens, breakdown
-}
-
-func (o *GenerationOrchestrator) markBatchTaskFailed(ctx context.Context, taskID uint, fromStatus, errCode, errMsg string, advice *models.BudgetAdvice, estTokens int) {
+func (o *GenerationOrchestrator) markBatchTaskFailed(ctx context.Context, taskID uint, fromStatus, errCode, errMsg string) {
 	now := time.Now()
 	updates := map[string]any{
-		"error_code":       errCode,
-		"error_message":    errMsg,
-		"estimated_tokens": estTokens,
-		"finished_at":      now,
-	}
-	if advice != nil {
-		b, _ := json.Marshal(advice)
-		updates["budget_advice_json"] = datatypes.JSON(b)
+		"error_code":    errCode,
+		"error_message": errMsg,
+		"finished_at":   now,
 	}
 	_ = o.taskRepo.TransitionBatchTaskStatus(ctx, taskID, fromStatus, models.TaskStatusFailed, updates)
 }

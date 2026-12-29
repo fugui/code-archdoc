@@ -70,19 +70,13 @@ type DocTypeRepo interface {
 	DeleteIfUnused(ctx context.Context, slug string) error
 }
 
-// SnapshotRepo 管理 archdoc_repo_snapshots 与 archdoc_code_ir_facets
+// SnapshotRepo 管理 archdoc_repo_snapshots（ADR-15 已移除 archdoc_code_ir_facets）
 type SnapshotRepo interface {
 	GetByID(ctx context.Context, snapshotID uint) (*models.RepoSnapshot, error)
 	FindByKey(ctx context.Context, repoID uint, subdir, refName, commitSHA, irSchemaVer string) (*models.RepoSnapshot, error)
 	ListLatestByRepos(ctx context.Context, repoIDs []uint) ([]models.RepoSnapshot, error)
 	UpsertSnapshot(ctx context.Context, snap *models.RepoSnapshot) error
 	TouchSnapshotAccessed(ctx context.Context, snapshotID uint, accessedAt time.Time) error
-	UpsertFacet(ctx context.Context, facet *models.CodeIRFacet) error
-	ListFacetsBySnapshot(ctx context.Context, snapshotID uint) ([]models.CodeIRFacet, error)
-	TouchFacetAccess(ctx context.Context, facetIDs []uint, accessedAt time.Time) error
-	ListEvictableFacets(ctx context.Context, excludeSnapshotIDs []uint, limit int) ([]models.CodeIRFacet, error)
-	MarkFacetEvicted(ctx context.Context, facetID uint, evictedAt time.Time) error
-	CountFacetStats(ctx context.Context) (activeCount int64, evictedCount int64, activeBytes int64, err error)
 	ListPublishedSnapshotIDs(ctx context.Context) (map[uint]bool, error)
 	ListLatestAccessByRepo(ctx context.Context) (map[uint]time.Time, error)
 }

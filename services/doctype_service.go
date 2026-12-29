@@ -43,7 +43,6 @@ type DocTypeSummaryVO struct {
 	IsActive            bool      `json:"is_active"`
 	PreferredModel      string    `json:"preferred_model"`
 	TimeoutSeconds      int       `json:"timeout_seconds"`
-	IRFacets            []string  `json:"ir_facets"`
 	SlotCount           int       `json:"slot_count"`
 	LatestRevisionID    *uint     `json:"latest_revision_id"`
 	LatestRevisionNo    int       `json:"latest_revision_no"`
@@ -115,11 +114,7 @@ type CreateDocTypeRequest struct {
 	IsActive           *bool                           `json:"is_active"`
 	PreferredModel     string                          `json:"preferred_model"`
 	TimeoutSeconds     int                             `json:"timeout_seconds"`
-	MaxOutputTokens    int                             `json:"max_output_tokens,omitempty"`
 	ScopeProfile       *doctype.ScopeProfileConfig     `json:"scope_profile,omitempty"`
-	IRFacets           []string                        `json:"ir_facets"`
-	RepoIRFacets       []string                        `json:"repo_ir_facets,omitempty"`
-	ContextInputs      []string                        `json:"context_inputs,omitempty"`
 	ModuleDigestSource *doctype.ModuleDigestSourceSpec `json:"module_digest_source,omitempty"`
 	Slots              []doctype.SlotSpec              `json:"slots"`
 	VerifyPolicy       *doctype.VerifyPolicy           `json:"verify_policy,omitempty"`
@@ -265,11 +260,7 @@ func (s *DocTypeService) Create(ctx context.Context, req CreateDocTypeRequest, o
 		IsBuiltin:          false,
 		PreferredModel:     strings.TrimSpace(req.PreferredModel),
 		TimeoutSeconds:     req.TimeoutSeconds,
-		MaxOutputTokens:    req.MaxOutputTokens,
 		ScopeProfile:       req.ScopeProfile,
-		IRFacets:           req.IRFacets,
-		RepoIRFacets:       req.RepoIRFacets,
-		ContextInputs:      req.ContextInputs,
 		ModuleDigestSource: req.ModuleDigestSource,
 		Slots:              req.Slots,
 		VerifyPolicy:       req.VerifyPolicy,
@@ -614,33 +605,21 @@ func unmarshalSpecSlotMetas(raw datatypes.JSON) []drift.SpecSlotMeta {
 	}
 	out := make([]drift.SpecSlotMeta, 0, len(defs))
 	for _, sl := range defs {
-		instr := strings.TrimSpace(sl.Instruction)
-		if instr == "" {
-			instr = strings.TrimSpace(sl.InstructionHint)
-		}
 		out = append(out, drift.SpecSlotMeta{
 			SlotID:             sl.SlotID,
 			Title:              sl.Title,
 			Ownership:          sl.Ownership,
 			Required:           sl.Required,
 			MinChars:           sl.MinChars,
-			Instruction:        instr,
+			Instruction:        strings.TrimSpace(sl.Instruction),
 			AcceptanceCriteria: append([]string(nil), sl.AcceptanceCriteria...),
 			FocusGlobs:         append([]string(nil), sl.FocusGlobs...),
-			IRFacets:           sl.IRFacets,
-			InstructionHint:    sl.InstructionHint,
-			EnableSourceTools:  sl.EnableSourceTools,
-			MaxToolRounds:      sl.MaxToolRounds,
 		})
 	}
 	return out
 }
 
 func (s *DocTypeService) syncBundle(ctx context.Context, b *doctype.AssetBundle, operatorID *uint) (bool, error) {
-	irFacetsJSON, err := json.Marshal(b.Meta.IRFacets)
-	if err != nil {
-		return false, err
-	}
 	metaJSON, err := json.Marshal(b.Meta)
 	if err != nil {
 		return false, err
@@ -661,7 +640,6 @@ func (s *DocTypeService) syncBundle(ctx context.Context, b *doctype.AssetBundle,
 		IsActive:       b.Meta.IsActive,
 		PreferredModel: strings.TrimSpace(b.Meta.PreferredModel),
 		TimeoutSeconds: b.Meta.TimeoutSeconds,
-		IRFacetsJSON:   datatypes.JSON(irFacetsJSON),
 		UpdatedBy:      operatorID,
 	}
 
@@ -788,32 +766,21 @@ func buildDocTypeAuditSnapshot(d *DocTypeDetailVO) *DocTypeAuditSnapshot {
 func toModelSlotDefs(specs []doctype.SlotSpec) []models.SlotDefinition {
 	out := make([]models.SlotDefinition, 0, len(specs))
 	for _, sl := range specs {
-		instr := sl.EffectiveInstruction()
 		out = append(out, models.SlotDefinition{
 			SlotID:             sl.SlotID,
 			Title:              sl.Title,
 			Ownership:          sl.Ownership,
 			Required:           sl.Required,
 			MinChars:           sl.MinChars,
-			Instruction:        instr,
+			Instruction:        sl.EffectiveInstruction(),
 			AcceptanceCriteria: append([]string(nil), sl.AcceptanceCriteria...),
 			FocusGlobs:         append([]string(nil), sl.FocusGlobs...),
-			IRFacets:           sl.IRFacets,
-			TokenBudget:        sl.TokenBudget,
-			InstructionHint:    instr,
-			EnableSourceTools:  sl.EnableSourceTools,
-			MaxToolRounds:      sl.MaxToolRounds,
 		})
 	}
 	return out
 }
 
 func toDocTypeSummaryVO(dt *models.DocType, slotCount int, pubCount int64) DocTypeSummaryVO {
-	var facets []string
-	_ = json.Unmarshal(dt.IRFacetsJSON, &facets)
-	if facets == nil {
-		facets = []string{}
-	}
 	return DocTypeSummaryVO{
 		ID:                  dt.ID,
 		Slug:                dt.Slug,
@@ -825,7 +792,6 @@ func toDocTypeSummaryVO(dt *models.DocType, slotCount int, pubCount int64) DocTy
 		IsActive:            dt.IsActive,
 		PreferredModel:      dt.PreferredModel,
 		TimeoutSeconds:      dt.TimeoutSeconds,
-		IRFacets:            facets,
 		SlotCount:           slotCount,
 		LatestRevisionID:    dt.LatestRevisionID,
 		LatestRevisionNo:    dt.LatestRevisionNo,

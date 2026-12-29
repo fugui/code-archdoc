@@ -21,8 +21,7 @@ import (
 	"code-archdoc/handlers"
 	"code-archdoc/internal/testutil"
 	"code-archdoc/models"
-	"code-archdoc/pkg/codeir"
-	"code-archdoc/pkg/codeir/treesitter"
+	"code-archdoc/pkg/agent"
 	"code-archdoc/pkg/doctype"
 	"code-archdoc/pkg/llm"
 	"code-archdoc/pkg/publisher"
@@ -52,7 +51,7 @@ func testSHA256Hex(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func setupChatTestEnv(t *testing.T, llmBaseURL string) *chatTestEnv {
+func setupChatTestEnv(t *testing.T, runner agent.AgentRunner) *chatTestEnv {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	ctx := context.Background()
@@ -67,15 +66,10 @@ func setupChatTestEnv(t *testing.T, llmBaseURL string) *chatTestEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	facetStore, err := codeir.NewLocalFSFacetStore(filepath.Join(tmpDir, "ir_cache"), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
 	publishSink, err := publisher.NewLocalFSPublishSink(filepath.Join(tmpDir, "publish_dir"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	agg := codeir.NewAggregator(treesitter.DefaultExtractors()...)
 
 	masterStore := models.NewSharedMasterStore(db)
 	dtStore := models.NewDocTypeStore(db)
@@ -94,33 +88,31 @@ func setupChatTestEnv(t *testing.T, llmBaseURL string) *chatTestEnv {
 		t.Fatal(err)
 	}
 
-	// 配置默认 LLM 指向 Mock httptest.Server
 	cfg := models.LLMConfig{
-		Name:             "Chat-Mock-Qwen",
-		BaseURL:          llmBaseURL,
-		ModelName:        "mock-qwen-72b",
-		APIKey:           "sk-test-chat-key-12345678",
-		APIKeyMasked:     "sk-****5678",
-		TimeoutSeconds:   30,
-		MaxRetries:       0,
-		MaxTokensPerTask: 200000,
-		MaxFilesPerTask:  1000,
-		IsActive:         true,
-		IsDefault:        true,
+		Name:           "Chat-Mock-Qwen",
+		BaseURL:        "http://127.0.0.1:0/v1",
+		ModelName:      "mock-qwen-72b",
+		APIKey:         "sk-test-chat-key-12345678",
+		APIKeyMasked:   "sk-****5678",
+		TimeoutSeconds: 30,
+		MaxRetries:     0,
+		IsActive:       true,
+		IsDefault:      true,
 	}
 	if err := db.Create(&cfg).Error; err != nil {
 		t.Fatal(err)
 	}
 
-	snapSvc := services.NewSnapshotService(snapStore, facetStore, agg, nil, filepath.Join(tmpDir, "sandbox_dir"), 1024*1024)
+	snapSvc := services.NewSnapshotService(snapStore, nil, filepath.Join(tmpDir, "sandbox_dir"), 1024*1024)
 	reviewStore := models.NewReviewCommentStore(db)
 	revSvc := services.NewRevisionService(docStore, dtStore, masterStore, driftStore, snapSvc).
 		WithReviewHooks(chatStore, reviewStore)
-	previewSvc := services.NewSourcePreviewService(docStore, masterStore, nil, agg, filepath.Join(tmpDir, "sandbox_dir"))
+	previewSvc := services.NewSourcePreviewService(docStore, masterStore, nil, filepath.Join(tmpDir, "sandbox_dir"))
 	publishSvc := services.NewPublishService(docStore, dtStore, masterStore, govStore, publishSink)
 	llmClient := llm.NewClientWithOptions(&http.Client{}, 10*time.Millisecond)
 	chatSvc := services.NewChatService(chatStore, docStore, dtStore, docTypeSvc, govStore, revSvc, snapSvc, previewSvc, llmClient).
-		WithReviewCommentRepo(reviewStore)
+		WithReviewCommentRepo(reviewStore).
+		WithAgentRunner(runner)
 	reviewSvc := services.NewReviewCommentService(reviewStore, docStore)
 
 	commonAudit.Init(db)
@@ -282,48 +274,28 @@ func parseSSEStream(raw string) []parsedSSEEvent {
 }
 
 func TestSSEChatRefineStreamAndAcceptPreservesOtherSlots(t *testing.T) {
-	// 1. 启动本地 httptest.NewServer 模拟 OpenAI 流式 SSE 响应
-	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/chat/completions" {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		flusher, _ := w.(http.Flusher)
-
-		refinedJSON := `{"reply":"已为运行时并发章节补充锁粒度与读写锁说明。","markdown":"### 运行时并发与锁模型（精修版）\n\n采用分片互斥锁保护核心状态表，避免全局大锁争抢，并补充超时退避参数说明。","cited_anchors":[]}`
-		chunks := []string{refinedJSON[:50], refinedJSON[50:120], refinedJSON[120:]}
-		for _, ch := range chunks {
-			payload, _ := json.Marshal(map[string]any{
-				"model": "mock-qwen-72b",
-				"choices": []map[string]any{
-					{"delta": map[string]any{"content": ch}},
+	// 1. 注入模拟 OpenCode AgentRunner 返回结构化精修结果与用量统计
+	var chatRound atomic.Int32
+	runner := &stubHandlerAgentRunner{
+		health: agent.HealthStatus{Available: true, InstanceGen: 1},
+		chatTurnFn: func(_ context.Context, _ agent.ChatTurnRequest, _ agent.EventHandler) (*agent.ChatTurnResult, error) {
+			n := chatRound.Add(1)
+			ans := fmt.Sprintf(`{"reply":"已为运行时并发章节补充锁粒度与读写锁说明（第%d轮）。","slots":{"runtime_concurrency":{"markdown":"### 运行时并发与锁模型（精修版 #%d）\n\n采用分片互斥锁保护核心状态表，避免全局大锁争抢，并补充超时退避参数说明。","cited_anchors":[]}}}`, n, n)
+			return &agent.ChatTurnResult{
+				SessionID:   "ses-chat-1",
+				InstanceGen: 1,
+				PromptMsgID: fmt.Sprintf("msg-%d", n),
+				AnswerText:  ans,
+				Usage: agent.UsageSummary{
+					PromptTokens:       1250,
+					CachedPromptTokens: 800,
+					CompletionTokens:   240,
 				},
-			})
-			_, _ = fmt.Fprintf(w, "data: %s\n\n", string(payload))
-			if flusher != nil {
-				flusher.Flush()
-			}
-		}
-		usagePayload, _ := json.Marshal(map[string]any{
-			"model":   "mock-qwen-72b",
-			"choices": []any{},
-			"usage": map[string]any{
-				"prompt_tokens":     1250,
-				"completion_tokens": 240,
-				"prompt_tokens_details": map[string]any{
-					"cached_tokens": 800,
-				},
-			},
-		})
-		_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", string(usagePayload))
-		if flusher != nil {
-			flusher.Flush()
-		}
-	}))
-	defer mockLLM.Close()
+			}, nil
+		},
+	}
 
-	env := setupChatTestEnv(t, mockLLM.URL)
+	env := setupChatTestEnv(t, runner)
 	docURL := fmt.Sprintf("/api/documents/%d", env.doc.ID)
 
 	// 2. 普通无权用户调用返回 403
@@ -502,28 +474,26 @@ func TestSSEChatRefineClientAbortCancelsUpstream(t *testing.T) {
 	var upstreamCanceled atomic.Bool
 	upstreamDone := make(chan struct{})
 
-	// 模拟上游慢流 LLM，持续等待直到上游请求 ctx 被取消
-	slowLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer close(upstreamDone)
-		w.Header().Set("Content-Type", "text/event-stream")
-		flusher, _ := w.(http.Flusher)
-		_, _ = fmt.Fprint(w, "data: {\"model\":\"mock-slow\",\"choices\":[{\"delta\":{\"content\":\"开始生成...\"}}]}\n\n")
-		if flusher != nil {
-			flusher.Flush()
-		}
-		select {
-		case upstreamStarted <- struct{}{}:
-		default:
-		}
-		select {
-		case <-r.Context().Done():
-			upstreamCanceled.Store(true)
-		case <-time.After(10 * time.Second):
-		}
-	}))
-	defer slowLLM.Close()
+	// 模拟上游慢流 AgentRunner，持续等待直到上游请求 ctx 被取消
+	runner := &stubHandlerAgentRunner{
+		health: agent.HealthStatus{Available: true, InstanceGen: 1},
+		chatTurnFn: func(ctx context.Context, _ agent.ChatTurnRequest, _ agent.EventHandler) (*agent.ChatTurnResult, error) {
+			defer close(upstreamDone)
+			select {
+			case upstreamStarted <- struct{}{}:
+			default:
+			}
+			select {
+			case <-ctx.Done():
+				upstreamCanceled.Store(true)
+				return nil, agent.ErrInterrupted
+			case <-time.After(10 * time.Second):
+				return &agent.ChatTurnResult{SessionID: "ses-slow", InstanceGen: 1, AnswerText: "timeout"}, nil
+			}
+		},
+	}
 
-	env := setupChatTestEnv(t, slowLLM.URL)
+	env := setupChatTestEnv(t, runner)
 	apiServer := httptest.NewServer(env.router)
 	defer apiServer.Close()
 
@@ -588,33 +558,24 @@ func TestSSEChatRefineClientAbortCancelsUpstream(t *testing.T) {
 
 // TestHTTPReviewBatchApplyAndAsk 验证 /review-comments -> /chat/refine(review_batch & ask) -> /apply -> /proposal-items/:item_id/reject 端到端链路。
 func TestHTTPReviewBatchApplyAndAsk(t *testing.T) {
-	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		stream, _ := body["stream"].(bool)
-		if !stream {
-			resp, _ := json.Marshal(map[string]any{
-				"choices": []map[string]any{{
-					"message": map[string]any{
-						"content": `{"intent":"review_batch","summary":"批量精修","target_slots":[{"slot_id":"runtime_concurrency","action":"edit","comment_ids":[1]}]}`,
-					},
-				}},
-			})
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(resp)
-			return
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		payload, _ := json.Marshal(map[string]any{
-			"choices": []map[string]any{{
-				"delta": map[string]any{"content": llm.MarkerReply + "\n已根据批注调整并发描述。\n" + llm.MarkerPayloadJSON + "\n{\"reply\":\"说明\",\"markdown\":\"精修后第2节正文\"}"},
-			}},
-		})
-		_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", payload)
-	}))
-	defer mockLLM.Close()
+	runner := &stubHandlerAgentRunner{
+		health: agent.HealthStatus{Available: true, InstanceGen: 1},
+		chatTurnFn: func(_ context.Context, req agent.ChatTurnRequest, onEvent agent.EventHandler) (*agent.ChatTurnResult, error) {
+			if strings.Contains(req.Prompt, "Ask") {
+				if onEvent != nil {
+					onEvent(agent.AgentEvent{Type: "delta", DeltaText: "当前并发模型基于分片锁实现。"})
+				}
+				return &agent.ChatTurnResult{SessionID: "ses-ask", InstanceGen: 1, AnswerText: "当前并发模型基于分片锁实现。"}, nil
+			}
+			return &agent.ChatTurnResult{
+				SessionID:   "ses-batch",
+				InstanceGen: 1,
+				AnswerText:  `{"reply":"已根据批注调整并发描述。","slots":{"runtime_concurrency":{"markdown":"精修后第2节正文","cited_anchors":[]}}}`,
+			}, nil
+		},
+	}
 
-	env := setupChatTestEnv(t, mockLLM.URL)
+	env := setupChatTestEnv(t, runner)
 	docURL := fmt.Sprintf("/api/documents/%d", env.doc.ID)
 
 	// 1. 新建批注

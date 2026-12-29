@@ -25,6 +25,19 @@ import (
 	"gorm.io/datatypes"
 )
 
+type docTypeExecPlan struct {
+	slug           string
+	asset          *doctype.AssetBundle
+	revID          uint
+	existingDoc    *models.Document
+	priorCommitSHA string
+	priorOrdered   []models.DocumentSectionSnapshot
+	priorEvRows    []models.SectionEvidence
+	priorSections  map[string]models.DocumentSectionSnapshot
+	priorEvAnchors map[string][]models.EvidenceAnchor
+	reviewGuidance map[string][]string
+}
+
 // WithAgentRunner 注入 ADR-15 单常驻 OpenCode AgentRunner 防腐层及可选并发上限。
 func (o *GenerationOrchestrator) WithAgentRunner(runner agent.AgentRunner, maxConcurrency int) *GenerationOrchestrator {
 	o.agentRunner = runner
@@ -202,17 +215,17 @@ func (o *GenerationOrchestrator) prepareAgentWorkspace(
 	subdir string,
 	refName string,
 ) (repoRoot, viewDir, commitSHA string, rm *repomap.RepoMap, cleanup func(), err error) {
-	repoRoot, commitSHA, err = o.snapSvc.EnsureSandboxSynced(ctx, repo, refName)
-	if err != nil {
-		return "", "", "", nil, nil, err
-	}
 	modNames := o.collectActiveModuleSubdirs(dbCtx, repo.ID)
+	snapReady, snapErr := o.snapSvc.EnsureSnapshotWithModules(ctx, repo, subdir, refName, modNames)
+	if snapErr != nil {
+		return "", "", "", nil, nil, snapErr
+	}
+	repoRoot = snapReady.RepoRoot
+	rm = snapReady.RepoMap
+	if snapReady.Snapshot != nil {
+		commitSHA = snapReady.Snapshot.CommitSHA
+	}
 	lockErr := o.snapSvc.WithRepoReadLock(repo.ID, func() error {
-		var bErr error
-		rm, bErr = o.snapSvc.BuildRepoMapForScope(ctx, repoRoot, subdir, modNames)
-		if bErr != nil {
-			return bErr
-		}
 		var vErr error
 		viewDir, cleanup, vErr = o.snapSvc.ExportReadOnlySubmoduleView(ctx, repo.ID, repoRoot, commitSHA, subdir)
 		return vErr
@@ -241,7 +254,7 @@ func (o *GenerationOrchestrator) executeGenerateTaskWithAgentRunner(
 	operatorID uint,
 ) {
 	if o.agentRunner == nil {
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "ENGINE_UNAVAILABLE", "OpenCode 运行时未初始化或不可用", nil, 0)
+		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "ENGINE_UNAVAILABLE", "OpenCode 运行时未初始化或不可用")
 		return
 	}
 
@@ -258,13 +271,13 @@ func (o *GenerationOrchestrator) executeGenerateTaskWithAgentRunner(
 			o.markTaskCanceled(dbCtx, taskID, models.TaskStatusExtracting)
 			return
 		}
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "EXTRACT_FAILED", prepErr.Error(), nil, 0)
+		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "EXTRACT_FAILED", prepErr.Error())
 		return
 	}
 
 	snapRec, snapErr := o.ensureLightweightSnapshot(dbCtx, repo.ID, task.Subdirectory, task.RefName, commitSHA, rm)
 	if snapErr != nil {
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "SNAPSHOT_SAVE_FAILED", snapErr.Error(), nil, 0)
+		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "SNAPSHOT_SAVE_FAILED", snapErr.Error())
 		return
 	}
 	snapID := snapRec.ID
@@ -276,12 +289,12 @@ func (o *GenerationOrchestrator) executeGenerateTaskWithAgentRunner(
 	for _, slug := range slugs {
 		dtModel, dtRev, dtErr := o.docTypeRepo.GetBySlug(dbCtx, slug)
 		if dtErr != nil || dtModel == nil || dtRev == nil {
-			o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "DOC_TYPE_NOT_FOUND", fmt.Sprintf("加载文档类型 %s 失败", slug), nil, 0)
+			o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "DOC_TYPE_NOT_FOUND", fmt.Sprintf("加载文档类型 %s 失败", slug))
 			return
 		}
 		asset, loadErr := o.loadDocTypeAssetFromRevision(dtRev, slug)
 		if loadErr != nil {
-			o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "DOC_TYPE_INVALID", loadErr.Error(), nil, 0)
+			o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "DOC_TYPE_INVALID", loadErr.Error())
 			return
 		}
 		plan := &docTypeExecPlan{
@@ -353,7 +366,7 @@ func (o *GenerationOrchestrator) executeGenerateTaskWithAgentRunner(
 	for _, plan := range plans {
 		modelRef, mErr := o.buildAgentModelRef(dbCtx, plan.asset.Meta.PreferredModel)
 		if mErr != nil {
-			o.markTaskFailed(dbCtx, taskID, models.TaskStatusGenerating, "LLM_CONFIG_INVALID", mErr.Error(), nil, 0)
+			o.markTaskFailed(dbCtx, taskID, models.TaskStatusGenerating, "LLM_CONFIG_INVALID", mErr.Error())
 			return
 		}
 
@@ -397,7 +410,7 @@ func (o *GenerationOrchestrator) executeGenerateTaskWithAgentRunner(
 			slotTaskSlice = append(slotTaskSlice, st)
 		}
 		if err := o.taskRepo.CreateSlotTasks(dbCtx, slotTaskSlice); err != nil {
-			o.markTaskFailed(dbCtx, taskID, models.TaskStatusGenerating, "SLOT_CREATE_FAILED", err.Error(), nil, 0)
+			o.markTaskFailed(dbCtx, taskID, models.TaskStatusGenerating, "SLOT_CREATE_FAILED", err.Error())
 			return
 		}
 		slotTaskByID := make(map[string]*models.GenSlotTask, len(slotTaskSlice))
@@ -550,9 +563,17 @@ func (o *GenerationOrchestrator) executeGenerateTaskWithAgentRunner(
 			return
 		}
 
-		if runErr != nil && len(completedMap) == 0 {
-			o.markTaskFailed(dbCtx, taskID, models.TaskStatusGenerating, errCode, runErr.Error(), nil, 0)
-			o.EventHub().Publish(TaskEventVO{TaskID: taskID, Type: "failed", Summary: runErr.Error(), Timestamp: time.Now()})
+		if len(completedMap) == 0 && (runErr != nil || len(promptSlots) > 0) {
+			failCode := errCode
+			failMsg := ""
+			if runErr != nil {
+				failMsg = runErr.Error()
+			} else {
+				failCode = "ALL_SLOTS_FAILED"
+				failMsg = "所有章节槽位均未生成成功，请重试"
+			}
+			o.markTaskFailed(dbCtx, taskID, models.TaskStatusGenerating, failCode, failMsg)
+			o.EventHub().Publish(TaskEventVO{TaskID: taskID, Type: "failed", Summary: failMsg, Timestamp: time.Now()})
 			return
 		}
 
@@ -568,7 +589,7 @@ func (o *GenerationOrchestrator) executeGenerateTaskWithAgentRunner(
 			viewDir, repoRoot, rm, moduleDigestsV2, plan, completedMap, refSnaps, models.RevSourceAIGenerate, nil, nil, operatorID,
 		)
 		if pErr != nil {
-			o.markTaskFailed(dbCtx, taskID, models.TaskStatusVerifying, "PERSIST_FAILED", pErr.Error(), nil, 0)
+			o.markTaskFailed(dbCtx, taskID, models.TaskStatusVerifying, "PERSIST_FAILED", pErr.Error())
 			o.EventHub().Publish(TaskEventVO{TaskID: taskID, Type: "failed", Summary: pErr.Error(), Timestamp: time.Now()})
 			return
 		}
@@ -579,7 +600,7 @@ func (o *GenerationOrchestrator) executeGenerateTaskWithAgentRunner(
 
 		if runErr != nil {
 			// 超时/部分失败：已完成槽位已持久化落盘，任务收口为 failed
-			o.markTaskFailed(dbCtx, taskID, models.TaskStatusVerifying, errCode, runErr.Error(), nil, 0)
+			o.markTaskFailed(dbCtx, taskID, models.TaskStatusVerifying, errCode, runErr.Error())
 			o.EventHub().Publish(TaskEventVO{TaskID: taskID, Type: "failed", Summary: runErr.Error(), Timestamp: time.Now()})
 			return
 		}
@@ -611,7 +632,7 @@ func (o *GenerationOrchestrator) executeIncrementalRefreshWithAgentRunner(
 	operatorID uint,
 ) {
 	if o.agentRunner == nil {
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "ENGINE_UNAVAILABLE", "OpenCode 运行时未初始化或不可用", nil, 0)
+		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "ENGINE_UNAVAILABLE", "OpenCode 运行时未初始化或不可用")
 		return
 	}
 
@@ -620,16 +641,16 @@ func (o *GenerationOrchestrator) executeIncrementalRefreshWithAgentRunner(
 
 	latestDoc, err := o.docRepo.GetByID(dbCtx, doc.ID)
 	if err != nil {
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "DOC_NOT_FOUND", err.Error(), nil, 0)
+		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "DOC_NOT_FOUND", err.Error())
 		return
 	}
 	if latestDoc.CurrentRevisionNo <= 0 {
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "DOC_NO_REVISION", "目标文档尚无基础修订", nil, 0)
+		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "DOC_NO_REVISION", "目标文档尚无基础修订")
 		return
 	}
 	prevRev, prevEvs, err := o.docRepo.GetRevisionWithSections(dbCtx, latestDoc.ID, latestDoc.CurrentRevisionNo)
 	if err != nil {
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "REV_NOT_FOUND", err.Error(), nil, 0)
+		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "REV_NOT_FOUND", err.Error())
 		return
 	}
 
@@ -646,13 +667,13 @@ func (o *GenerationOrchestrator) executeIncrementalRefreshWithAgentRunner(
 			o.markTaskCanceled(dbCtx, taskID, models.TaskStatusExtracting)
 			return
 		}
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "EXTRACT_FAILED", prepErr.Error(), nil, 0)
+		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "EXTRACT_FAILED", prepErr.Error())
 		return
 	}
 
 	snapRec, snapErr := o.ensureLightweightSnapshot(dbCtx, repo.ID, latestDoc.Subdirectory, latestDoc.RefName, commitSHA, rm)
 	if snapErr != nil {
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "SNAPSHOT_SAVE_FAILED", snapErr.Error(), nil, 0)
+		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "SNAPSHOT_SAVE_FAILED", snapErr.Error())
 		return
 	}
 	snapID := snapRec.ID
@@ -661,12 +682,12 @@ func (o *GenerationOrchestrator) executeIncrementalRefreshWithAgentRunner(
 
 	dtModel, dtRev, dtErr := o.docTypeRepo.GetBySlug(dbCtx, latestDoc.DocTypeSlug)
 	if dtErr != nil || dtModel == nil || dtRev == nil {
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "DOC_TYPE_NOT_FOUND", "加载文档类型修订失败", nil, 0)
+		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "DOC_TYPE_NOT_FOUND", "加载文档类型修订失败")
 		return
 	}
 	asset, loadErr := o.loadDocTypeAssetFromRevision(dtRev, latestDoc.DocTypeSlug)
 	if loadErr != nil {
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "DOC_TYPE_INVALID", loadErr.Error(), nil, 0)
+		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "DOC_TYPE_INVALID", loadErr.Error())
 		return
 	}
 
@@ -701,7 +722,7 @@ func (o *GenerationOrchestrator) executeIncrementalRefreshWithAgentRunner(
 
 	modelRef, mErr := o.buildAgentModelRef(dbCtx, asset.Meta.PreferredModel)
 	if mErr != nil {
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "LLM_CONFIG_INVALID", mErr.Error(), nil, 0)
+		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "LLM_CONFIG_INVALID", mErr.Error())
 		return
 	}
 
@@ -854,7 +875,7 @@ func (o *GenerationOrchestrator) executeIncrementalRefreshWithAgentRunner(
 		return
 	}
 	if runErr != nil && (docRes == nil || len(docRes.Slots) == 0) {
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusGenerating, errCode, runErr.Error(), nil, 0)
+		o.markTaskFailed(dbCtx, taskID, models.TaskStatusGenerating, errCode, runErr.Error())
 		return
 	}
 
@@ -874,12 +895,12 @@ func (o *GenerationOrchestrator) executeIncrementalRefreshWithAgentRunner(
 		viewDir, repoRoot, rm, moduleDigestsV2, plan, generated, refSnaps,
 		models.RevSourceIncrementalRefresh, targetSet, driftedLockedSlots, operatorID,
 	); pErr != nil {
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusVerifying, "PERSIST_FAILED", pErr.Error(), nil, 0)
+		o.markTaskFailed(dbCtx, taskID, models.TaskStatusVerifying, "PERSIST_FAILED", pErr.Error())
 		return
 	}
 
 	if runErr != nil {
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusVerifying, errCode, runErr.Error(), nil, 0)
+		o.markTaskFailed(dbCtx, taskID, models.TaskStatusVerifying, errCode, runErr.Error())
 		return
 	}
 
@@ -1077,26 +1098,22 @@ func (o *GenerationOrchestrator) executeSingleSlotRetryWithAgentRunner(
 	slotTask.DocumentID = &docID
 	_ = o.taskRepo.UpdateSlotTask(dbCtx, slotTask)
 
-	// 若主任务此前因全败/部分失败置为 failed，检查是否全部槽位已恢复完成并收敛至 ready
-	if task.Status == models.TaskStatusFailed {
-		_, allSlots, gErr := o.taskRepo.GetTaskWithSlots(dbCtx, task.ID)
-		if gErr == nil {
-			allOK := true
-			for _, s := range allSlots {
-				if s.Status != models.SlotTaskCompleted && s.Status != models.SlotTaskSkippedLocked {
-					allOK = false
-					break
-				}
-			}
-			if allOK {
-				_ = o.taskRepo.RecoverFailedTaskToReady(dbCtx, task.ID, map[string]any{
-					"progress_percent": 100,
-					"error_code":       "",
-					"error_message":    "",
-					"finished_at":      time.Now(),
-				})
+	// 回填同一 DocType 兄弟槽位的 DocumentID，并若主任务此前因全败/部分失败置为 failed，则立即收敛为 ready（对齐原单槽位恢复契约）
+	if _, allSlots, gErr := o.taskRepo.GetTaskWithSlots(dbCtx, task.ID); gErr == nil {
+		for i := range allSlots {
+			if allSlots[i].DocTypeSlug == plan.slug && (allSlots[i].DocumentID == nil || *allSlots[i].DocumentID == 0) {
+				allSlots[i].DocumentID = &docID
+				_ = o.taskRepo.UpdateSlotTask(dbCtx, &allSlots[i])
 			}
 		}
+	}
+	if task.Status == models.TaskStatusFailed {
+		_ = o.taskRepo.RecoverFailedTaskToReady(dbCtx, task.ID, map[string]any{
+			"progress_percent": 100,
+			"error_code":       "",
+			"error_message":    "",
+			"finished_at":      time.Now(),
+		})
 	}
 }
 
@@ -1519,20 +1536,7 @@ func assembleDocumentMarkdown(templateMD string, sections []models.DocumentSecti
 }
 
 func toVerifierRefDocSpecs(snaps []models.TaskReferenceDocSnapshot) []verifier.RefDocSpec {
-	if len(snaps) == 0 {
-		return nil
-	}
-	out := make([]verifier.RefDocSpec, 0, len(snaps))
-	for _, s := range snaps {
-		out = append(out, verifier.RefDocSpec{
-			DocID:         s.DocID,
-			Title:         s.Title,
-			VersionNo:     s.VersionNo,
-			ScopeLevel:    s.ScopeLevel,
-			DeclaredTerms: append([]string(nil), s.DeclaredTerms...),
-		})
-	}
-	return out
+	return snapshotsToVerifierSpecs(snaps)
 }
 
 func extractHistoricalRefDocSpecs(evRows []models.SectionEvidence) []verifier.RefDocSpec {

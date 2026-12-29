@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,11 +17,9 @@ import (
 	"code-archdoc/handlers"
 	"code-archdoc/internal/testutil"
 	"code-archdoc/models"
-	"code-archdoc/pkg/codeir"
-	"code-archdoc/pkg/codeir/treesitter"
 	"code-archdoc/pkg/doctype"
-	"code-archdoc/pkg/llm"
 	"code-archdoc/pkg/publisher"
+	"code-archdoc/pkg/repomap"
 	"code-archdoc/services"
 	commonAudit "code-common/backend/audit"
 
@@ -66,7 +63,6 @@ func setupM8TestEnv(t *testing.T) *m8TestEnv {
 	tmpRoot := t.TempDir()
 	fixtureRoot := filepath.Join(tmpRoot, "monorepo_fixture")
 	docTypesDir := filepath.Join(tmpRoot, "doc_types")
-	irCacheDir := filepath.Join(tmpRoot, "ir_cache")
 	sandboxDir := filepath.Join(tmpRoot, "sandbox_dir")
 	publishDir := filepath.Join(tmpRoot, "publish_dir")
 
@@ -100,16 +96,11 @@ func setupM8TestEnv(t *testing.T) *m8TestEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	facetStore, err := codeir.NewLocalFSFacetStore(irCacheDir, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
 	publishSink, err := publisher.NewLocalFSPublishSink(publishDir)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	agg := codeir.NewAggregator(treesitter.DefaultExtractors()...)
 	gitSyncer := &countingGitSyncer{
 		fixtureDir: fixtureRoot,
 		commitSHA:  "c1c2c3c4c5c6c7c8c9c0c1c2c3c4c5c6c7c8c9c0",
@@ -145,15 +136,14 @@ func setupM8TestEnv(t *testing.T) *m8TestEnv {
 	})
 	scheduler.Start(bgCtx)
 
-	snapSvc := services.NewSnapshotService(snapStore, facetStore, agg, gitSyncer, sandboxDir, 1048576).
+	snapSvc := services.NewSnapshotService(snapStore, gitSyncer, sandboxDir, 1048576).
 		WithLeaseManager(leaseMgr)
-	llmClient := llm.NewClientWithOptions(&http.Client{Timeout: 10 * time.Second}, 10*time.Millisecond)
 	genSvc := services.NewGenerationOrchestrator(
-		masterStore, docTypeStore, docTypeSvc, snapSvc, taskStore, docStore, govStore, llmClient, 2,
-	).WithGovernance(leaseMgr, scheduler)
+		masterStore, docTypeStore, docTypeSvc, snapSvc, taskStore, docStore, govStore, 2,
+	).WithGovernance(leaseMgr, scheduler).WithAgentRunner(newDefaultStubAgentRunner(), 2)
 
 	driftSvc := services.NewDriftOrchestrator(
-		masterStore, docStore, docTypeStore, docTypeSvc, driftStore, rbacSvc, genSvc, agg, leaseMgr, sandboxDir, 15,
+		masterStore, docStore, docTypeStore, docTypeSvc, driftStore, rbacSvc, genSvc, leaseMgr, sandboxDir, 15,
 	).WithSnapshotService(snapSvc).WithModuleRepo(moduleStore)
 
 	publishSvc := services.NewPublishService(docStore, docTypeStore, masterStore, govStore, publishSink).
@@ -162,13 +152,13 @@ func setupM8TestEnv(t *testing.T) *m8TestEnv {
 	moduleSvc := services.NewModuleService(
 		masterStore, moduleStore, docStore, docTypeStore, taskStore, driftStore, snapSvc, publishSvc, driftSvc,
 	)
-	snapSvc.WithOnBaseExtracted(func(ctx context.Context, repoID uint, commitSHA string, tree *codeir.TreeFacet) {
-		_ = moduleSvc.SyncModulesFromTree(ctx, repoID, commitSHA, tree)
+	snapSvc.WithOnBaseExtracted(func(ctx context.Context, repoID uint, commitSHA string, rm *repomap.RepoMap) {
+		_ = moduleSvc.SyncModulesFromRepoMap(ctx, repoID, commitSHA, rm)
 	})
 	genSvc.WithModuleGovernance(moduleStore, moduleSvc, rbacSvc)
 
 	revSvc := services.NewRevisionService(docStore, docTypeStore, masterStore, driftStore, snapSvc)
-	previewSvc := services.NewSourcePreviewService(docStore, masterStore, gitSyncer, agg, sandboxDir).
+	previewSvc := services.NewSourcePreviewService(docStore, masterStore, gitSyncer, sandboxDir).
 		WithLeaseManager(leaseMgr).WithSnapshotService(snapSvc)
 
 	_ = commonAudit.Close(context.Background())
@@ -252,17 +242,15 @@ func setupM8TestEnv(t *testing.T) *m8TestEnv {
 func configureM8MockLLM(t *testing.T, env *m8TestEnv, baseURL string) {
 	t.Helper()
 	cfg := models.LLMConfig{
-		Name:             "M8-Mock-Model",
-		BaseURL:          baseURL,
-		ModelName:        "mock-deepseek-v3",
-		APIKey:           "sk-m8-mock-key-0000",
-		APIKeyMasked:     "sk-****0000",
-		TimeoutSeconds:   30,
-		MaxRetries:       0,
-		MaxTokensPerTask: 500000,
-		MaxFilesPerTask:  5000,
-		IsActive:         true,
-		IsDefault:        true,
+		Name:           "M8-Mock-Model",
+		BaseURL:        baseURL,
+		ModelName:      "mock-deepseek-v3",
+		APIKey:         "sk-m8-mock-key-0000",
+		APIKeyMasked:   "sk-****0000",
+		TimeoutSeconds: 30,
+		MaxRetries:     0,
+		IsActive:       true,
+		IsDefault:      true,
 	}
 	if err := env.db.Create(&cfg).Error; err != nil {
 		t.Fatal(err)
@@ -534,28 +522,7 @@ func TestModuleDiscoveryLifecycleAndMigrate(t *testing.T) {
 // 4. 批量父任务取消级联终止未完成子任务。
 func TestBatchGenerateRBACBudgetTwoStageAndCancel(t *testing.T) {
 	env := setupM8TestEnv(t)
-
-	var llmCalls atomic.Int32
-	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var payload struct {
-			Messages []llm.Message `json:"messages"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&payload)
-		userMsg := ""
-		if len(payload.Messages) >= 2 {
-			userMsg = payload.Messages[1].Content
-		}
-		llmCalls.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		if strings.Contains(userMsg, "repo_structure_for_glossary") {
-			_, _ = w.Write([]byte(`{"model":"mock-fast","choices":[{"message":{"content":"{\"module_summaries\":[{\"path\":\"order\",\"summary\":\"订单模块\"}],\"terms\":[]}"}}]}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"model":"mock-fast","choices":[{"message":{"content":"{\"markdown\":\"模块章节内容\",\"cited_anchors\":[]}"}}]}`))
-	}))
-	defer mockLLM.Close()
-
-	configureM8MockLLM(t, env, mockLLM.URL)
+	configureM8MockLLM(t, env, "http://127.0.0.1:0/v1")
 
 	// 1. 子目录负责人（仅拥有 order）尝试批量生成 ["order", "common"] 或 include_repo_scope=true -> 403 FORBIDDEN 且零任务落库
 	forbBody, _ := json.Marshal(map[string]any{
@@ -578,38 +545,13 @@ func TestBatchGenerateRBACBudgetTwoStageAndCancel(t *testing.T) {
 		t.Fatalf("越权批量请求被拒绝时必须零任务落库，实际 taskCount=%d", taskCount)
 	}
 
-	// 2. ADR-15：已移除 BATCH_TOKEN_BUDGET_EXCEEDED 业务配额拒单，即使设置极小批量上限，两阶段批量生成仍正常执行至 ready
-	env.genSvc.WithBatchBudgetLimit(100)
+	// 2. ADR-15：已废除批量配额拒单，两阶段批量生成（common + order -> 整仓 ""）在 MaxUserConcurrency=1 下无死锁完成
 	budgetBody, _ := json.Marshal(map[string]any{
 		"repo_id":            env.repo.ID,
 		"subdirectories":     []string{"common", "order"},
 		"include_repo_scope": true,
 		"doc_types":          []string{"code-walkthrough"},
 	})
-	reqBudget := httptest.NewRequest(http.MethodPost, "/api/tasks/generate-batch", bytes.NewReader(budgetBody))
-	reqBudget.Header.Set("Authorization", "Bearer "+env.ownerTok)
-	reqBudget.Header.Set("Content-Type", "application/json")
-	recBudget := httptest.NewRecorder()
-	env.router.ServeHTTP(recBudget, reqBudget)
-	if recBudget.Code != http.StatusAccepted {
-		t.Fatalf("提交批量任务期望 202，实际 %d %s", recBudget.Code, recBudget.Body.String())
-	}
-	var budgetParent services.GenTaskDetailVO
-	_ = json.Unmarshal(recBudget.Body.Bytes(), &budgetParent)
-
-	env.genSvc.WaitAll()
-
-	budgetDetail, err := env.genSvc.GetTaskDetail(context.Background(), budgetParent.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if budgetDetail.Status != models.TaskStatusReady || budgetDetail.ErrorCode == "BATCH_TOKEN_BUDGET_EXCEEDED" {
-		t.Fatalf("ADR-15 废除批量配额拒单后任务应正常 ready，实际=%+v", budgetDetail)
-	}
-	_ = llmCalls.Load()
-
-	// 3. 验证两阶段批量生成（common + order -> 整仓 ""）在 MaxUserConcurrency=1 下无死锁完成
-	env.genSvc.WithBatchBudgetLimit(1000000)
 	reqOK := httptest.NewRequest(http.MethodPost, "/api/tasks/generate-batch", bytes.NewReader(budgetBody))
 	reqOK.Header.Set("Authorization", "Bearer "+env.ownerTok)
 	reqOK.Header.Set("Content-Type", "application/json")
@@ -711,31 +653,11 @@ func TestRepoCoverageActiveModuleCountAndScanned(t *testing.T) {
 	}
 }
 
-// T-ADR08-05：批量拆单验证（2 模块 × 2 DocType + 整仓 = 6 个单文档子任务，ModuleBreakdown 保持 3 个范围条目）
+// T-ADR08-05：批量拆单验证（2 模块 × 2 DocType + 整仓 = 6 个单文档子任务）
 func TestBatchGenerateSplitsPerModuleAndDocType(t *testing.T) {
 	env := setupM8TestEnv(t)
+	configureM8MockLLM(t, env, "http://127.0.0.1:0/v1")
 
-	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var payload struct {
-			Messages []llm.Message `json:"messages"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&payload)
-		userMsg := ""
-		if len(payload.Messages) >= 2 {
-			userMsg = payload.Messages[1].Content
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if strings.Contains(userMsg, "repo_structure_for_glossary") {
-			_, _ = w.Write([]byte(`{"model":"mock-fast","choices":[{"message":{"content":"{\"module_summaries\":[{\"path\":\"order\",\"summary\":\"订单\"},{\"path\":\"common\",\"summary\":\"公共\"}],\"terms\":[]}"}}]}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"model":"mock-fast","choices":[{"message":{"content":"{\"markdown\":\"模块章节内容\",\"cited_anchors\":[]}"}}]}`))
-	}))
-	defer mockLLM.Close()
-	configureM8MockLLM(t, env, mockLLM.URL)
-
-	// 1. ADR-15：已废除批量配额拒单，即使设置极小批量上限也不再熔断；验证准确创建 2×2 + 2 = 6 个单文档子任务（每条 len(doc_types)==1）且全部就绪
-	env.genSvc.WithBatchBudgetLimit(100)
 	bodyBytes, _ := json.Marshal(map[string]any{
 		"repo_id":            env.repo.ID,
 		"subdirectories":     []string{"common", "order"},

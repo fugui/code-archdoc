@@ -20,11 +20,9 @@ import (
 	"code-archdoc/handlers"
 	"code-archdoc/internal/testutil"
 	"code-archdoc/models"
-	"code-archdoc/pkg/codeir"
-	"code-archdoc/pkg/codeir/treesitter"
 	"code-archdoc/pkg/doctype"
-	"code-archdoc/pkg/llm"
 	"code-archdoc/pkg/publisher"
+	"code-archdoc/pkg/repomap"
 	"code-archdoc/services"
 	commonAudit "code-common/backend/audit"
 	"code-common/backend/gitsync"
@@ -166,15 +164,10 @@ func setupBranchTestEnv(t *testing.T) *branchTestEnv {
 	bareDir, mainSHA, featSHA := createMultiBranchBareRepo(t)
 	tmpRoot := t.TempDir()
 	docTypesDir := filepath.Join(tmpRoot, "doc_types")
-	irCacheDir := filepath.Join(tmpRoot, "ir_cache")
 	sandboxDir := filepath.Join(tmpRoot, "sandbox")
 	publishDir := filepath.Join(tmpRoot, "publish")
 
 	reg, err := doctype.NewRegistry(docTypesDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	facetStore, err := codeir.NewLocalFSFacetStore(irCacheDir, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,22 +205,16 @@ func setupBranchTestEnv(t *testing.T) *branchTestEnv {
 	})
 	scheduler.Start(bgCtx)
 
-	agg := codeir.NewAggregator(treesitter.DefaultExtractors()...)
 	// 使用真实 DefaultGitSyncer 对接 file:// bare 仓库，完整验证 gitsync 浅克隆换分支语义
-	snapSvc := services.NewSnapshotService(snapStore, facetStore, agg, services.DefaultGitSyncer{}, sandboxDir, 1048576).
+	snapSvc := services.NewSnapshotService(snapStore, services.DefaultGitSyncer{}, sandboxDir, 1048576).
 		WithLeaseManager(leaseMgr)
 
-	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"model":"mock-fast","choices":[{"message":{"content":"{\"markdown\":\"分支生成内容\",\"cited_anchors\":[]}"}}]}`))
-	}))
-	llmClient := llm.NewClientWithOptions(&http.Client{Timeout: 5 * time.Second}, 10*time.Millisecond)
 	genSvc := services.NewGenerationOrchestrator(
-		masterStore, docTypeStore, docTypeSvc, snapSvc, taskStore, docStore, govStore, llmClient, 2,
-	).WithGovernance(leaseMgr, scheduler)
+		masterStore, docTypeStore, docTypeSvc, snapSvc, taskStore, docStore, govStore, 2,
+	).WithGovernance(leaseMgr, scheduler).WithAgentRunner(newDefaultStubAgentRunner(), 2)
 
 	driftSvc := services.NewDriftOrchestrator(
-		masterStore, docStore, docTypeStore, docTypeSvc, driftStore, rbacSvc, genSvc, agg, leaseMgr, sandboxDir, 15,
+		masterStore, docStore, docTypeStore, docTypeSvc, driftStore, rbacSvc, genSvc, leaseMgr, sandboxDir, 15,
 	).WithSnapshotService(snapSvc).WithModuleRepo(moduleStore)
 
 	publishSvc := services.NewPublishService(docStore, docTypeStore, masterStore, govStore, publishSink).
@@ -236,8 +223,8 @@ func setupBranchTestEnv(t *testing.T) *branchTestEnv {
 	moduleSvc := services.NewModuleService(
 		masterStore, moduleStore, docStore, docTypeStore, taskStore, driftStore, snapSvc, publishSvc, driftSvc,
 	)
-	snapSvc.WithOnBaseExtracted(func(ctx context.Context, repoID uint, commitSHA string, tree *codeir.TreeFacet) {
-		_ = moduleSvc.SyncModulesFromTree(ctx, repoID, commitSHA, tree)
+	snapSvc.WithOnBaseExtracted(func(ctx context.Context, repoID uint, commitSHA string, rm *repomap.RepoMap) {
+		_ = moduleSvc.SyncModulesFromRepoMap(ctx, repoID, commitSHA, rm)
 	})
 	genSvc.WithModuleGovernance(moduleStore, moduleSvc, rbacSvc)
 
@@ -245,7 +232,7 @@ func setupBranchTestEnv(t *testing.T) *branchTestEnv {
 	branchSvc := services.NewBranchService(masterStore, moduleStore, docStore, taskStore, driftStore, driftSvc, fetcher)
 
 	revSvc := services.NewRevisionService(docStore, docTypeStore, masterStore, driftStore, snapSvc)
-	previewSvc := services.NewSourcePreviewService(docStore, masterStore, services.DefaultGitSyncer{}, agg, sandboxDir).
+	previewSvc := services.NewSourcePreviewService(docStore, masterStore, services.DefaultGitSyncer{}, sandboxDir).
 		WithLeaseManager(leaseMgr).WithSnapshotService(snapSvc)
 
 	_ = commonAudit.Close(context.Background())
@@ -260,21 +247,18 @@ func setupBranchTestEnv(t *testing.T) *branchTestEnv {
 		scheduler.Stop()
 		genSvc.WaitAll()
 		_ = commonAudit.Close(context.Background())
-		mockLLM.Close()
 	})
 
 	llmCfg := models.LLMConfig{
-		Name:             "M13-Mock-LLM",
-		BaseURL:          mockLLM.URL,
-		ModelName:        "mock-branch-model",
-		APIKey:           "sk-m13-mock-0000",
-		APIKeyMasked:     "sk-****0000",
-		TimeoutSeconds:   15,
-		MaxRetries:       0,
-		MaxTokensPerTask: 500000,
-		MaxFilesPerTask:  5000,
-		IsActive:         true,
-		IsDefault:        true,
+		Name:           "M13-Mock-LLM",
+		BaseURL:        "http://127.0.0.1:0/v1",
+		ModelName:      "mock-branch-model",
+		APIKey:         "sk-m13-mock-0000",
+		APIKeyMasked:   "sk-****0000",
+		TimeoutSeconds: 15,
+		MaxRetries:     0,
+		IsActive:       true,
+		IsDefault:      true,
 	}
 	if err := db.Create(&llmCfg).Error; err != nil {
 		t.Fatal(err)

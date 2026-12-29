@@ -31,7 +31,6 @@ const (
 	ErrCodeInlineBase64Image     = "INLINE_BASE64_IMAGE"
 	ErrCodeSecretDetected        = "SECRET_DETECTED"
 	ErrCodeSecretConfirmRequired = "SECRET_CONFIRM_REQUIRED"
-	ErrCodeTokenBudgetExceeded   = "TOKEN_BUDGET_EXCEEDED"
 
 	// ADR-12 Phase 1（M18）作用域文档仓与双轨凭据错误码
 	ErrCodeDocRepoNotConfigured = "DOC_REPO_NOT_CONFIGURED"

@@ -647,8 +647,5 @@ func cloneSlotSpec(sl SlotSpec) SlotSpec {
 	if len(sl.FocusGlobs) > 0 {
 		cp.FocusGlobs = append([]string(nil), sl.FocusGlobs...)
 	}
-	if len(sl.IRFacets) > 0 {
-		cp.IRFacets = append([]string(nil), sl.IRFacets...)
-	}
 	return cp
 }

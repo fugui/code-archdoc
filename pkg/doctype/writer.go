@@ -321,9 +321,6 @@ func mergeExtraFields(existing, incoming map[string]json.RawMessage) map[string]
 
 func cloneMeta(m Meta) Meta {
 	cp := m
-	if len(m.IRFacets) > 0 {
-		cp.IRFacets = append([]string(nil), m.IRFacets...)
-	}
 	if len(m.Slots) > 0 {
 		cp.Slots = make([]SlotSpec, len(m.Slots))
 		for i, sl := range m.Slots {

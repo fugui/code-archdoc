@@ -11,7 +11,7 @@ import (
 
 	"code-archdoc/config"
 	"code-archdoc/models"
-	"code-archdoc/pkg/codeir"
+	"code-archdoc/pkg/repomap"
 	"code-archdoc/pkg/sandbox"
 
 	"gorm.io/datatypes"
@@ -263,7 +263,7 @@ func (s *ModuleService) RefreshModules(ctx context.Context, repoID uint) (*Refre
 	if err != nil {
 		return nil, err
 	}
-	if err := s.SyncModulesFromTree(ctx, repoID, snapReady.Snapshot.CommitSHA, &snapReady.IR.Tree); err != nil {
+	if err := s.SyncModulesFromRepoMap(ctx, repoID, snapReady.Snapshot.CommitSHA, snapReady.RepoMap); err != nil {
 		return nil, err
 	}
 
@@ -289,9 +289,9 @@ func (s *ModuleService) RefreshModules(ctx context.Context, repoID uint) (*Refre
 	}, nil
 }
 
-// SyncModulesFromTree 基于已提取的全仓 TreeFacet 执行确定性模块发现并回写 archdoc_repo_modules。
-func (s *ModuleService) SyncModulesFromTree(ctx context.Context, repoID uint, commitSHA string, tree *codeir.TreeFacet) error {
-	if s == nil || s.moduleRepo == nil || tree == nil {
+// SyncModulesFromRepoMap 基于纯 Go RepoMap 执行确定性模块发现并回写 archdoc_repo_modules（ADR-15）。
+func (s *ModuleService) SyncModulesFromRepoMap(ctx context.Context, repoID uint, commitSHA string, rm *repomap.RepoMap) error {
+	if s == nil || s.moduleRepo == nil || rm == nil {
 		return nil
 	}
 	policyVO, err := s.loadEffectivePolicyVO(ctx, repoID)
@@ -303,14 +303,14 @@ func (s *ModuleService) SyncModulesFromTree(ctx context.Context, repoID uint, co
 		return err
 	}
 
-	archScopes := make([]codeir.ArchElementScope, 0, len(elems))
+	archScopes := make([]repomap.ArchElementScope, 0, len(elems))
 	for _, el := range elems {
-		archScopes = append(archScopes, codeir.ArchElementScope{
+		archScopes = append(archScopes, repomap.ArchElementScope{
 			ID:           el.ID,
 			Subdirectory: el.Subdirectory,
 		})
 	}
-	discovered := codeir.DiscoverModules(tree, codeir.ModuleDiscoveryPolicy{
+	discovered := repomap.DiscoverModules(rm.Files, repomap.ModuleDiscoveryPolicy{
 		Strategy:          policyVO.Strategy,
 		ExcludeGlobs:      policyVO.ExcludeGlobs,
 		MinEffectiveFiles: policyVO.MinEffectiveFiles,

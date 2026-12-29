@@ -19,8 +19,6 @@ type LLMConfig struct {
 	APIKeyMasked       string     `gorm:"size:64;not null;default:''" json:"api_key_masked"`
 	TimeoutSeconds     int        `gorm:"default:180;not null" json:"timeout_seconds"`
 	MaxRetries         int        `gorm:"default:3;not null" json:"max_retries"`
-	MaxTokensPerTask   int        `gorm:"default:200000;not null" json:"max_tokens_per_task"`
-	MaxFilesPerTask    int        `gorm:"default:2000;not null" json:"max_files_per_task"`
 	IsActive           bool       `gorm:"default:true;not null" json:"is_active"`
 	IsDefault          bool       `gorm:"default:false;not null;index" json:"is_default"`
 	LastProbeStatus    string     `gorm:"size:20;default:'unknown'" json:"last_probe_status"`

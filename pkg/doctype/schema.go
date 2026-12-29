@@ -108,13 +108,6 @@ type SlotSpec struct {
 	Instruction        string   `json:"instruction,omitempty"`
 	AcceptanceCriteria []string `json:"acceptance_criteria,omitempty"`
 	FocusGlobs         []string `json:"focus_globs,omitempty"`
-
-	// Deprecated(ADR-15): 仅作 Wave A~B2 过渡期编译兼容占位，不参与 v2 JSON 序列化，Wave B3 彻底删除。
-	IRFacets          []string `json:"-"`
-	TokenBudget       int      `json:"-"`
-	InstructionHint   string   `json:"-"`
-	EnableSourceTools bool     `json:"-"`
-	MaxToolRounds     int      `json:"-"`
 }
 
 type slotSpecWire struct {
@@ -153,12 +146,9 @@ func (s *SlotSpec) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// EffectiveInstruction 返回规范化写作指令（优先 Instruction，回退历史 InstructionHint）。
+// EffectiveInstruction 返回规范化写作指令。
 func (s SlotSpec) EffectiveInstruction() string {
-	if trimmed := strings.TrimSpace(s.Instruction); trimmed != "" {
-		return trimmed
-	}
-	return strings.TrimSpace(s.InstructionHint)
+	return strings.TrimSpace(s.Instruction)
 }
 
 // VerifyPolicy 对应 meta.json 中的 Verifier 四重门禁策略配置。
@@ -230,12 +220,6 @@ type Meta struct {
 	Slots              []SlotSpec                 `json:"slots"`
 	VerifyPolicy       *VerifyPolicy              `json:"verify_policy,omitempty"`
 	ExtraFields        map[string]json.RawMessage `json:"-"`
-
-	// Deprecated(ADR-15): 仅作 Wave A~B2 过渡期编译兼容占位，不写入 v2 JSON，Wave B3 删除。
-	MaxOutputTokens int      `json:"-"`
-	IRFacets        []string `json:"-"`
-	ContextInputs   []string `json:"-"`
-	RepoIRFacets    []string `json:"-"`
 }
 
 var knownMetaKeys = map[string]bool{
@@ -398,9 +382,6 @@ func (m *Meta) applyDefaults() {
 	for i := range m.Slots {
 		if m.Slots[i].MinChars <= 0 {
 			m.Slots[i].MinChars = 40
-		}
-		if strings.TrimSpace(m.Slots[i].Instruction) == "" && strings.TrimSpace(m.Slots[i].InstructionHint) != "" {
-			m.Slots[i].Instruction = strings.TrimSpace(m.Slots[i].InstructionHint)
 		}
 	}
 }

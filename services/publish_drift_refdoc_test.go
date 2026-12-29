@@ -10,10 +10,9 @@ import (
 
 	"code-archdoc/internal/testutil"
 	"code-archdoc/models"
-	"code-archdoc/pkg/codeir"
-	"code-archdoc/pkg/codeir/treesitter"
 	"code-archdoc/pkg/doctype"
 	"code-archdoc/pkg/publisher"
+	"code-archdoc/pkg/verifier"
 	"code-archdoc/services"
 	"code-common/backend/gitsync"
 	commonModels "code-common/backend/models"
@@ -69,17 +68,8 @@ func TestPublishSourcePreviewAndDriftZeroRefCitationPollution_T_ADR10_11(t *test
 		t.Fatalf("同步本地沙箱失败: %v", err)
 	}
 
-	agg := codeir.NewAggregator(treesitter.DefaultExtractors()...)
-	syms := agg.ExtractSingleFileSymbols(ctx, "src/job.cpp", "cpp", []byte(cppSrc))
-	var fp string
-	for _, s := range syms {
-		if s.FQSymbol == "demo::RunJob" {
-			fp = s.Meta.ContentFingerprint
-		}
-	}
-	if fp == "" {
-		t.Fatalf("未能提取 demo::RunJob 符号指纹: %+v", syms)
-	}
+	cppLines := strings.Split(cppSrc, "\n")
+	fp := verifier.ComputeSnippetHash(strings.Join(cppLines[1:4], "\n"))
 
 	reg, _ := doctype.NewRegistry(filepath.Join(tmpDir, "doc_types"))
 	dtStore := models.NewDocTypeStore(db)
@@ -125,16 +115,18 @@ func TestPublishSourcePreviewAndDriftZeroRefCitationPollution_T_ADR10_11(t *test
 	vReportJSON, _ := json.Marshal(models.VerifierReport{Passed: true, CanApprove: true, SlotCoverageRate: 1})
 	codeEvJSON, _ := json.Marshal([]models.EvidenceAnchor{
 		{
-			AnchorID:           "ev_runjob",
-			AnchorKey:          "cpp_func::src/job.cpp::demo::RunJob",
-			FilePath:           "src/job.cpp",
-			SymbolKind:         "cpp_func",
-			FQSymbol:           "demo::RunJob",
-			ContentFingerprint: fp,
-			CommitSHA:          commitSHA,
-			LineStart:          2,
-			LineEnd:            4,
-			Confidence:         "exact",
+			AnchorID:        "ev_runjob",
+			AnchorKey:       "cpp_func::src/job.cpp::demo::RunJob",
+			FilePath:        "src/job.cpp",
+			SymbolKind:      "cpp_func",
+			FQSymbol:        "demo::RunJob",
+			EvidenceLevel:   verifier.EvidenceLevelTextMatch,
+			SnippetHash:     fp,
+			SnippetHashAlgo: verifier.SnippetHashAlgoV1,
+			CommitSHA:       commitSHA,
+			LineStart:       2,
+			LineEnd:         4,
+			Confidence:      "exact",
 		},
 	})
 	refCitJSON, _ := json.Marshal([]models.RefDocCitation{
@@ -181,7 +173,7 @@ func TestPublishSourcePreviewAndDriftZeroRefCitationPollution_T_ADR10_11(t *test
 	}
 
 	// 1. SourcePreviewService 不得被 ref_citations 污染，且 ref_doc:88 请求应被拦截/报错
-	previewSvc := services.NewSourcePreviewService(docStore, masterStore, services.DefaultGitSyncer{}, agg, sandboxDir)
+	previewSvc := services.NewSourcePreviewService(docStore, masterStore, services.DefaultGitSyncer{}, sandboxDir)
 	goodPrev, err := previewSvc.GetSourcePreview(ctx, services.SourcePreviewRequest{
 		DocID:    doc.ID,
 		File:     "src/job.cpp",
@@ -221,7 +213,7 @@ func TestPublishSourcePreviewAndDriftZeroRefCitationPollution_T_ADR10_11(t *test
 
 	// 3. DriftOrchestrator 仅比对真实源码锚点，存在 ref_citations 时源码未变零漂移
 	driftSvc := services.NewDriftOrchestrator(
-		masterStore, docStore, dtStore, dtSvc, driftStore, rbacSvc, nil, agg, services.NewActiveLeaseManager(), sandboxDir, 15,
+		masterStore, docStore, dtStore, dtSvc, driftStore, rbacSvc, nil, services.NewActiveLeaseManager(), sandboxDir, 15,
 	)
 	if err := driftSvc.EvaluateRepoCodeDrift(ctx, models.PollableRepoRecord{
 		RepoID:  repo.ID,

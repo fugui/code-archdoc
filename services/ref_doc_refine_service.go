@@ -95,17 +95,6 @@ type RefDocDiffResponse struct {
 	RemovedLines int    `json:"removed_lines"`
 }
 
-// RefDocTokenBudgetExceededError 对应 HTTP 422 TOKEN_BUDGET_EXCEEDED。
-type RefDocTokenBudgetExceededError struct {
-	EstimatedTokens     int
-	MaxFullRefineTokens int
-}
-
-func (e *RefDocTokenBudgetExceededError) Error() string {
-	return fmt.Sprintf("全文精修预估 %d Tokens 超出单轮安全上限 %d Tokens，建议切换按节（section）或划词选区（selection）精修",
-		e.EstimatedTokens, e.MaxFullRefineTokens)
-}
-
 // RefineRefDoc 执行参考文档无状态 AI 精修提案或问答，含动态草稿 TOC、只读防滥用、专属双门禁预检与用量记账。
 func (s *RefDocService) RefineRefDoc(
 	ctx context.Context,

@@ -29,10 +29,8 @@ type GenTask struct {
 	ReferenceDocSnapshotJSON datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"reference_doc_snapshots"`
 	Status                   string         `gorm:"size:24;not null;default:'pending';index" json:"status"`
 	ProgressPercent          int            `gorm:"default:0;not null" json:"progress_percent"`
-	EstimatedTokens          int            `gorm:"default:0;not null" json:"estimated_tokens"`
 	ErrorCode                string         `gorm:"size:64;default:''" json:"error_code"`
 	ErrorMessage             string         `gorm:"type:text;default:''" json:"error_message"`
-	BudgetAdviceJSON         datatypes.JSON `gorm:"type:jsonb;not null;default:'{}'" json:"budget_advice"`
 	TriggeredBy              uint           `gorm:"not null;index" json:"triggered_by"`
 	StartedAt                *time.Time     `json:"started_at"`
 	FinishedAt               *time.Time     `json:"finished_at"`

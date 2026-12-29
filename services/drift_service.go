@@ -14,9 +14,9 @@ import (
 
 	"code-archdoc/config"
 	"code-archdoc/models"
-	"code-archdoc/pkg/codeir"
 	"code-archdoc/pkg/doctype"
 	"code-archdoc/pkg/drift"
+	"code-archdoc/pkg/repomap"
 	"code-common/backend/gitsync"
 	commonModels "code-common/backend/models"
 
@@ -81,7 +81,6 @@ type DriftOrchestrator struct {
 	rbacSvc             *RBACService
 	genSvc              *GenerationOrchestrator
 	snapSvc             *SnapshotService
-	aggregator          *codeir.Aggregator
 	leaseMgr            *ActiveLeaseManager
 	sandboxDir          string
 	pollIntervalMinutes int
@@ -99,7 +98,7 @@ func (s *DriftOrchestrator) WithModuleRepo(moduleRepo ModuleRepo) *DriftOrchestr
 	return s
 }
 
-// NewDriftOrchestrator 构造双维漂移雷达编排服务。
+// NewDriftOrchestrator 构造双维漂移雷达编排服务（ADR-15 纯 Go 无 AST 漂移）。
 func NewDriftOrchestrator(
 	masterRepo SharedMasterRepo,
 	docRepo DocumentRepo,
@@ -108,7 +107,6 @@ func NewDriftOrchestrator(
 	driftRepo DriftRepo,
 	rbacSvc *RBACService,
 	genSvc *GenerationOrchestrator,
-	aggregator *codeir.Aggregator,
 	leaseMgr *ActiveLeaseManager,
 	sandboxDir string,
 	pollIntervalMinutes int,
@@ -124,7 +122,6 @@ func NewDriftOrchestrator(
 		driftRepo:           driftRepo,
 		rbacSvc:             rbacSvc,
 		genSvc:              genSvc,
-		aggregator:          aggregator,
 		leaseMgr:            leaseMgr,
 		sandboxDir:          sandboxDir,
 		pollIntervalMinutes: pollIntervalMinutes,
@@ -942,60 +939,25 @@ func (s *DriftOrchestrator) upsertCodeDrift(
 	})
 }
 
-func (s *DriftOrchestrator) extractSingleFileFingerprints(ctx context.Context, relPath string, content []byte) (map[string]string, error) {
-	if s.aggregator == nil {
-		return nil, fmt.Errorf("Code IR Aggregator 未初始化")
-	}
-	lang := detectDriftFileLanguage(relPath)
+func (s *DriftOrchestrator) extractSingleFileFingerprints(_ context.Context, relPath string, content []byte) (map[string]string, error) {
 	out := make(map[string]string)
-
-	// 1. 多语言 tree-sitter 符号（C/C++/Java/Python）
-	if lang != "" {
-		syms := s.aggregator.ExtractSingleFileSymbols(ctx, relPath, lang, content)
-		for _, sym := range syms {
-			if sym.FQSymbol != "" && sym.Meta.ContentFingerprint != "" {
-				out[sym.FQSymbol] = sym.Meta.ContentFingerprint
-			}
-		}
-	}
-
-	// 2. Protobuf / CROS RPC 提取
-	if lang == "proto" {
-		if res, err := codeir.NewProtoExtractor().ExtractFile(ctx, codeir.FileEntry{RelPath: relPath, Language: "proto", Size: int64(len(content))}, content); err == nil && res != nil {
-			for _, pf := range res.IDLContracts {
-				for _, svc := range pf.Services {
-					for _, rpc := range svc.RPCs {
-						fullKey := svc.FullName + "/" + rpc.MethodName
-						out[fullKey] = rpc.Meta.ContentFingerprint
-						out[svc.Name+"/"+rpc.MethodName] = rpc.Meta.ContentFingerprint
-					}
+	if strings.HasSuffix(strings.ToLower(relPath), ".proto") {
+		if res, _ := repomap.ParseProtoFile(context.Background(), relPath, content); res != nil && res.Contract != nil {
+			pf := res.Contract
+			for _, svc := range pf.Services {
+				out[svc.FullName] = svc.ContentFingerprint
+				out[svc.Name] = svc.ContentFingerprint
+				for _, rpc := range svc.RPCs {
+					out[svc.FullName+"/"+rpc.MethodName] = rpc.ContentFingerprint
+					out[svc.Name+"/"+rpc.MethodName] = rpc.ContentFingerprint
 				}
 			}
-		}
-	}
-
-	// 3. 配置键提取
-	if lang == "config" {
-		if res, err := codeir.NewConfigExtractor().ExtractFile(ctx, codeir.FileEntry{RelPath: relPath, Language: "config", Size: int64(len(content))}, content); err == nil && res != nil {
-			for _, ck := range res.ConfigKeys {
-				out[ck.KeyPath] = ck.Meta.ContentFingerprint
+			for _, msg := range pf.Messages {
+				out[msg.FullName] = msg.ContentFingerprint
+				out[msg.Name] = msg.ContentFingerprint
 			}
 		}
 	}
-
-	// 4. SQL DDL / 轻量 C++ HTTP 路由
-	if lang == "sql" || lang == "c" || lang == "cpp" {
-		if res, err := codeir.NewCommonExtractor().ExtractFile(ctx, codeir.FileEntry{RelPath: relPath, Language: lang, Size: int64(len(content))}, content); err == nil && res != nil {
-			for _, dm := range res.DataModels {
-				out[dm.TableOrCollection] = dm.Meta.ContentFingerprint
-				out[dm.EntityName] = dm.Meta.ContentFingerprint
-			}
-			for _, rt := range res.HTTPRoutes {
-				out[strings.ToUpper(rt.Method)+" "+rt.Path] = rt.Meta.ContentFingerprint
-			}
-		}
-	}
-
 	return out, nil
 }
 

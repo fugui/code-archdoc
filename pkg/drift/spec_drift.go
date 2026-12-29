@@ -22,12 +22,6 @@ type SpecSlotMeta struct {
 	Instruction        string
 	AcceptanceCriteria []string
 	FocusGlobs         []string
-
-	// Deprecated(ADR-15): 不再纳入 v2 Spec Drift 判定，仅作过渡编译占位并在 Wave B3 移除。
-	IRFacets          []string
-	InstructionHint   string
-	EnableSourceTools bool
-	MaxToolRounds     int
 }
 
 // SpecDriftSlotItem 描述单个受模板/指令变更影响的槽位明细。
@@ -255,10 +249,7 @@ func normalizeMinChars(v int) int {
 }
 
 func effectiveSpecInstruction(s SpecSlotMeta) string {
-	if t := strings.TrimSpace(s.Instruction); t != "" {
-		return t
-	}
-	return strings.TrimSpace(s.InstructionHint)
+	return strings.TrimSpace(s.Instruction)
 }
 
 func normalizeStringSliceOrderInsensitive(in []string) []string {

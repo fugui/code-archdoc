@@ -13,10 +13,10 @@ import (
 	"gorm.io/datatypes"
 )
 
-func TestAll24TablesPrefixAndAutoMigrate(t *testing.T) {
+func TestAll23TablesPrefixAndAutoMigrate(t *testing.T) {
 	ownModels := AllOwnModels()
-	if len(ownModels) != 24 {
-		t.Fatalf("期望自有 GORM 模型数量为 24，实际为 %d", len(ownModels))
+	if len(ownModels) != 23 {
+		t.Fatalf("期望自有 GORM 模型数量为 23（ADR-15 已移除 archdoc_code_ir_facets），实际为 %d", len(ownModels))
 	}
 
 	seen := make(map[string]bool, len(ownModels))
@@ -41,8 +41,15 @@ func TestAll24TablesPrefixAndAutoMigrate(t *testing.T) {
 	}
 
 	db := testdb.SetupIsolatedDB(t, config.ModuleKey)
+	// 预先制造一张历史废弃表 archdoc_code_ir_facets，验证 SetupTestDB 会幂等将其 DROP
+	if err := db.Exec("CREATE TABLE IF NOT EXISTS " + config.TablePrefix + "code_ir_facets (id serial primary key)").Error; err != nil {
+		t.Fatalf("创建模拟历史废弃表失败: %v", err)
+	}
 	if err := SetupTestDB(t, db); err != nil {
 		t.Fatalf("首次 SetupTestDB 失败: %v", err)
+	}
+	if db.Migrator().HasTable(config.TablePrefix + "code_ir_facets") {
+		t.Fatalf("SetupWithDB 必须幂等清理废弃表 archdoc_code_ir_facets")
 	}
 	// 幂等执行第二次无报错
 	if err := SetupTestDB(t, db); err != nil {
@@ -64,9 +71,6 @@ func TestAll24TablesPrefixAndAutoMigrate(t *testing.T) {
 
 func TestEnumsAndTaskStateMachine(t *testing.T) {
 	// 1. 合法枚举值校验
-	if !IsValidFacetName(FacetIDLContracts) || !IsValidFacetName(FacetRuntimePrimitives) || IsValidFacetName("unknown_facet") {
-		t.Fatal("FacetName 校验失败")
-	}
 	if !IsValidSectionOwnership(OwnershipAuto) || !IsValidSectionOwnership(OwnershipHybrid) || !IsValidSectionOwnership(OwnershipLocked) || IsValidSectionOwnership("readonly") {
 		t.Fatal("SectionOwnership 校验失败")
 	}
@@ -78,9 +82,6 @@ func TestEnumsAndTaskStateMachine(t *testing.T) {
 	}
 	if !IsValidTaskKind(TaskKindGenerate) || !IsValidTaskKind(TaskKindIncrementalRefresh) || !IsValidTaskKind(TaskKindBatch) || IsValidTaskKind("sync") {
 		t.Fatal("TaskKind 校验失败")
-	}
-	if !IsValidFacetName(FacetModuleContext) {
-		t.Fatal("FacetModuleContext 校验失败")
 	}
 	if !IsValidSymbolKind(SymbolKindModuleDoc) {
 		t.Fatal("SymbolKindModuleDoc 校验失败")

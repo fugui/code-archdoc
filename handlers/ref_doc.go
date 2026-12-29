@@ -46,16 +46,9 @@ func parseRefDocIDParam(c *gin.Context, param string) (uint, bool) {
 func writeRefDocServiceError(c *gin.Context, action string, err error) {
 	var gateErr *services.RefDocGateError
 	var verErr *services.RefDocVersionConflictError
-	var budgetErr *services.RefDocTokenBudgetExceededError
 	switch {
 	case errors.As(err, &gateErr) && gateErr.Failure != nil:
 		WriteError(c, gateErr.Failure.HTTPStatus, gateErr.Failure.Code, gateErr.Failure.Message, gateErr.Failure.Details)
-	case errors.As(err, &budgetErr):
-		WriteError(c, http.StatusUnprocessableEntity, ErrCodeTokenBudgetExceeded, budgetErr.Error(), gin.H{
-			"estimated_tokens":       budgetErr.EstimatedTokens,
-			"max_full_refine_tokens": budgetErr.MaxFullRefineTokens,
-			"suggested_scope":        "section",
-		})
 	case errors.As(err, &verErr):
 		WriteError(c, http.StatusConflict, ErrCodeVersionConflict, verErr.Error(), gin.H{
 			"current_version": verErr.CurrentVersion,

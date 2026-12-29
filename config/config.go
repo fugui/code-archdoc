@@ -85,7 +85,6 @@ type StorageSection struct {
 	DataDir          string `yaml:"data_dir"`           // 统一根数据目录，默认 "./data"
 	PublishDir       string `yaml:"publish_dir"`        // 可选独立覆盖 publish_dir 路径，默认 "<data_dir>/publish_dir"
 	SandboxMaxMB     int64  `yaml:"sandbox_max_mb"`     // 默认 20480 (20 GB)
-	IRCacheMaxMB     int64  `yaml:"ir_cache_max_mb"`    // 默认 10240 (10 GB)
 	MaxFileBytes     int64  `yaml:"max_file_bytes"`     // L1 降噪单文件上限，默认 1048576 (1 MB)
 	RefDocMaxBytes   int64  `yaml:"ref_doc_max_bytes"`  // 架构参考 Markdown 单篇体积上限，默认 524288 (512 KB)
 	ReapIntervalMins int    `yaml:"reap_interval_mins"` // LRU 回收周期，默认 10 分钟
@@ -99,11 +98,6 @@ func (s StorageSection) SandboxDir() string {
 // SandboxViewsDir 返回 Monorepo 子模块无 .git 纯只读导出视图根目录（ADR-15 P0-1）。
 func (s StorageSection) SandboxViewsDir() string {
 	return filepath.Join(s.effectiveDataDir(), "sandbox_views")
-}
-
-// IRCacheDir 返回 Code IR 压缩分片与术语表缓存根目录。
-func (s StorageSection) IRCacheDir() string {
-	return filepath.Join(s.effectiveDataDir(), "ir_cache")
 }
 
 // DocTypesDir 返回 DocType 唯一事实源根目录。
@@ -145,7 +139,6 @@ type SchedulerSection struct {
 	MaxUserConcurrency  int `yaml:"max_user_concurrency"`  // 单用户最大并发任务数，默认 2
 	InteractiveQueueCap int `yaml:"interactive_queue_cap"` // 高优交互队列容量，默认 64
 	BatchQueueCap       int `yaml:"batch_queue_cap"`       // 低优批量队列容量，默认 256
-	MaxTokensPerBatch   int `yaml:"max_tokens_per_batch"`  // 批次生成预估 Token 前置熔断上限，默认 1000000
 }
 
 // ExtractSection 定义整仓基线抽取阈值与降级配置（ADR-04 §4.3）
@@ -376,9 +369,6 @@ func applyDefaults() error {
 	if AppConfig.Storage.SandboxMaxMB <= 0 {
 		AppConfig.Storage.SandboxMaxMB = 20480
 	}
-	if AppConfig.Storage.IRCacheMaxMB <= 0 {
-		AppConfig.Storage.IRCacheMaxMB = 10240
-	}
 	if AppConfig.Storage.MaxFileBytes <= 0 {
 		AppConfig.Storage.MaxFileBytes = 1048576
 	}
@@ -401,9 +391,6 @@ func applyDefaults() error {
 	}
 	if AppConfig.Scheduler.BatchQueueCap <= 0 {
 		AppConfig.Scheduler.BatchQueueCap = 256
-	}
-	if AppConfig.Scheduler.MaxTokensPerBatch <= 0 {
-		AppConfig.Scheduler.MaxTokensPerBatch = 1000000
 	}
 
 	// Extract 默认值（ADR-04 §4.3 超大仓降级阈值）

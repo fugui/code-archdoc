@@ -369,26 +369,4 @@ func TestSpecDriftV2FieldsAndMinCharsReverify(t *testing.T) {
 	if len(gotGlob) != 1 || gotGlob[0].Reason != "slot_modified" {
 		t.Fatalf("修改 focus_globs 预期 slot_modified，实际 %+v", gotGlob)
 	}
-
-	// 3. 废弃字段 ir_facets / enable_source_tools / max_tool_rounds 变更不再触发 Spec Drift
-	legacyOnly := []drift.SpecSlotMeta{
-		{
-			SlotID:             "s1",
-			Title:              "1. 入口",
-			Ownership:          "auto",
-			Required:           true,
-			MinChars:           40,
-			Instruction:        "梳理 HTTP 入口",
-			AcceptanceCriteria: []string{"列出免密路由"},
-			FocusGlobs:         []string{"handlers/**"},
-			IRFacets:           []string{"symbols", "tree"},
-			EnableSourceTools:  true,
-			MaxToolRounds:      6,
-		},
-		base[1],
-	}
-	gotLegacy := drift.ComputeSpecDrift(base, legacyOnly, "p1", "p1", tpl, tpl)
-	if len(gotLegacy) != 0 {
-		t.Fatalf("废弃字段 ir_facets/enable_source_tools/max_tool_rounds 变更不应再触发 Spec Drift，实际 %+v", gotLegacy)
-	}
 }

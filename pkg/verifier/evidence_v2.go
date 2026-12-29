@@ -177,17 +177,6 @@ func verifySectionWithRepoMap(
 			digestBySub[ns] = d
 		}
 	}
-	for _, d := range input.ModuleDigests {
-		if ns := normalizeCleanRel(d.ModulePath); ns != "" {
-			if _, exists := digestBySub[ns]; !exists {
-				digestBySub[ns] = ModuleDigestSpec{
-					Subdirectory:  ns,
-					Source:        d.Source,
-					ContentSHA256: d.ContentSHA256,
-				}
-			}
-		}
-	}
 
 	var anchors []EvidenceAnchor
 	var unverified []UnverifiedRef
@@ -507,16 +496,9 @@ func matchTextEvidenceInLines(lines []string, fqSym string, lineStart, lineEnd i
 		return 0, 0, "", "text_not_found_in_range"
 	}
 
-	// 全文件检索：先匹配全名，再匹配短名；仅当命中数严格为 1 时判为唯一命中
-	if hits := findSymbolMatchingLines(lines, fqSym); len(hits) == 1 {
-		ln := hits[0]
-		return ln, ln, lines[ln-1], ""
-	} else if len(hits) > 1 {
-		return 0, 0, "", "ambiguous_multiple_matches"
-	}
-
-	if shortSym != "" && shortSym != fqSym {
-		if hits := findSymbolMatchingLines(lines, shortSym); len(hits) == 1 {
+	// 全文件检索：按「全名 -> 逐级后缀（如 Class::Method）-> 短名」顺序匹配；仅当命中数严格为 1 时判为唯一命中
+	for _, cand := range buildSymbolMatchCandidates(fqSym) {
+		if hits := findSymbolMatchingLines(lines, cand); len(hits) == 1 {
 			ln := hits[0]
 			return ln, ln, lines[ln-1], ""
 		} else if len(hits) > 1 {
@@ -524,6 +506,60 @@ func matchTextEvidenceInLines(lines []string, fqSym string, lineStart, lineEnd i
 		}
 	}
 	return 0, 0, "", "text_not_found"
+}
+
+func buildSymbolMatchCandidates(fqSym string) []string {
+	s := strings.TrimSpace(fqSym)
+	if s == "" {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var out []string
+	add := func(tok string) {
+		tok = strings.TrimSpace(tok)
+		if tok != "" && !seen[tok] {
+			seen[tok] = true
+			out = append(out, tok)
+		}
+	}
+	add(s)
+	// 对 C++/Rust 等 :: 命名空间限定符逐级剥离前缀（如 order::OrderService::Pay -> OrderService::Pay -> Pay）
+	if strings.Contains(s, "::") {
+		parts := strings.Split(s, "::")
+		for i := 1; i < len(parts); i++ {
+			add(strings.Join(parts[i:], "::"))
+		}
+	}
+	add(extractShortSymbolName(s))
+	return out
+}
+
+func isIdentChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func containsIdentifierToken(line, token string) bool {
+	if token == "" {
+		return false
+	}
+	offset := 0
+	for {
+		idx := strings.Index(line[offset:], token)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(token)
+		leftOK := start == 0 || !isIdentChar(line[start-1])
+		rightOK := end == len(line) || !isIdentChar(line[end])
+		if leftOK && rightOK {
+			return true
+		}
+		offset = start + 1
+		if offset >= len(line) {
+			return false
+		}
+	}
 }
 
 func findSymbolMatchingLines(lines []string, token string) []int {
@@ -537,7 +573,7 @@ func findSymbolMatchingLines(lines []string, token string) []int {
 		if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "/*") {
 			continue
 		}
-		if strings.Contains(line, token) {
+		if containsIdentifierToken(line, token) {
 			hits = append(hits, idx+1)
 		}
 	}

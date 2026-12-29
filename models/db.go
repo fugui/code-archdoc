@@ -15,7 +15,7 @@ import (
 // DB 模块全局 GORM 数据库连接句柄（仅限 main.go 与 handlers 认证/审计兼容使用；pkg/ 与 services/ 严禁直接访问）
 var DB *gorm.DB
 
-// AllOwnModels 按基础域到关联域的依赖顺序返回本模块全部 24 张自有 archdoc_* GORM 模型。
+// AllOwnModels 按基础域到关联域的依赖顺序返回本模块全部 23 张自有 archdoc_* GORM 模型（ADR-15 已移除 archdoc_code_ir_facets）。
 func AllOwnModels() []any {
 	return []any{
 		&DocType{},
@@ -23,7 +23,6 @@ func AllOwnModels() []any {
 		&RepoModulePolicy{},
 		&RepoModule{},
 		&RepoSnapshot{},
-		&CodeIRFacet{},
 		&GenTask{},
 		&GenSlotTask{},
 		&Document{},
@@ -58,12 +57,17 @@ func InitDB() error {
 	return SetupWithDB(db)
 }
 
-// SetupWithDB 使用外部注入的 *gorm.DB 仅迁移 24 张 archdoc_* 自有表，并平滑升级历史模型配置表结构。
+// SetupWithDB 使用外部注入的 *gorm.DB 仅迁移 23 张 archdoc_* 自有表，清理废弃表并平滑升级历史模型配置表结构。
 func SetupWithDB(db *gorm.DB) error {
 	DB = db
 
 	if err := migrateLegacyGovernanceSchema(DB); err != nil {
 		return fmt.Errorf("迁移历史 LLM 与文档类型字段失败: %w", err)
+	}
+
+	// ADR-15 Clean-Slate：启动幂等清理已退役的 archdoc_code_ir_facets 表
+	if err := DB.Exec("DROP TABLE IF EXISTS " + config.TablePrefix + "code_ir_facets").Error; err != nil {
+		return fmt.Errorf("清理废弃表 %scode_ir_facets 失败: %w", config.TablePrefix, err)
 	}
 
 	if err := DB.AutoMigrate(AllOwnModels()...); err != nil {

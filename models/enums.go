@@ -21,31 +21,6 @@ var (
 	ErrGitProviderFailed      = errors.New("调用 CodeArts 平台 API 失败")
 )
 
-// FacetName 枚举（9 大 Canonical Code IR 分片 + 第 10 个派生分片 module_context）
-const (
-	FacetTree              = "tree"
-	FacetBuild             = "build"
-	FacetDeps              = "deps"
-	FacetConfigKeys        = "config_keys"
-	FacetSymbols           = "symbols"
-	FacetIDLContracts      = "idl_contracts"
-	FacetHTTPRoutes        = "http_routes"
-	FacetDataModels        = "data_models"
-	FacetRuntimePrimitives = "runtime_primitives"
-	FacetModuleContext     = "module_context"
-)
-
-func IsValidFacetName(v string) bool {
-	switch v {
-	case FacetTree, FacetBuild, FacetDeps, FacetConfigKeys, FacetSymbols,
-		FacetIDLContracts, FacetHTTPRoutes, FacetDataModels, FacetRuntimePrimitives,
-		FacetModuleContext:
-		return true
-	default:
-		return false
-	}
-}
-
 // SectionOwnership 枚举
 const (
 	OwnershipAuto   = "auto"

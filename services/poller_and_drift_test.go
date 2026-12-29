@@ -19,10 +19,9 @@ import (
 
 	"code-archdoc/internal/testutil"
 	"code-archdoc/models"
-	"code-archdoc/pkg/codeir"
-	"code-archdoc/pkg/codeir/treesitter"
+	"code-archdoc/pkg/agent"
 	"code-archdoc/pkg/doctype"
-	"code-archdoc/pkg/llm"
+	"code-archdoc/pkg/verifier"
 	"code-archdoc/services"
 	"code-common/backend/gitsync"
 	commonModels "code-common/backend/models"
@@ -170,16 +169,10 @@ int Pay(int oid, int amt) {
 	sha1V2 := pushGitUpdate(t, work1, map[string]string{"src/order.cpp": v2Cpp}, "modify Pay")
 	sha2V2 := pushGitUpdate(t, work2, map[string]string{"src/order.cpp": v2Cpp}, "modify Pay repo2")
 
-	// 计算 v1 符号指纹
-	agg := codeir.NewAggregator(treesitter.DefaultExtractors()...)
-	v1Syms := agg.ExtractSingleFileSymbols(ctx, "src/order.cpp", "cpp", []byte(v1Cpp))
-	fpBySym := make(map[string]string)
-	for _, s := range v1Syms {
-		fpBySym[s.FQSymbol] = s.Meta.ContentFingerprint
-	}
-	if fpBySym["order::Create"] == "" || fpBySym["order::Pay"] == "" {
-		t.Fatalf("未能提取 v1 符号指纹: %+v", fpBySym)
-	}
+	// 计算 v1 原文片段哈希（ADR-15 无 AST 行移重定位）
+	v1Lines := strings.Split(v1Cpp, "\n")
+	createHash := verifier.ComputeSnippetHash(strings.Join(v1Lines[1:4], "\n"))
+	payHash := verifier.ComputeSnippetHash(strings.Join(v1Lines[4:7], "\n"))
 
 	// 准备 DocType 注册表
 	docTypeReg, err := doctype.NewRegistry(filepath.Join(t.TempDir(), "doc_types"))
@@ -233,10 +226,10 @@ int Pay(int oid, int amt) {
 			t.Fatal(err)
 		}
 		ev1JSON, _ := json.Marshal([]models.EvidenceAnchor{{
-			FilePath: "src/order.cpp", SymbolKind: "cpp_func", FQSymbol: "order::Create", ContentFingerprint: fpBySym["order::Create"], CommitSHA: commitSHA, LineStart: 2, LineEnd: 4,
+			FilePath: "src/order.cpp", SymbolKind: "cpp_func", FQSymbol: "order::Create", EvidenceLevel: verifier.EvidenceLevelTextMatch, SnippetHash: createHash, SnippetHashAlgo: verifier.SnippetHashAlgoV1, CommitSHA: commitSHA, LineStart: 2, LineEnd: 4,
 		}})
 		ev2JSON, _ := json.Marshal([]models.EvidenceAnchor{{
-			FilePath: "src/order.cpp", SymbolKind: "cpp_func", FQSymbol: "order::Pay", ContentFingerprint: fpBySym["order::Pay"], CommitSHA: commitSHA, LineStart: 5, LineEnd: 7,
+			FilePath: "src/order.cpp", SymbolKind: "cpp_func", FQSymbol: "order::Pay", EvidenceLevel: verifier.EvidenceLevelTextMatch, SnippetHash: payHash, SnippetHashAlgo: verifier.SnippetHashAlgoV1, CommitSHA: commitSHA, LineStart: 5, LineEnd: 7,
 		}})
 		if err := db.Create(&[]models.SectionEvidence{
 			{DocumentID: doc.ID, RevisionID: rev.ID, SlotID: "overview_boundaries", SectionOrder: 1, Title: "1. 概览", Ownership: models.OwnershipAuto, ContentSHA256: secs[0].ContentSHA256, EvidencesJSON: datatypes.JSON(ev1JSON)},
@@ -267,7 +260,7 @@ int Pay(int oid, int amt) {
 	leaseMgr := services.NewActiveLeaseManager()
 
 	driftOrch := services.NewDriftOrchestrator(
-		masterStore, docStore, docTypeStore, docTypeSvc, driftStore, rbacSvc, nil, agg, leaseMgr, sandboxDir, 15,
+		masterStore, docStore, docTypeStore, docTypeSvc, driftStore, rbacSvc, nil, leaseMgr, sandboxDir, 15,
 	)
 
 	poller := services.NewRemoteHeadPoller(
@@ -327,7 +320,7 @@ int Pay(int oid, int amt) {
 		}
 		var slots []models.AffectedSlotDrift
 		_ = json.Unmarshal(drifts[0].AffectedSlotsJSON, &slots)
-		if len(slots) != 1 || slots[0].SlotID != "core_request_flows" || slots[0].Reason != "symbol_modified" {
+		if len(slots) != 1 || slots[0].SlotID != "core_request_flows" || slots[0].Reason != "snippet_modified" {
 			t.Fatalf("健康仓文档 #%d 受影响槽位不符预期: %+v", tc.docID, slots)
 		}
 	}
@@ -421,14 +414,12 @@ func TestIncrementalRefreshOnlyRegeneratesAffectedNonLockedSlots(t *testing.T) {
 	govStore := models.NewGovernanceStore(db)
 	llmCfgSvc := services.NewLLMConfigService(govStore)
 	if _, _, err := llmCfgSvc.CreateConfig(ctx, services.LLMConfigUpsertRequest{
-		Name:             "DeepSeek-V3",
-		BaseURL:          mockLLM.URL + "/v1",
-		ModelName:        "mock-deepseek-v3",
-		APIKey:           "sk-test-key-123456",
-		TimeoutSeconds:   30,
-		MaxRetries:       1,
-		MaxTokensPerTask: 200000,
-		MaxFilesPerTask:  2000,
+		Name:           "DeepSeek-V3",
+		BaseURL:        mockLLM.URL + "/v1",
+		ModelName:      "mock-deepseek-v3",
+		APIKey:         "sk-test-key-123456",
+		TimeoutSeconds: 30,
+		MaxRetries:     1,
 	}, owner.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -448,11 +439,6 @@ func TestIncrementalRefreshOnlyRegeneratesAffectedNonLockedSlots(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	facetStore, err := codeir.NewLocalFSFacetStore(filepath.Join(tmpDir, "ir_cache"), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	agg := codeir.NewAggregator(treesitter.DefaultExtractors()...)
 	snapStore := models.NewSnapshotStore(db)
 	masterStore := models.NewSharedMasterStore(db)
 	taskStore := models.NewTaskStore(db)
@@ -461,11 +447,28 @@ func TestIncrementalRefreshOnlyRegeneratesAffectedNonLockedSlots(t *testing.T) {
 	rbacSvc := services.NewRBACService(masterStore)
 	leaseMgr := services.NewActiveLeaseManager()
 
-	snapSvc := services.NewSnapshotService(snapStore, facetStore, agg, services.DefaultGitSyncer{}, filepath.Join(tmpDir, "sandbox_dir"), 1048576).
+	snapSvc := services.NewSnapshotService(snapStore, services.DefaultGitSyncer{}, filepath.Join(tmpDir, "sandbox_dir"), 1048576).
 		WithLeaseManager(leaseMgr)
-	genSvc := services.NewGenerationOrchestrator(masterStore, docTypeStore, docTypeSvc, snapSvc, taskStore, docStore, govStore, llm.NewClient(), 4).
-		WithGovernance(leaseMgr, nil)
-	driftOrch := services.NewDriftOrchestrator(masterStore, docStore, docTypeStore, docTypeSvc, driftStore, rbacSvc, genSvc, agg, leaseMgr, filepath.Join(tmpDir, "sandbox_dir"), 15)
+	mockRunner := &pollerTestAgentRunner{
+		runDocFn: func(_ context.Context, req agent.DocGenRequest, _ agent.EventHandler) (*agent.DocGenResult, error) {
+			llmCalls.Add(int32(len(req.Slots)))
+			out := make(map[string]agent.SlotOutput, len(req.Slots))
+			for _, sl := range req.Slots {
+				out[sl.SlotID] = agent.SlotOutput{
+					SlotID:   sl.SlotID,
+					Markdown: "### 更新后的核心业务链路\n已根据最新 `src/order.cpp` 中 `order::Pay` 实现完成增量刷新。",
+					CitedAnchors: []verifier.CitedAnchorCandidate{{
+						FilePath: "src/order.cpp", FQSymbol: "Pay", LineStart: 1, LineEnd: 1,
+					}},
+				}
+			}
+			return &agent.DocGenResult{SessionID: "ses-inc-poller", InstanceGen: 1, Slots: out}, nil
+		},
+	}
+	genSvc := services.NewGenerationOrchestrator(masterStore, docTypeStore, docTypeSvc, snapSvc, taskStore, docStore, govStore, 4).
+		WithGovernance(leaseMgr, nil).
+		WithAgentRunner(mockRunner, 2)
+	driftOrch := services.NewDriftOrchestrator(masterStore, docStore, docTypeStore, docTypeSvc, driftStore, rbacSvc, genSvc, leaseMgr, filepath.Join(tmpDir, "sandbox_dir"), 15)
 
 	// 构造 system-architecture 的 5 个槽位文档：
 	// slot 1 (overview_boundaries): auto, 未受影响
@@ -627,7 +630,6 @@ func TestBackgroundWorkersCleanShutdownNoGoroutineLeak(t *testing.T) {
 	sched := services.NewTaskScheduler(services.SchedulerConfig{MaxConcurrency: 2, MaxUserConcurrency: 2})
 	reaper := services.NewResourceReaper(services.ReaperConfig{
 		SandboxDir:   t.TempDir(),
-		IRCacheDir:   t.TempDir(),
 		PublishDir:   t.TempDir(),
 		ReapInterval: 10 * time.Millisecond,
 	}, nil, nil, leaseMgr, sched)

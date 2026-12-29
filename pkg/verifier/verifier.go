@@ -3,7 +3,6 @@ package verifier
 import (
 	"strings"
 
-	"code-archdoc/pkg/codeir"
 	"code-archdoc/pkg/doctype"
 	"code-archdoc/pkg/repomap"
 	"code-archdoc/pkg/security"
@@ -17,19 +16,16 @@ type SectionInput struct {
 	CitedAnchors []CitedAnchorCandidate
 }
 
-// VerifyInput Verifier 四重确定性门禁完整入参。
+// VerifyInput Verifier 四重确定性门禁完整入参（ADR-15 纯 Go 零 CodeIR 耦合）。
 type VerifyInput struct {
 	CommitSHA           string
-	RepoMap             *repomap.RepoMap           // ADR-15 D-4：纯 Go 轻量地图（含 Proto 契约与跨模块白名单）
-	ScopeRoot           string                     // ADR-15 D-4：当前目标范围的物理只读根目录（用于 SafeJoin + snippet_hash）
-	RepoRoot            string                     // ADR-15 D-4：整仓物理根目录（用于验证授权 scope="repo" 文件）
-	AuthorizedRepoFiles []string                   // 可选额外授权的 repo 级白名单文件
-	ModuleDigestsV2     []ModuleDigestSpec         // ADR-15：整仓汇总引用的子模块摘要集合（零 codeir 依赖）
-	IR                  *codeir.CodeIRBundle       // Deprecated(ADR-15): Wave B3 删除
-	ModuleContext       *codeir.ModuleContextFacet // Deprecated(ADR-15): Wave B3 删除
-	ModuleDigests       []codeir.ModuleDigestInput // Deprecated(ADR-15): Wave B3 删除
-	ActiveRefDocs       []RefDocSpec               // 可选：当次生效的架构参考文档快照（ADR-10）
-	HistoricalRefDocs   []RefDocSpec               // 可选：上一修订已引用但可能已解绑的历史参考文档集合（ADR-10）
+	RepoMap             *repomap.RepoMap   // ADR-15 D-4：纯 Go 轻量地图（含 Proto 契约与跨模块白名单）
+	ScopeRoot           string             // ADR-15 D-4：当前目标范围的物理只读根目录（用于 SafeJoin + snippet_hash）
+	RepoRoot            string             // ADR-15 D-4：整仓物理根目录（用于验证授权 scope="repo" 文件）
+	AuthorizedRepoFiles []string           // 可选额外授权的 repo 级白名单文件
+	ModuleDigestsV2     []ModuleDigestSpec // ADR-15：整仓汇总引用的子模块摘要集合
+	ActiveRefDocs       []RefDocSpec       // 可选：当次生效的架构参考文档快照（ADR-10）
+	HistoricalRefDocs   []RefDocSpec       // 可选：上一修订已引用但可能已解绑的历史参考文档集合（ADR-10）
 	Slots               []doctype.SlotSpec
 	Policy              *doctype.VerifyPolicy
 	Sections            []SectionInput
@@ -66,7 +62,7 @@ type VerifyResult struct {
 	SectionSummaries    map[string]SectionVerifierSummary
 }
 
-// Verifier 零 LLM 依赖的四重确定性质量与安全门禁引擎（F-07 / SC-04）。
+// Verifier 零 LLM 依赖、零 CGO 的四重确定性质量与安全门禁引擎（F-07 / SC-04 / ADR-15 D-4）。
 type Verifier struct {
 	redactor *security.SecretRedactor
 }
@@ -77,10 +73,9 @@ func New() *Verifier {
 	}
 }
 
-// Verify 同步执行证据对齐 + 四重确定性门禁（Gate 1 符号路径 / Gate 2 必填槽位 / Gate 3 Mermaid / Gate 4 凭据防泄漏）。
+// Verify 同步执行四级证据对齐 + 四重确定性门禁（Gate 1 证据与边界 / Gate 2 必填槽位 / Gate 3 Mermaid / Gate 4 不可关闭凭据防泄漏）。
 func (v *Verifier) Verify(input VerifyInput) *VerifyResult {
 	policy := input.Policy.Effective()
-	idx := BuildIRIndexWithContext(input.IR, input.ModuleContext, input.ModuleDigests)
 
 	report := VerifierReport{
 		MissingRequiredSlots: []string{},
@@ -123,16 +118,11 @@ func (v *Verifier) Verify(input VerifyInput) *VerifyResult {
 			sectionRefCitations[sec.SlotID] = refCits
 		}
 
-		// 0b & Gate 1: 四级证据对齐与符号/路径作用域校验
+		// 0b & Gate 1: 四级证据对齐与符号/路径作用域校验（纯 Go RepoMap + 原文 snippet_hash）
 		var allAnchors []EvidenceAnchor
 		var unverified []UnverifiedRef
-		if input.IR == nil && (input.RepoMap != nil || strings.TrimSpace(input.ScopeRoot) != "" || len(input.ModuleDigestsV2) > 0) {
+		if input.RepoMap != nil || strings.TrimSpace(input.ScopeRoot) != "" || len(input.ModuleDigestsV2) > 0 || len(codeCands) > 0 {
 			allAnchors, unverified = verifySectionWithRepoMap(input, sec, codeCands, policy, declaredTerms)
-		} else {
-			aligned, unmatched := AlignCandidates(idx, input.CommitSHA, codeCands)
-			var extraAnchors []EvidenceAnchor
-			unverified, extraAnchors = RunSymbolGateWithTerms(idx, input.CommitSHA, sec.SlotID, sec.Markdown, unmatched, policy, declaredTerms)
-			allAnchors = mergeAnchors(aligned, extraAnchors)
 		}
 		unverified = append(unverified, refUnverified...)
 		sectionEvidences[sec.SlotID] = allAnchors
@@ -189,22 +179,4 @@ func (v *Verifier) Verify(input VerifyInput) *VerifyResult {
 		SectionRefCitations: sectionRefCitations,
 		SectionSummaries:    sectionSummaries,
 	}
-}
-
-func mergeAnchors(a, b []EvidenceAnchor) []EvidenceAnchor {
-	seen := make(map[string]bool, len(a)+len(b))
-	out := make([]EvidenceAnchor, 0, len(a)+len(b))
-	for _, x := range a {
-		if !seen[x.AnchorKey] {
-			seen[x.AnchorKey] = true
-			out = append(out, x)
-		}
-	}
-	for _, x := range b {
-		if !seen[x.AnchorKey] {
-			seen[x.AnchorKey] = true
-			out = append(out, x)
-		}
-	}
-	return out
 }

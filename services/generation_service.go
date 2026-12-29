@@ -15,10 +15,7 @@ import (
 	"code-archdoc/config"
 	"code-archdoc/models"
 	"code-archdoc/pkg/agent"
-	"code-archdoc/pkg/codeir"
 	"code-archdoc/pkg/doctype"
-	"code-archdoc/pkg/llm"
-	"code-archdoc/pkg/opencode"
 	"code-archdoc/pkg/refdoc"
 	"code-archdoc/pkg/sandbox"
 	"code-archdoc/pkg/verifier"
@@ -179,10 +176,8 @@ type GenTaskDetailVO struct {
 	TargetSlots      []string                          `json:"target_slots,omitempty"`
 	Status           string                            `json:"status"`
 	ProgressPercent  int                               `json:"progress_percent"`
-	EstimatedTokens  int                               `json:"estimated_tokens"`
 	ErrorCode        string                            `json:"error_code,omitempty"`
 	ErrorMessage     string                            `json:"error_message,omitempty"`
-	BudgetAdvice     *models.BudgetAdvice              `json:"budget_advice,omitempty"`
 	SlotTasks        []GenSlotTaskVO                   `json:"slot_tasks,omitempty"`
 	ChildTasks       []GenTaskDetailVO                 `json:"child_tasks,omitempty"`
 	BatchSummary     *BatchSummaryVO                   `json:"batch_summary,omitempty"`
@@ -219,30 +214,26 @@ type CancelTaskVO struct {
 	Status string `json:"status"`
 }
 
-// GenerationOrchestrator 编排双层任务状态机、预算熔断、共享术语表、槽位并发生成、批量任务编排、取消与单槽位独立重试（F-05 / F-31）。
+// GenerationOrchestrator 编排双层任务状态机、单常驻 OpenCode Agent 执行、批量任务编排、取消与单槽位独立重试（F-05 / F-31 / ADR-15）。
 type GenerationOrchestrator struct {
-	masterRepo        SharedMasterRepo
-	docTypeRepo       DocTypeRepo
-	docTypeSvc        *DocTypeService
-	snapSvc           *SnapshotService
-	taskRepo          TaskRepo
-	docRepo           DocumentRepo
-	govRepo           GovernanceRepo
-	moduleRepo        ModuleRepo
-	reviewRepo        ReviewCommentRepo
-	moduleSvc         *ModuleService
-	rbacSvc           *RBACService
-	refDocSvc         *RefDocService
-	llmClient         *llm.Client
-	opencodeRunner    opencode.DocGenerator
-	agentRunner       agent.AgentRunner
-	eventHub          *TaskEventHub
-	verifier          *verifier.Verifier
-	leaseMgr          *ActiveLeaseManager
-	scheduler         *TaskScheduler
-	maxTokensPerBatch int
+	masterRepo  SharedMasterRepo
+	docTypeRepo DocTypeRepo
+	docTypeSvc  *DocTypeService
+	snapSvc     *SnapshotService
+	taskRepo    TaskRepo
+	docRepo     DocumentRepo
+	govRepo     GovernanceRepo
+	moduleRepo  ModuleRepo
+	reviewRepo  ReviewCommentRepo
+	moduleSvc   *ModuleService
+	rbacSvc     *RBACService
+	refDocSvc   *RefDocService
+	agentRunner agent.AgentRunner
+	eventHub    *TaskEventHub
+	verifier    *verifier.Verifier
+	leaseMgr    *ActiveLeaseManager
+	scheduler   *TaskScheduler
 
-	llmSem      chan struct{}
 	opencodeSem chan struct{}
 	baseCtx     context.Context
 	baseCancel  context.CancelFunc
@@ -278,25 +269,6 @@ func (o *GenerationOrchestrator) WithRefDocService(refDocSvc *RefDocService) *Ge
 	return o
 }
 
-// WithBatchBudgetLimit 配置单次批量生成的总 Token 熔断上限（默认 1,000,000，测试可注入较小阈值）。
-func (o *GenerationOrchestrator) WithBatchBudgetLimit(maxTokens int) *GenerationOrchestrator {
-	if maxTokens > 0 {
-		o.maxTokensPerBatch = maxTokens
-	}
-	return o
-}
-
-// WithOpenCodeRunner 注入自定义 OpenCode 文档生成引擎及可选独立并发配额（主要供集成测试注入 Mock）。
-func (o *GenerationOrchestrator) WithOpenCodeRunner(runner opencode.DocGenerator, maxConcurrency int) *GenerationOrchestrator {
-	if runner != nil {
-		o.opencodeRunner = runner
-	}
-	if maxConcurrency > 0 {
-		o.opencodeSem = make(chan struct{}, maxConcurrency)
-	}
-	return o
-}
-
 func (o *GenerationOrchestrator) acquireOpenCodeSlot(ctx context.Context) (func(), error) {
 	if o.opencodeSem == nil {
 		return func() {}, nil
@@ -316,174 +288,71 @@ func (o *GenerationOrchestrator) acquireOpenCodeSlot(ctx context.Context) (func(
 	}, nil
 }
 
-// CheckEngineAvailable 校验生成引擎名称合法性及 OpenCode 运行时可用性，返回规范化引擎名或 *EngineUnavailableError。
+// CheckEngineAvailable 校验单一 OpenCode Agent 运行时可用性（ADR-15 收敛，严禁暴露本地端口/密码）。
 func (o *GenerationOrchestrator) CheckEngineAvailable(ctx context.Context, rawEngine string) (string, error) {
 	trimmed := strings.TrimSpace(rawEngine)
-	if o.agentRunner != nil {
-		// ADR-15 单一常驻 OpenCode 执行器
-		if trimmed != "" && strings.ToLower(trimmed) != models.EngineOpenCode {
-			return "", &EngineUnavailableError{
-				Engine: trimmed,
-				Reason: fmt.Sprintf("ADR-15 已收敛为单一 OpenCode 引擎，不支持引擎 %q", trimmed),
-			}
-		}
-		if !config.AppConfig.OpenCode.IsEnabled() {
-			return "", &EngineUnavailableError{
-				Engine: models.EngineOpenCode,
-				Reason: "服务端配置已禁用 OpenCode 引擎",
-			}
-		}
-		hc := o.agentRunner.HealthCheck(ctx)
-		if !hc.Available {
-			reason := strings.TrimSpace(hc.Reason)
-			if reason == "" {
-				reason = "常驻 opencode serve 不可用"
-			}
-			return "", &EngineUnavailableError{
-				Engine: models.EngineOpenCode,
-				Reason: reason,
-			}
-		}
-		return models.EngineOpenCode, nil
-	}
-	if trimmed == "" {
-		return models.EngineNative, nil
-	}
-	if !models.IsValidEngine(trimmed) {
+	if trimmed != "" && strings.ToLower(trimmed) != models.EngineOpenCode {
 		return "", &EngineUnavailableError{
 			Engine: trimmed,
-			Reason: fmt.Sprintf("不支持的文档生成引擎 %q，仅支持 native 或 opencode", trimmed),
+			Reason: fmt.Sprintf("ADR-15 已收敛为单一 OpenCode 引擎，不支持引擎 %q", trimmed),
 		}
-	}
-	engine := models.NormalizeEngine(trimmed)
-	if engine == models.EngineNative {
-		return engine, nil
 	}
 	if !config.AppConfig.OpenCode.IsEnabled() {
 		return "", &EngineUnavailableError{
-			Engine: engine,
+			Engine: models.EngineOpenCode,
 			Reason: "服务端配置已禁用 OpenCode 引擎",
 		}
 	}
-	if o.opencodeRunner == nil {
+	if o.agentRunner == nil {
 		return "", &EngineUnavailableError{
-			Engine: engine,
-			Reason: "OpenCode Runner 未初始化",
+			Engine: models.EngineOpenCode,
+			Reason: "OpenCode 运行时未初始化",
 		}
 	}
-	probe := o.opencodeRunner.Probe(ctx)
-	if !probe.Available {
-		reason := strings.TrimSpace(probe.Reason)
+	hc := o.agentRunner.HealthCheck(ctx)
+	if !hc.Available {
+		reason := strings.TrimSpace(hc.Reason)
 		if reason == "" {
-			reason = "未检测到可用的 OpenCode CLI"
+			reason = "常驻 opencode serve 不可用"
 		}
 		return "", &EngineUnavailableError{
-			Engine: engine,
+			Engine: models.EngineOpenCode,
 			Reason: reason,
 		}
 	}
-	return engine, nil
+	return models.EngineOpenCode, nil
 }
 
-// ListEngines 返回服务端生成引擎实时探活状态（ADR-15 收敛为单常驻 OpenCode，严禁暴露端口/密码/配置）。
+// ListEngines 返回单常驻 OpenCode 运行时健康状态（严禁暴露本地端口、密码或 /api/config）。
 func (o *GenerationOrchestrator) ListEngines(ctx context.Context) EnginesResponse {
+	hc := agent.HealthStatus{Available: false, Reason: "OpenCode 运行时未初始化"}
 	if o.agentRunner != nil {
-		hc := o.agentRunner.HealthCheck(ctx)
-		ocAvailable := config.AppConfig.OpenCode.IsEnabled() && hc.Available
-		ocReason := strings.TrimSpace(hc.Reason)
-		if !config.AppConfig.OpenCode.IsEnabled() && ocReason == "" {
-			ocReason = "服务端已禁用 OpenCode 引擎"
-		}
-		return EnginesResponse{
-			DefaultEngine: models.EngineOpenCode,
-			Engines: []EngineInfoVO{
-				{
-					Name:        models.EngineOpenCode,
-					DisplayName: "OpenCode Agent 引擎",
-					Available:   ocAvailable,
-					Default:     true,
-					Version:     hc.Version,
-					InstanceGen: hc.InstanceGen,
-					Reason:      ocReason,
-				},
-			},
-		}
+		hc = o.agentRunner.HealthCheck(ctx)
 	}
-	ocProbe := opencode.ProbeStatus{
-		Available: false,
-		Reason:    "OpenCode Runner 未初始化",
-	}
-	if o.opencodeRunner != nil {
-		ocProbe = o.opencodeRunner.Probe(ctx)
-	}
-	ocAvailable := config.AppConfig.OpenCode.IsEnabled() && ocProbe.Available
-	ocReason := strings.TrimSpace(ocProbe.Reason)
+	ocAvailable := config.AppConfig.OpenCode.IsEnabled() && hc.Available
+	ocReason := strings.TrimSpace(hc.Reason)
 	if !config.AppConfig.OpenCode.IsEnabled() && ocReason == "" {
 		ocReason = "服务端已禁用 OpenCode 引擎"
 	}
-
-	defaultCfg := config.AppConfig.OpenCode.EffectiveDefaultEngine()
-	defaultEngine := models.EngineNative
-	if defaultCfg == models.EngineOpenCode && ocAvailable {
-		defaultEngine = models.EngineOpenCode
-	}
-
 	return EnginesResponse{
-		DefaultEngine: defaultEngine,
+		DefaultEngine: models.EngineOpenCode,
 		Engines: []EngineInfoVO{
 			{
-				Name:        models.EngineNative,
-				DisplayName: "Native 内置引擎",
-				Available:   true,
-				Default:     defaultEngine == models.EngineNative,
-			},
-			{
 				Name:        models.EngineOpenCode,
-				DisplayName: "OpenCode 深度探索引擎",
+				DisplayName: "OpenCode Agent 引擎",
 				Available:   ocAvailable,
-				Default:     defaultEngine == models.EngineOpenCode,
-				Version:     ocProbe.Version,
+				Default:     true,
+				Version:     hc.Version,
+				InstanceGen: hc.InstanceGen,
 				Reason:      ocReason,
 			},
 		},
 	}
 }
 
-// ResolveLatestEngineForDocument 查询目标文档最近一次生成/增量刷新任务的引擎偏好（ADR-15 收敛后固定返回 opencode）。
-func (o *GenerationOrchestrator) ResolveLatestEngineForDocument(ctx context.Context, docID uint) string {
-	if o == nil {
-		return models.EngineOpenCode
-	}
-	if o.agentRunner != nil {
-		return models.EngineOpenCode
-	}
-	if o.taskRepo == nil || docID == 0 {
-		return models.EngineNative
-	}
-	eng, err := o.taskRepo.GetLatestEngineByDocumentID(ctx, docID)
-	if err != nil {
-		return models.EngineNative
-	}
-	return models.NormalizeEngine(eng)
-}
-
-func (o *GenerationOrchestrator) acquireLLMSlot(ctx context.Context) (func(), error) {
-	if o.scheduler != nil {
-		return o.scheduler.AcquireLLMSlot(ctx)
-	}
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case o.llmSem <- struct{}{}:
-	}
-	if ctx.Err() != nil {
-		<-o.llmSem
-		return nil, ctx.Err()
-	}
-	var once sync.Once
-	return func() {
-		once.Do(func() { <-o.llmSem })
-	}, nil
+// ResolveLatestEngineForDocument ADR-15 收敛后固定返回 opencode。
+func (o *GenerationOrchestrator) ResolveLatestEngineForDocument(_ context.Context, _ uint) string {
+	return models.EngineOpenCode
 }
 
 func (o *GenerationOrchestrator) wrapScheduledJob(job ScheduledJob) ScheduledJob {
@@ -524,46 +393,27 @@ func NewGenerationOrchestrator(
 	taskRepo TaskRepo,
 	docRepo DocumentRepo,
 	govRepo GovernanceRepo,
-	llmClient *llm.Client,
-	maxLLMConcurrency int,
+	maxConcurrency int,
 ) *GenerationOrchestrator {
-	if llmClient == nil {
-		llmClient = llm.NewClient().WithUserAgent(config.AppConfig.LLM.EffectiveUserAgent())
-	}
-	if maxLLMConcurrency <= 0 {
-		maxLLMConcurrency = 8
-	}
-	ocRunner := opencode.NewRunnerWithConfigGetter(func() opencode.Config {
-		cfg := config.AppConfig.OpenCode
-		return opencode.Config{
-			Enabled:                cfg.IsEnabled(),
-			BinaryPath:             cfg.EffectiveBinaryPath(),
-			TimeoutSeconds:         cfg.EffectiveTimeoutSeconds(),
-			IdleTimeoutSeconds:     cfg.EffectiveIdleTimeoutSeconds(),
-			ContinuationEnabled:    cfg.IsContinuationEnabled(),
-			ContinuationMaxSeconds: cfg.EffectiveContinuationMaxSeconds(),
-		}
-	})
 	ocMaxConc := config.AppConfig.OpenCode.EffectiveMaxConcurrency()
+	if maxConcurrency > 0 {
+		ocMaxConc = maxConcurrency
+	}
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	return &GenerationOrchestrator{
-		masterRepo:        masterRepo,
-		docTypeRepo:       docTypeRepo,
-		docTypeSvc:        docTypeSvc,
-		snapSvc:           snapSvc,
-		taskRepo:          taskRepo,
-		docRepo:           docRepo,
-		govRepo:           govRepo,
-		llmClient:         llmClient,
-		opencodeRunner:    ocRunner,
-		eventHub:          NewTaskEventHub(),
-		verifier:          verifier.New(),
-		maxTokensPerBatch: 1000000,
-		llmSem:            make(chan struct{}, maxLLMConcurrency),
-		opencodeSem:       make(chan struct{}, ocMaxConc),
-		baseCtx:           baseCtx,
-		baseCancel:        baseCancel,
-		cancelFuncs:       make(map[uint]context.CancelFunc),
+		masterRepo:  masterRepo,
+		docTypeRepo: docTypeRepo,
+		docTypeSvc:  docTypeSvc,
+		snapSvc:     snapSvc,
+		taskRepo:    taskRepo,
+		docRepo:     docRepo,
+		govRepo:     govRepo,
+		eventHub:    NewTaskEventHub(),
+		verifier:    verifier.New(),
+		opencodeSem: make(chan struct{}, ocMaxConc),
+		baseCtx:     baseCtx,
+		baseCancel:  baseCancel,
+		cancelFuncs: make(map[uint]context.CancelFunc),
 	}
 }
 
@@ -902,7 +752,7 @@ func (o *GenerationOrchestrator) SubmitIncrementalRefreshTask(
 	}); err != nil {
 		o.unregisterCancel(task.ID)
 		cancel()
-		o.markTaskFailed(ctx, task.ID, models.TaskStatusPending, "QUEUE_FULL", err.Error(), nil, 0)
+		o.markTaskFailed(ctx, task.ID, models.TaskStatusPending, "QUEUE_FULL", err.Error())
 		return nil, err
 	}
 
@@ -1012,8 +862,8 @@ func (o *GenerationOrchestrator) GetTaskDetail(ctx context.Context, taskID uint)
 		repoName = repo.Name
 	}
 	commitSHA := ""
-	if task.SnapshotID != nil {
-		if snap, _, _, sErr := o.snapSvc.LoadIRBundleBySnapshotID(ctx, *task.SnapshotID); sErr == nil && snap != nil {
+	if task.SnapshotID != nil && o.snapSvc != nil && o.snapSvc.snapRepo != nil {
+		if snap, sErr := o.snapSvc.snapRepo.GetByID(ctx, *task.SnapshotID); sErr == nil && snap != nil {
 			commitSHA = snap.CommitSHA
 		}
 	}
@@ -1233,7 +1083,8 @@ func (o *GenerationOrchestrator) RetryTask(
 
 	engineInput := strings.TrimSpace(req.Engine)
 	if engineInput == "" {
-		engineInput = models.NormalizeEngine(task.Engine)
+		// ADR-15：重试历史旧引擎（含 native）任务时自动升级为单一 OpenCode 引擎
+		engineInput = models.EngineOpenCode
 	}
 
 	repo, err := o.masterRepo.GetRepository(ctx, task.RepoID)
@@ -1530,7 +1381,6 @@ func (o *GenerationOrchestrator) executeGenerateTask(
 	dbCtx := context.Background()
 	now := time.Now()
 
-	// 1. pending -> extracting
 	if err := o.taskRepo.TransitionTaskStatus(dbCtx, taskID, models.TaskStatusPending, models.TaskStatusExtracting, map[string]any{
 		"started_at":       now,
 		"progress_percent": 10,
@@ -1548,380 +1398,9 @@ func (o *GenerationOrchestrator) executeGenerateTask(
 		return
 	}
 
-	// ADR-15：若已注入单常驻 OpenCode AgentRunner，统一经 OpenCode + 纯 Go RepoMap + 四级 Verifier 执行
-	if o.agentRunner != nil {
-		o.executeGenerateTaskWithAgentRunner(ctx, dbCtx, taskID, task, repo, slugs, operatorID)
-		return
-	}
-
-	// 2. Git 同步 + L1 Code IR 抽取（Singleflight 去重 + 缓存命中复用），期间持 repo/snapshot 租约
-	releaseRepoLease := o.leaseMgr.AcquireRepo(repo.ID)
-	defer releaseRepoLease()
-
-	snapReady, err := o.snapSvc.EnsureSnapshot(ctx, repo, task.Subdirectory, task.RefName)
-	if err != nil {
-		if ctx.Err() != nil {
-			o.markTaskCanceled(dbCtx, taskID, models.TaskStatusExtracting)
-			return
-		}
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "EXTRACT_FAILED", err.Error(), nil, 0)
-		return
-	}
-
-	snapID := snapReady.Snapshot.ID
-	releaseSnapLease := o.leaseMgr.AcquireSnapshot(snapID)
-	defer releaseSnapLease()
-	_ = o.taskRepo.UpdateTaskFields(dbCtx, taskID, map[string]any{
-		"snapshot_id":      snapID,
-		"progress_percent": 20,
-	})
-
-	plans := make([]*docTypeExecPlan, 0, len(slugs))
-	assetsForBudget := make([]*doctype.AssetBundle, 0, len(slugs))
-	lockedByDoc := make(map[string]map[string]bool)
-
-	for _, slug := range slugs {
-		dtModel, dtRev, dtErr := o.docTypeRepo.GetBySlug(dbCtx, slug)
-		if dtErr != nil || dtModel == nil || dtRev == nil {
-			o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "DOC_TYPE_NOT_FOUND", fmt.Sprintf("加载文档类型 %s 失败", slug), nil, 0)
-			return
-		}
-		asset, loadErr := o.loadDocTypeAssetFromRevision(dtRev, slug)
-		if loadErr != nil {
-			o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "DOC_TYPE_INVALID", loadErr.Error(), nil, 0)
-			return
-		}
-
-		plan := &docTypeExecPlan{
-			slug:           slug,
-			asset:          asset,
-			revID:          dtRev.ID,
-			priorSections:  make(map[string]models.DocumentSectionSnapshot),
-			priorEvAnchors: make(map[string][]models.EvidenceAnchor),
-		}
-
-		// 检查已有文档的 locked 槽位（叠加 SectionEvidence 实时所有权）以便豁免覆盖并免计预算
-		if exDoc, exErr := o.docRepo.GetByScope(dbCtx, repo.ID, task.Subdirectory, snapReady.Snapshot.RefName, slug); exErr == nil && exDoc != nil {
-			plan.existingDoc = exDoc
-			plan.reviewGuidance = o.buildReviewGuidanceMap(dbCtx, exDoc.ID)
-			if exDoc.CurrentRevisionNo > 0 {
-				if prevRev, prevEvs, pErr := o.docRepo.GetRevisionWithSections(dbCtx, exDoc.ID, exDoc.CurrentRevisionNo); pErr == nil && prevRev != nil {
-					plan.priorCommitSHA = prevRev.CommitSHA
-					plan.priorEvRows = prevEvs
-					snaps := overlaySectionMetadata(unmarshalSectionSnapshots(prevRev.SectionsJSON), prevEvs)
-					plan.priorOrdered = snaps
-					for _, sn := range snaps {
-						plan.priorSections[sn.SlotID] = sn
-						if sn.Ownership == models.OwnershipLocked && strings.TrimSpace(sn.Markdown) != "" {
-							if lockedByDoc[slug] == nil {
-								lockedByDoc[slug] = make(map[string]bool)
-							}
-							lockedByDoc[slug][sn.SlotID] = true
-						}
-					}
-					for _, ev := range prevEvs {
-						var anchors []models.EvidenceAnchor
-						_ = json.Unmarshal(ev.EvidencesJSON, &anchors)
-						plan.priorEvAnchors[ev.SlotID] = anchors
-					}
-				}
-			}
-		}
-
-		plans = append(plans, plan)
-		assetsForBudget = append(assetsForBudget, asset)
-	}
-
-	// 4. 加载 LLM 模型端点配置与单任务保护上限
-	llmSet, cfgErr := o.loadLLMEndpointsAndLimits(dbCtx, assetsForBudget)
-	if cfgErr != nil {
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "LLM_CONFIG_INVALID", cfgErr.Error(), nil, 0)
-		return
-	}
-
-	refSnaps, refPromptDocs := o.resolveTaskPromptDocs(task)
-	wholeRepoRollup := o.isWholeRepoRollup(dbCtx, repo.ID, task.Subdirectory)
-
-	// 5. ADR-15：已废除业务 Token/文件配额硬熔断，不再因估算超限拒单
-	budgetRes := llm.BudgetCheckResult{}
-
-	if ctx.Err() != nil {
-		o.markTaskCanceled(dbCtx, taskID, models.TaskStatusExtracting)
-		return
-	}
-
-	// 6. extracting -> generating
-	if err := o.taskRepo.TransitionTaskStatus(dbCtx, taskID, models.TaskStatusExtracting, models.TaskStatusGenerating, map[string]any{
-		"snapshot_id":      snapID,
-		"estimated_tokens": budgetRes.Advice.EstimatedTokens,
-		"progress_percent": 25,
-	}); err != nil {
-		return
-	}
-
-	taskEngine := models.NormalizeEngine(task.Engine)
-
-	// 7. 生成或复用快照级共享术语表 glossary.json.gz（SC-02，统一使用系统默认模型；OpenCode Mode B 允许降级）
-	defaultEp := llmSet.endpointFor("")
-	glossary, err := o.snapSvc.EnsureGlossary(ctx, snapReady.Snapshot, snapReady.Loc, snapReady.IR, o.llmClient, defaultEp, func(u *llm.UsageMetrics, st, errCode string) {
-		o.recordUsage(dbCtx, &taskID, nil, repo.ID, "", nil, "", "glossary", u, st, errCode, operatorID)
-	})
-	if err != nil {
-		if ctx.Err() != nil {
-			o.markTaskCanceled(dbCtx, taskID, models.TaskStatusGenerating)
-			return
-		}
-		isModeBOpenCode := taskEngine == models.EngineOpenCode && llmSet.isAllModeBOpenCode(plans)
-		if isModeBOpenCode {
-			log.Printf("[%s] OpenCode Mode B Glossary 生成降级忽略（task=%d）: %v", config.ServiceName, taskID, err)
-			glossary = nil
-		} else {
-			o.markTaskFailed(dbCtx, taskID, models.TaskStatusGenerating, "GLOSSARY_FAILED", err.Error(), nil, budgetRes.Advice.EstimatedTokens)
-			return
-		}
-	}
-
-	if ctx.Err() != nil {
-		o.markTaskCanceled(dbCtx, taskID, models.TaskStatusGenerating)
-		return
-	}
-
-	// 7b. 若为整仓生成 (Subdirectory == "")，为开启 module_digests 的 DocType 装配各活跃子模块确定性摘要与跨模块依赖图（ADR-04 D-4）
-	if task.Subdirectory == "" {
-		for _, p := range plans {
-			if hasContextInput(p.asset.Meta.ContextInputs, "module_digests") {
-				digests, activeMods := o.buildModuleDigestsForRepo(dbCtx, repo.ID, snapReady.Snapshot.RefName, p.asset, glossary)
-				if len(digests) > 0 {
-					p.moduleDigests = digests
-					p.crossModuleGraph = codeir.BuildCrossModuleGraph(snapReady.IR, activeMods)
-				}
-			}
-		}
-	} else if snapReady.ModuleContext == nil {
-		snapReady.ModuleContext = o.snapSvc.LoadModuleContext(dbCtx, snapReady.Snapshot, snapReady.Loc)
-	}
-
-	// 8. 创建槽位子任务记录（archdoc_gen_slot_tasks）
-	var slotTasks []models.GenSlotTask
-	for _, p := range plans {
-		for _, sl := range p.asset.Meta.Slots {
-			status := models.SlotTaskPending
-			outMD := ""
-			if lockedByDoc[p.slug] != nil && lockedByDoc[p.slug][sl.SlotID] {
-				status = models.SlotTaskSkippedLocked
-				outMD = p.priorSections[sl.SlotID].Markdown
-			}
-			slotTasks = append(slotTasks, models.GenSlotTask{
-				TaskID:            taskID,
-				DocTypeSlug:       p.slug,
-				DocTypeRevisionID: p.revID,
-				SlotID:            sl.SlotID,
-				Status:            status,
-				ModelName:         modelLabelForPlan(taskEngine, llmSet, p.asset.Meta.PreferredModel),
-				OutputMarkdown:    outMD,
-			})
-		}
-	}
-	if err := o.taskRepo.CreateSlotTasks(dbCtx, slotTasks); err != nil {
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusGenerating, "CREATE_SLOTS_FAILED", err.Error(), nil, budgetRes.Advice.EstimatedTokens)
-		return
-	}
-
-	// 按 (slug, slot_id) 索引已创建的子任务（携带 DB ID）
-	slotTaskMap := make(map[string]*models.GenSlotTask, len(slotTasks))
-	for i := range slotTasks {
-		key := slotTasks[i].DocTypeSlug + "::" + slotTasks[i].SlotID
-		slotTaskMap[key] = &slotTasks[i]
-	}
-
-	// 9. 受全局信号量约束执行槽位生成（按 DocType 共享稳定随机 Nonce 以最大化 KV Cache 前缀命中）
-	activeSlots := 0
-	for i := range slotTasks {
-		if slotTasks[i].Status != models.SlotTaskSkippedLocked {
-			activeSlots++
-		}
-	}
-
-	var (
-		slotWG         sync.WaitGroup
-		mu             sync.Mutex
-		completedSlots int
-		failedSlots    int
-	)
-
-	if taskEngine == models.EngineOpenCode {
-		completedSlots, failedSlots = o.executeOpenCodeDocPlans(
-			ctx, dbCtx, taskID, repo, task, snapReady, glossary, plans, llmSet, slotTaskMap, activeSlots, operatorID,
-		)
-	} else {
-		for _, p := range plans {
-			batchNonce := llm.GenerateNonce()
-			epCfg := llmSet.endpointFor(p.asset.Meta.PreferredModel)
-			for _, sl := range p.asset.Meta.Slots {
-				st := slotTaskMap[p.slug+"::"+sl.SlotID]
-				if st.Status == models.SlotTaskSkippedLocked {
-					continue
-				}
-
-				// 按全局信号量槽位受控并发（若上下文已取消则不再发出任何新的 LLM 请求）
-				releaseLLMSlot, semErr := o.acquireLLMSlot(ctx)
-				if semErr != nil {
-					cancelTime := time.Now()
-					st.Status = models.SlotTaskCanceled
-					st.FinishedAt = &cancelTime
-					_ = o.taskRepo.UpdateSlotTask(dbCtx, st)
-					continue
-				}
-
-				planCopy := p
-				slotSpec := sl
-				slotRow := st
-				slotWG.Add(1)
-				go func() {
-					defer slotWG.Done()
-					defer releaseLLMSlot()
-
-					if ctx.Err() != nil {
-						tNow := time.Now()
-						slotRow.Status = models.SlotTaskCanceled
-						slotRow.FinishedAt = &tNow
-						_ = o.taskRepo.UpdateSlotTask(dbCtx, slotRow)
-						return
-					}
-
-					startAt := time.Now()
-					slotRow.Status = models.SlotTaskRunning
-					slotRow.AttemptCount++
-					slotRow.StartedAt = &startAt
-					_ = o.taskRepo.UpdateSlotTask(dbCtx, slotRow)
-
-					priorHybrid := ""
-					if slotSpec.Ownership == models.OwnershipHybrid {
-						if prev, ok := planCopy.priorSections[slotSpec.SlotID]; ok && prev.ManuallyEdited {
-							priorHybrid = prev.Markdown
-						}
-					}
-
-					maxOut := 0
-					if planCopy.asset.Meta.MaxOutputTokens > 0 {
-						maxOut = maxIntVal(planCopy.asset.Meta.MaxOutputTokens/maxIntVal(len(planCopy.asset.Meta.Slots), 1), 4096)
-					}
-
-					slotSpecForCall := filterSlotSpecForScope(slotSpec, task.Subdirectory, planCopy.asset.Meta, len(planCopy.moduleDigests) > 0)
-					var modCtxForCall *codeir.ModuleContextFacet
-					if task.Subdirectory != "" && hasContextInput(planCopy.asset.Meta.ContextInputs, "module_context") {
-						modCtxForCall = snapReady.ModuleContext
-					}
-
-					resp, callErr := o.executeSlotLLM(ctx, slotExecInput{
-						RepoID:            repo.ID,
-						Subdirectory:      task.Subdirectory,
-						DocType:           planCopy.asset,
-						Slot:              slotSpecForCall,
-						Glossary:          glossary,
-						IR:                snapReady.IR,
-						ModuleContext:     modCtxForCall,
-						ModuleDigests:     planCopy.moduleDigests,
-						CrossModuleGraph:  planCopy.crossModuleGraph,
-						RefDocs:           refPromptDocs,
-						IsWholeRepoRollup: wholeRepoRollup,
-						PriorHybridMD:     priorHybrid,
-						ReviewGuidance:    guidanceForSlot(planCopy.reviewGuidance, slotSpec.SlotID),
-						Nonce:             batchNonce,
-						Endpoint:          epCfg,
-						MaxTokens:         maxOut,
-					})
-					finAt := time.Now()
-					slotRow.FinishedAt = &finAt
-
-					if callErr != nil {
-						if ctx.Err() != nil {
-							slotRow.Status = models.SlotTaskCanceled
-							slotRow.ErrorMessage = "任务已取消"
-							o.recordUsage(dbCtx, &taskID, nil, repo.ID, planCopy.slug, &planCopy.revID, slotSpec.SlotID, "slot_gen", &llm.UsageMetrics{ModelName: epCfg.ModelName}, "canceled", "TASK_CANCELED", operatorID)
-						} else {
-							slotRow.Status = models.SlotTaskFailed
-							slotRow.ErrorMessage = callErr.Error()
-							mu.Lock()
-							failedSlots++
-							mu.Unlock()
-							o.recordUsage(dbCtx, &taskID, nil, repo.ID, planCopy.slug, &planCopy.revID, slotSpec.SlotID, "slot_gen", &llm.UsageMetrics{ModelName: epCfg.ModelName}, "failed", "LLM_CALL_FAILED", operatorID)
-						}
-						_ = o.taskRepo.UpdateSlotTask(dbCtx, slotRow)
-						return
-					}
-
-					md, anchors := llm.ParseSlotLLMOutput(resp.Content)
-					anchorsJSON, _ := json.Marshal(anchors)
-					slotRow.Status = models.SlotTaskCompleted
-					slotRow.OutputMarkdown = md
-					slotRow.CitedAnchorsJSON = datatypes.JSON(anchorsJSON)
-					slotRow.ErrorMessage = ""
-					_ = o.taskRepo.UpdateSlotTask(dbCtx, slotRow)
-
-					o.recordUsage(dbCtx, &taskID, nil, repo.ID, planCopy.slug, &planCopy.revID, slotSpec.SlotID, "slot_gen", &resp.Usage, "success", "", operatorID)
-
-					mu.Lock()
-					completedSlots++
-					done := completedSlots + failedSlots
-					pct := 25
-					if activeSlots > 0 {
-						pct = 25 + int(float64(done)/float64(activeSlots)*55)
-					}
-					mu.Unlock()
-					_ = o.taskRepo.UpdateTaskFields(dbCtx, taskID, map[string]any{"progress_percent": pct})
-				}()
-			}
-		}
-		slotWG.Wait()
-	}
-
-	if ctx.Err() != nil {
-		o.markTaskCanceled(dbCtx, taskID, models.TaskStatusGenerating)
-		return
-	}
-
-	if activeSlots > 0 && completedSlots == 0 && failedSlots == activeSlots {
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusGenerating, "ALL_SLOTS_FAILED", "全部活跃槽位生成失败", nil, budgetRes.Advice.EstimatedTokens)
-		return
-	}
-
-	// 10. generating -> verifying
-	if err := o.taskRepo.TransitionTaskStatus(dbCtx, taskID, models.TaskStatusGenerating, models.TaskStatusVerifying, map[string]any{
-		"progress_percent": 85,
-	}); err != nil {
-		return
-	}
-
-	// 11. 为每个 DocType 组装草稿章节、运行 Verifier 四重门禁并落库不可变 Revision
-	for _, p := range plans {
-		doc, docErr := o.persistGeneratedDocument(
-			dbCtx, repo, task, snapReady, p.asset, p.revID, slotTaskMap, p.priorOrdered, p.priorEvAnchors, p.priorEvRows, p.priorCommitSHA, p.moduleDigests, refSnaps, operatorID,
-		)
-		if docErr != nil {
-			o.markTaskFailed(dbCtx, taskID, models.TaskStatusVerifying, "VERIFY_PERSIST_FAILED", docErr.Error(), nil, budgetRes.Advice.EstimatedTokens)
-			return
-		}
-		for _, sl := range p.asset.Meta.Slots {
-			if st := slotTaskMap[p.slug+"::"+sl.SlotID]; st != nil {
-				docID := doc.ID
-				st.DocumentID = &docID
-				_ = o.taskRepo.UpdateSlotTask(dbCtx, st)
-			}
-		}
-	}
-
-	// 12. verifying -> ready
-	finNow := time.Now()
-	_ = o.taskRepo.TransitionTaskStatus(dbCtx, taskID, models.TaskStatusVerifying, models.TaskStatusReady, map[string]any{
-		"progress_percent": 100,
-		"finished_at":      finNow,
-	})
+	o.executeGenerateTaskWithAgentRunner(ctx, dbCtx, taskID, task, repo, slugs, operatorID)
 }
 
-// executeIncrementalRefreshTask 执行单篇文档章节级增量刷新：
-// 仅对 targetSlots \ lockedSlots 发起 L2 LLM 调用；未受影响章节与 locked 章节 content_sha256 严格字节级不变；
-// 受漂移影响的 locked 章节强制保留原内容并标记 needs_drift_review=true（SC-11）。
 func (o *GenerationOrchestrator) executeIncrementalRefreshTask(
 	ctx context.Context,
 	taskID uint,
@@ -1929,8 +1408,8 @@ func (o *GenerationOrchestrator) executeIncrementalRefreshTask(
 	doc *models.Document,
 	targetSlots []string,
 	driftedLockedSlots map[string]bool,
-	needSyncCode bool,
-	engine string,
+	_ bool,
+	_ string,
 	operatorID uint,
 ) {
 	dbCtx := context.Background()
@@ -1947,494 +1426,7 @@ func (o *GenerationOrchestrator) executeIncrementalRefreshTask(
 		return
 	}
 
-	// ADR-15：若已注入单常驻 OpenCode AgentRunner，统一经 OpenCode 执行章节级增量刷新
-	if o.agentRunner != nil {
-		o.executeIncrementalRefreshWithAgentRunner(ctx, dbCtx, taskID, repo, doc, targetSlots, driftedLockedSlots, operatorID)
-		return
-	}
-
-	releaseRepoLease := o.leaseMgr.AcquireRepo(repo.ID)
-	defer releaseRepoLease()
-
-	// 加载当前最新文档修订及章节元数据（叠加 SectionEvidence 实时 ownership）
-	latestDoc, err := o.docRepo.GetByID(dbCtx, doc.ID)
-	if err != nil {
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "DOC_NOT_FOUND", err.Error(), nil, 0)
-		return
-	}
-	if latestDoc.CurrentRevisionNo <= 0 {
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "DOC_NO_REVISION", "目标文档尚无基础修订", nil, 0)
-		return
-	}
-	prevRev, prevEvs, err := o.docRepo.GetRevisionWithSections(dbCtx, latestDoc.ID, latestDoc.CurrentRevisionNo)
-	if err != nil {
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "REV_NOT_FOUND", err.Error(), nil, 0)
-		return
-	}
-
-	taskRow, _, _ := o.taskRepo.GetTaskWithSlots(dbCtx, taskID)
-	refSnaps, refPromptDocs := o.resolveTaskPromptDocs(taskRow)
-	wholeRepoRollup := o.isWholeRepoRollup(dbCtx, repo.ID, latestDoc.Subdirectory)
-
-	priorOrdered := overlaySectionMetadata(unmarshalSectionSnapshots(prevRev.SectionsJSON), prevEvs)
-	priorBySlot := make(map[string]models.DocumentSectionSnapshot, len(priorOrdered))
-	for _, sn := range priorOrdered {
-		priorBySlot[sn.SlotID] = sn
-	}
-	priorEvBySlot := make(map[string][]models.EvidenceAnchor, len(prevEvs))
-	for _, ev := range prevEvs {
-		var anchors []models.EvidenceAnchor
-		_ = json.Unmarshal(ev.EvidencesJSON, &anchors)
-		priorEvBySlot[ev.SlotID] = anchors
-	}
-	priorRefCitsBySlot, _ := collectPriorRefCitationsBySlot(prevEvs)
-
-	// 准备 Code IR 快照：存在 Code Drift 或旧快照不可用时同步最新快照，否则复用旧快照
-	var snapReady *SnapshotReady
-	if !needSyncCode && prevRev.SnapshotID > 0 {
-		if snap, loc, irBundle, loadErr := o.snapSvc.LoadIRBundleBySnapshotID(dbCtx, prevRev.SnapshotID); loadErr == nil && snap != nil && irBundle != nil {
-			modCtx := o.snapSvc.LoadModuleContext(dbCtx, snap, loc)
-			snapReady = &SnapshotReady{Snapshot: snap, Loc: loc, IR: irBundle, ModuleContext: modCtx, Reused: true}
-		}
-	}
-	if snapReady == nil {
-		sr, syncErr := o.snapSvc.EnsureSnapshot(ctx, repo, latestDoc.Subdirectory, latestDoc.RefName)
-		if syncErr != nil {
-			if ctx.Err() != nil {
-				o.markTaskCanceled(dbCtx, taskID, models.TaskStatusExtracting)
-				return
-			}
-			o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "EXTRACT_FAILED", syncErr.Error(), nil, 0)
-			return
-		}
-		snapReady = sr
-	}
-
-	snapID := snapReady.Snapshot.ID
-	releaseSnapLease := o.leaseMgr.AcquireSnapshot(snapID)
-	defer releaseSnapLease()
-
-	_ = o.taskRepo.UpdateTaskFields(dbCtx, taskID, map[string]any{
-		"snapshot_id":      snapID,
-		"progress_percent": 20,
-	})
-
-	dtModel, dtRev, dtErr := o.docTypeRepo.GetBySlug(dbCtx, latestDoc.DocTypeSlug)
-	if dtErr != nil || dtModel == nil || dtRev == nil {
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "DOC_TYPE_NOT_FOUND", "加载文档类型修订失败", nil, 0)
-		return
-	}
-	asset, loadErr := o.loadDocTypeAssetFromRevision(dtRev, latestDoc.DocTypeSlug)
-	if loadErr != nil {
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "DOC_TYPE_INVALID", loadErr.Error(), nil, 0)
-		return
-	}
-
-	// 防御性再次剔除 locked 槽位，确保 locked 章节绝对零 LLM 调用且字节级不变
-	targetSet := make(map[string]bool, len(targetSlots))
-	for _, sid := range targetSlots {
-		if prev, ok := priorBySlot[sid]; ok && prev.Ownership == models.OwnershipLocked {
-			driftedLockedSlots[sid] = true
-			continue
-		}
-		targetSet[sid] = true
-	}
-
-	llmSet, cfgErr := o.loadLLMEndpointsAndLimits(dbCtx, []*doctype.AssetBundle{asset})
-	if cfgErr != nil {
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "LLM_CONFIG_INVALID", cfgErr.Error(), nil, 0)
-		return
-	}
-
-	if err := o.taskRepo.TransitionTaskStatus(dbCtx, taskID, models.TaskStatusExtracting, models.TaskStatusGenerating, map[string]any{
-		"snapshot_id":      snapID,
-		"progress_percent": 30,
-	}); err != nil {
-		return
-	}
-
-	// 增量刷新优先复用已有仓库级共享术语表缓存（不额外发起 Glossary LLM 调用，精确收敛单槽位调用次数）
-	var glossary *codeir.GlossaryCache
-	if cachedGlossary, gErr := o.snapSvc.ReadCachedGlossary(dbCtx, snapReady.Snapshot, snapReady.Loc); gErr == nil && cachedGlossary != nil {
-		glossary = cachedGlossary
-	}
-
-	var (
-		moduleDigests    []codeir.ModuleDigestInput
-		crossModuleGraph []codeir.CrossModuleEdge
-	)
-	if latestDoc.Subdirectory == "" && hasContextInput(asset.Meta.ContextInputs, "module_digests") {
-		digests, activeMods := o.buildModuleDigestsForRepo(dbCtx, repo.ID, snapReady.Snapshot.RefName, asset, glossary)
-		if len(digests) > 0 {
-			moduleDigests = digests
-			crossModuleGraph = codeir.BuildCrossModuleGraph(snapReady.IR, activeMods)
-		}
-	} else if latestDoc.Subdirectory != "" && snapReady.ModuleContext == nil {
-		snapReady.ModuleContext = o.snapSvc.LoadModuleContext(dbCtx, snapReady.Snapshot, snapReady.Loc)
-	}
-
-	// 仅对目标非锁定槽位创建活跃子任务并调用 LLM
-	taskEngine := models.NormalizeEngine(engine)
-	reviewGuidanceMap := o.buildReviewGuidanceMap(dbCtx, latestDoc.ID)
-	var slotTasks []models.GenSlotTask
-	docIDVal := latestDoc.ID
-	for _, sl := range asset.Meta.Slots {
-		if !targetSet[sl.SlotID] {
-			continue
-		}
-		slotTasks = append(slotTasks, models.GenSlotTask{
-			TaskID:            taskID,
-			DocTypeSlug:       asset.Slug,
-			DocTypeRevisionID: dtRev.ID,
-			SlotID:            sl.SlotID,
-			DocumentID:        &docIDVal,
-			Status:            models.SlotTaskPending,
-			ModelName:         modelLabelForPlan(taskEngine, llmSet, asset.Meta.PreferredModel),
-		})
-	}
-	if len(slotTasks) == 0 {
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusGenerating, "NO_REFRESHABLE_SLOTS", "未命中任何可刷新的非锁定槽位", nil, 0)
-		return
-	}
-	if err := o.taskRepo.CreateSlotTasks(dbCtx, slotTasks); err != nil {
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusGenerating, "CREATE_SLOTS_FAILED", err.Error(), nil, 0)
-		return
-	}
-
-	slotTaskByID := make(map[string]*models.GenSlotTask, len(slotTasks))
-	for i := range slotTasks {
-		slotTaskByID[slotTasks[i].SlotID] = &slotTasks[i]
-	}
-
-	epCfg := llmSet.endpointFor(asset.Meta.PreferredModel)
-	batchNonce := llm.GenerateNonce()
-
-	var (
-		slotWG         sync.WaitGroup
-		mu             sync.Mutex
-		completedSlots int
-		failedSlots    int
-	)
-	activeSlots := len(slotTasks)
-
-	if taskEngine == models.EngineOpenCode {
-		completedSlots, failedSlots = o.executeOpenCodeIncrementalRefresh(
-			ctx, dbCtx, taskID, repo, latestDoc, snapReady, asset, dtRev.ID, glossary,
-			moduleDigests, crossModuleGraph, refPromptDocs, wholeRepoRollup, priorBySlot, reviewGuidanceMap, llmSet, slotTaskByID, operatorID,
-		)
-	} else {
-		for _, sl := range asset.Meta.Slots {
-			st, needRun := slotTaskByID[sl.SlotID]
-			if !needRun {
-				continue
-			}
-
-			releaseSlot, semErr := o.acquireLLMSlot(ctx)
-			if semErr != nil {
-				cancelTime := time.Now()
-				st.Status = models.SlotTaskCanceled
-				st.FinishedAt = &cancelTime
-				_ = o.taskRepo.UpdateSlotTask(dbCtx, st)
-				continue
-			}
-
-			slotSpec := sl
-			slotRow := st
-			slotWG.Add(1)
-			go func() {
-				defer slotWG.Done()
-				defer releaseSlot()
-
-				if ctx.Err() != nil {
-					tNow := time.Now()
-					slotRow.Status = models.SlotTaskCanceled
-					slotRow.FinishedAt = &tNow
-					_ = o.taskRepo.UpdateSlotTask(dbCtx, slotRow)
-					return
-				}
-
-				startAt := time.Now()
-				slotRow.Status = models.SlotTaskRunning
-				slotRow.AttemptCount++
-				slotRow.StartedAt = &startAt
-				_ = o.taskRepo.UpdateSlotTask(dbCtx, slotRow)
-
-				priorHybrid := ""
-				if prev, ok := priorBySlot[slotSpec.SlotID]; ok && (prev.Ownership == models.OwnershipHybrid || prev.ManuallyEdited) {
-					priorHybrid = prev.Markdown
-				}
-
-				slotSpecForCall := filterSlotSpecForScope(slotSpec, snapReady.Loc.Subdir, asset.Meta, len(moduleDigests) > 0)
-				var modCtxForCall *codeir.ModuleContextFacet
-				if snapReady.Loc.Subdir != "" && hasContextInput(asset.Meta.ContextInputs, "module_context") {
-					modCtxForCall = snapReady.ModuleContext
-				}
-
-				resp, callErr := o.executeSlotLLM(ctx, slotExecInput{
-					RepoID:            repo.ID,
-					Subdirectory:      snapReady.Loc.Subdir,
-					DocType:           asset,
-					Slot:              slotSpecForCall,
-					Glossary:          glossary,
-					IR:                snapReady.IR,
-					ModuleContext:     modCtxForCall,
-					ModuleDigests:     moduleDigests,
-					CrossModuleGraph:  crossModuleGraph,
-					RefDocs:           refPromptDocs,
-					IsWholeRepoRollup: wholeRepoRollup,
-					PriorHybridMD:     priorHybrid,
-					ReviewGuidance:    guidanceForSlot(reviewGuidanceMap, slotSpec.SlotID),
-					Nonce:             batchNonce,
-					Endpoint:          epCfg,
-				})
-				finAt := time.Now()
-				slotRow.FinishedAt = &finAt
-				if callErr != nil {
-					if ctx.Err() != nil {
-						slotRow.Status = models.SlotTaskCanceled
-						slotRow.ErrorMessage = "任务已取消"
-						o.recordUsage(dbCtx, &taskID, &docIDVal, repo.ID, asset.Slug, &dtRev.ID, slotSpec.SlotID, "slot_gen", &llm.UsageMetrics{ModelName: epCfg.ModelName}, "canceled", "TASK_CANCELED", operatorID)
-					} else {
-						slotRow.Status = models.SlotTaskFailed
-						slotRow.ErrorMessage = callErr.Error()
-						mu.Lock()
-						failedSlots++
-						mu.Unlock()
-						o.recordUsage(dbCtx, &taskID, &docIDVal, repo.ID, asset.Slug, &dtRev.ID, slotSpec.SlotID, "slot_gen", &llm.UsageMetrics{ModelName: epCfg.ModelName}, "failed", "LLM_CALL_FAILED", operatorID)
-					}
-					_ = o.taskRepo.UpdateSlotTask(dbCtx, slotRow)
-					return
-				}
-
-				md, anchors := llm.ParseSlotLLMOutput(resp.Content)
-				anchorsJSON, _ := json.Marshal(anchors)
-				slotRow.Status = models.SlotTaskCompleted
-				slotRow.OutputMarkdown = md
-				slotRow.CitedAnchorsJSON = datatypes.JSON(anchorsJSON)
-				slotRow.ErrorMessage = ""
-				_ = o.taskRepo.UpdateSlotTask(dbCtx, slotRow)
-
-				o.recordUsage(dbCtx, &taskID, &docIDVal, repo.ID, asset.Slug, &dtRev.ID, slotSpec.SlotID, "slot_gen", &resp.Usage, "success", "", operatorID)
-
-				mu.Lock()
-				completedSlots++
-				done := completedSlots + failedSlots
-				pct := 30 + int(float64(done)/float64(maxIntVal(activeSlots, 1))*50)
-				mu.Unlock()
-				_ = o.taskRepo.UpdateTaskFields(dbCtx, taskID, map[string]any{"progress_percent": pct})
-			}()
-		}
-		slotWG.Wait()
-	}
-
-	if ctx.Err() != nil {
-		o.markTaskCanceled(dbCtx, taskID, models.TaskStatusGenerating)
-		return
-	}
-	if completedSlots == 0 && failedSlots == activeSlots {
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusGenerating, "ALL_SLOTS_FAILED", "全部待刷新槽位生成失败", nil, 0)
-		return
-	}
-
-	if err := o.taskRepo.TransitionTaskStatus(dbCtx, taskID, models.TaskStatusGenerating, models.TaskStatusVerifying, map[string]any{
-		"progress_percent": 85,
-	}); err != nil {
-		return
-	}
-
-	// 按新模板槽位顺序组装章节：
-	// - 目标非锁定槽位且生成成功 -> 采用新生成 Markdown
-	// - 未受影响槽位 & locked 槽位 -> 原样保留 Markdown 与 ContentSHA256（字节级不变）；受漂移影响的 locked 槽位标 needs_drift_review=true
-	// - 被模板移除但旧版为 locked/manually_edited 的槽位 -> 转孤立章节保护挂载
-	newSlotSet := make(map[string]bool, len(asset.Meta.Slots))
-	mergedSections := make([]models.DocumentSectionSnapshot, 0, len(asset.Meta.Slots)+2)
-	mergedInputs := make([]verifier.SectionInput, 0, len(asset.Meta.Slots)+2)
-	orderIdx := 1
-
-	for _, sl := range asset.Meta.Slots {
-		newSlotSet[sl.SlotID] = true
-		prev, existed := priorBySlot[sl.SlotID]
-
-		if st, refreshed := slotTaskByID[sl.SlotID]; refreshed && st.Status == models.SlotTaskCompleted {
-			var cited []verifier.CitedAnchorCandidate
-			_ = json.Unmarshal(st.CitedAnchorsJSON, &cited)
-			ownership := sl.Ownership
-			if existed && prev.Ownership != "" {
-				ownership = prev.Ownership
-			}
-			mergedSections = append(mergedSections, models.DocumentSectionSnapshot{
-				SlotID:           sl.SlotID,
-				SectionOrder:     orderIdx,
-				Title:            sl.Title,
-				Ownership:        ownership,
-				IsOrphan:         false,
-				ManuallyEdited:   false,
-				NeedsDriftReview: false,
-				Markdown:         st.OutputMarkdown,
-				ContentSHA256:    sha256Hex(st.OutputMarkdown),
-			})
-			mergedInputs = append(mergedInputs, verifier.SectionInput{
-				SlotID:       sl.SlotID,
-				Title:        sl.Title,
-				Markdown:     st.OutputMarkdown,
-				CitedAnchors: cited,
-			})
-			orderIdx++
-			continue
-		}
-
-		// 未受影响槽位或 locked 槽位：严格字节级保留原 Markdown 与 ContentSHA256
-		if existed {
-			needsReview := prev.NeedsDriftReview
-			if driftedLockedSlots[sl.SlotID] {
-				needsReview = true
-			}
-			sha := prev.ContentSHA256
-			if sha == "" {
-				sha = sha256Hex(prev.Markdown)
-			}
-			mergedSections = append(mergedSections, models.DocumentSectionSnapshot{
-				SlotID:           prev.SlotID,
-				SectionOrder:     orderIdx,
-				Title:            prev.Title,
-				Ownership:        prev.Ownership,
-				IsOrphan:         prev.IsOrphan,
-				ManuallyEdited:   prev.ManuallyEdited,
-				NeedsDriftReview: needsReview,
-				Markdown:         prev.Markdown,
-				ContentSHA256:    sha,
-			})
-			var priorCited []verifier.CitedAnchorCandidate
-			for _, a := range priorEvBySlot[prev.SlotID] {
-				priorCited = append(priorCited, verifier.CitedAnchorCandidate{
-					Scope:      a.Scope,
-					FilePath:   a.FilePath,
-					SymbolKind: a.SymbolKind,
-					FQSymbol:   a.FQSymbol,
-				})
-			}
-			priorCited = append(priorCited, modelsRefCitationsToCandidates(priorRefCitsBySlot[prev.SlotID])...)
-			mergedInputs = append(mergedInputs, verifier.SectionInput{
-				SlotID:       prev.SlotID,
-				Title:        prev.Title,
-				Markdown:     prev.Markdown,
-				CitedAnchors: priorCited,
-			})
-			orderIdx++
-		}
-	}
-
-	// 孤立章节保护：原文档中不在新模板且为 locked / manually_edited / 已是 orphan 的章节挂载文末
-	for _, prev := range priorOrdered {
-		if newSlotSet[prev.SlotID] {
-			continue
-		}
-		if prev.Ownership != models.OwnershipLocked && !prev.ManuallyEdited && !prev.IsOrphan {
-			continue
-		}
-		sha := prev.ContentSHA256
-		if sha == "" {
-			sha = sha256Hex(prev.Markdown)
-		}
-		mergedSections = append(mergedSections, models.DocumentSectionSnapshot{
-			SlotID:           prev.SlotID,
-			SectionOrder:     orderIdx,
-			Title:            prev.Title,
-			Ownership:        prev.Ownership,
-			IsOrphan:         true,
-			ManuallyEdited:   prev.ManuallyEdited,
-			NeedsDriftReview: true,
-			Markdown:         prev.Markdown,
-			ContentSHA256:    sha,
-		})
-		mergedInputs = append(mergedInputs, verifier.SectionInput{
-			SlotID:   prev.SlotID,
-			Title:    prev.Title,
-			Markdown: prev.Markdown,
-		})
-		orderIdx++
-	}
-
-	summary := fmt.Sprintf("章节级增量刷新（更新 %d 个受影响槽位）", completedSlots)
-	if _, err := o.verifyAndAppendRevision(
-		dbCtx, latestDoc, snapReady.Snapshot.ID, snapReady.Snapshot.CommitSHA, dtRev.ID,
-		asset, snapReady.IR, snapReady.ModuleContext, moduleDigests, snapshotsToVerifierSpecs(refSnaps), mergedSections, mergedInputs, prevEvs,
-		models.RevSourceIncrementalRefresh, &taskID, summary, operatorID,
-	); err != nil {
-		o.markTaskFailed(dbCtx, taskID, models.TaskStatusVerifying, "VERIFY_PERSIST_FAILED", err.Error(), nil, 0)
-		return
-	}
-
-	finNow := time.Now()
-	_ = o.taskRepo.TransitionTaskStatus(dbCtx, taskID, models.TaskStatusVerifying, models.TaskStatusReady, map[string]any{
-		"progress_percent": 100,
-		"finished_at":      finNow,
-	})
-}
-
-func (o *GenerationOrchestrator) persistGeneratedDocument(
-	ctx context.Context,
-	repo *commonModels.Repository,
-	task *models.GenTask,
-	snapReady *SnapshotReady,
-	asset *doctype.AssetBundle,
-	docTypeRevID uint,
-	slotTaskMap map[string]*models.GenSlotTask,
-	priorOrdered []models.DocumentSectionSnapshot,
-	priorEvAnchors map[string][]models.EvidenceAnchor,
-	priorEvRows []models.SectionEvidence,
-	priorCommitSHA string,
-	moduleDigests []codeir.ModuleDigestInput,
-	refSnaps []models.TaskReferenceDocSnapshot,
-	operatorID uint,
-) (*models.Document, error) {
-	title := buildDocumentTitle(repo.Name, task.Subdirectory, asset.Meta.DisplayName)
-	doc, err := o.docRepo.GetOrCreateDocument(ctx, &models.Document{
-		RepoID:            repo.ID,
-		Subdirectory:      task.Subdirectory,
-		RefName:           snapReady.Snapshot.RefName,
-		DocTypeSlug:       asset.Slug,
-		DocTypeRevisionID: docTypeRevID,
-		Title:             title,
-		Status:            models.DocStatusDraft,
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	generated := make(map[string]GeneratedSlotPayload, len(asset.Meta.Slots))
-	for _, sl := range asset.Meta.Slots {
-		if st := slotTaskMap[asset.Slug+"::"+sl.SlotID]; st != nil {
-			var cited []verifier.CitedAnchorCandidate
-			_ = json.Unmarshal(st.CitedAnchorsJSON, &cited)
-			generated[sl.SlotID] = GeneratedSlotPayload{
-				Markdown:     st.OutputMarkdown,
-				CitedAnchors: cited,
-			}
-		}
-	}
-
-	merged := MergeGeneratedWithLockedAndOrphans(MergeGeneratedInput{
-		NewSlots:       asset.Meta.Slots,
-		Generated:      generated,
-		PriorSections:  priorOrdered,
-		PriorEvidences: priorEvAnchors,
-		PriorCommitSHA: priorCommitSHA,
-		NewCommitSHA:   snapReady.Snapshot.CommitSHA,
-		NewIR:          snapReady.IR,
-	})
-	// 将被锁定/跳过的既有槽位的参考文档引用保留至 SectionInput，供 Verifier 对齐并保留或标 stale
-	if len(priorEvRows) > 0 {
-		priorRefBySlot, _ := collectPriorRefCitationsBySlot(priorEvRows)
-		for i := range merged.SectionInputs {
-			sid := merged.SectionInputs[i].SlotID
-			if _, wasGen := generated[sid]; !wasGen || (slotTaskMap[asset.Slug+"::"+sid] != nil && slotTaskMap[asset.Slug+"::"+sid].Status == models.SlotTaskSkippedLocked) {
-				merged.SectionInputs[i].CitedAnchors = append(merged.SectionInputs[i].CitedAnchors, modelsRefCitationsToCandidates(priorRefBySlot[sid])...)
-			}
-		}
-	}
-
-	return o.verifyAndAppendRevision(ctx, doc, snapReady.Snapshot.ID, snapReady.Snapshot.CommitSHA, docTypeRevID, asset, snapReady.IR, snapReady.ModuleContext, moduleDigests, snapshotsToVerifierSpecs(refSnaps), merged.Sections, merged.SectionInputs, priorEvRows, models.RevSourceAIGenerate, &task.ID, "AI 反推生成初稿", operatorID)
+	o.executeIncrementalRefreshWithAgentRunner(ctx, dbCtx, taskID, repo, doc, targetSlots, driftedLockedSlots, operatorID)
 }
 
 func (o *GenerationOrchestrator) executeSingleSlotRetry(
@@ -2443,512 +1435,7 @@ func (o *GenerationOrchestrator) executeSingleSlotRetry(
 	slotTaskID uint,
 	operatorID uint,
 ) {
-	// ADR-15：若已注入单常驻 OpenCode AgentRunner，统一经 OpenCode 执行单槽位独立重试
-	if o.agentRunner != nil {
-		o.executeSingleSlotRetryWithAgentRunner(ctx, task, slotTaskID, operatorID)
-		return
-	}
-	if task.SnapshotID == nil {
-		return
-	}
-	releaseRepoLease := o.leaseMgr.AcquireRepo(task.RepoID)
-	defer releaseRepoLease()
-	releaseSnapLease := o.leaseMgr.AcquireSnapshot(*task.SnapshotID)
-	defer releaseSnapLease()
-
-	slotTask, err := o.taskRepo.GetSlotTask(ctx, task.ID, slotTaskID)
-	if err != nil {
-		return
-	}
-
-	startAt := time.Now()
-	slotTask.Status = models.SlotTaskRunning
-	slotTask.StartedAt = &startAt
-	_ = o.taskRepo.UpdateSlotTask(ctx, slotTask)
-
-	snap, loc, irBundle, err := o.snapSvc.LoadIRBundleBySnapshotID(ctx, *task.SnapshotID)
-	if err != nil {
-		o.failRetrySlot(ctx, slotTask, "加载快照 Code IR 失败: "+err.Error())
-		return
-	}
-	dtRev, err := o.docTypeRepo.GetRevisionByID(ctx, slotTask.DocTypeRevisionID)
-	if err != nil {
-		o.failRetrySlot(ctx, slotTask, "加载 DocType 修订失败: "+err.Error())
-		return
-	}
-	asset, err := o.loadDocTypeAssetFromRevision(dtRev, slotTask.DocTypeSlug)
-	if err != nil {
-		o.failRetrySlot(ctx, slotTask, err.Error())
-		return
-	}
-
-	var targetSlot *doctype.SlotSpec
-	for i := range asset.Meta.Slots {
-		if asset.Meta.Slots[i].SlotID == slotTask.SlotID {
-			targetSlot = &asset.Meta.Slots[i]
-			break
-		}
-	}
-	if targetSlot == nil {
-		o.failRetrySlot(ctx, slotTask, "目标槽位不存在于当前 DocType 修订")
-		return
-	}
-
-	llmSet, err := o.loadLLMEndpointsAndLimits(ctx, []*doctype.AssetBundle{asset})
-	if err != nil {
-		o.failRetrySlot(ctx, slotTask, err.Error())
-		return
-	}
-	epCfg := llmSet.endpointFor(asset.Meta.PreferredModel)
-
-	glossary, _ := o.snapSvc.ReadCachedGlossary(ctx, snap, loc)
-	modCtx := o.snapSvc.LoadModuleContext(ctx, snap, loc)
-	var (
-		moduleDigests    []codeir.ModuleDigestInput
-		crossModuleGraph []codeir.CrossModuleEdge
-	)
-	if task.Subdirectory == "" && hasContextInput(asset.Meta.ContextInputs, "module_digests") {
-		digests, activeMods := o.buildModuleDigestsForRepo(ctx, task.RepoID, snap.RefName, asset, glossary)
-		if len(digests) > 0 {
-			moduleDigests = digests
-			crossModuleGraph = codeir.BuildCrossModuleGraph(irBundle, activeMods)
-		}
-	}
-
-	slotSpecForCall := filterSlotSpecForScope(*targetSlot, task.Subdirectory, asset.Meta, len(moduleDigests) > 0)
-	var modCtxForCall *codeir.ModuleContextFacet
-	if task.Subdirectory != "" && hasContextInput(asset.Meta.ContextInputs, "module_context") {
-		modCtxForCall = modCtx
-	}
-
-	var retryGuidanceMap map[string][]string
-	if slotTask.DocumentID != nil {
-		retryGuidanceMap = o.buildReviewGuidanceMap(ctx, *slotTask.DocumentID)
-	}
-
-	maxOut := 0
-	if asset.Meta.MaxOutputTokens > 0 {
-		maxOut = maxIntVal(asset.Meta.MaxOutputTokens/maxIntVal(len(asset.Meta.Slots), 1), 4096)
-	}
-
-	// 单槽位重试严格从任务创建期冻结的 ReferenceDocSnapshotJSON 读取锁定版本，禁止重新解析实时绑定（T-ADR10-12）
-	refSnaps, refPromptDocs := o.resolveTaskPromptDocs(task)
-	wholeRepoRollup := o.isWholeRepoRollup(ctx, task.RepoID, task.Subdirectory)
-
-	var (
-		md    string
-		cited []verifier.CitedAnchorCandidate
-	)
-	if models.NormalizeEngine(task.Engine) == models.EngineOpenCode {
-		var priorHybrid string
-		if targetSlot.Ownership == models.OwnershipHybrid && slotTask.DocumentID != nil {
-			if prevDoc, dErr := o.docRepo.GetByID(ctx, *slotTask.DocumentID); dErr == nil && prevDoc != nil && prevDoc.CurrentRevisionNo > 0 {
-				if pRev, pEvs, rErr := o.docRepo.GetRevisionWithSections(ctx, prevDoc.ID, prevDoc.CurrentRevisionNo); rErr == nil && pRev != nil {
-					for _, sn := range overlaySectionMetadata(unmarshalSectionSnapshots(pRev.SectionsJSON), pEvs) {
-						if sn.SlotID == targetSlot.SlotID && sn.ManuallyEdited {
-							priorHybrid = sn.Markdown
-							break
-						}
-					}
-				}
-			}
-		}
-		var retryErr error
-		md, cited, retryErr = o.executeOpenCodeSlotRetry(
-			ctx, task, slotTask, &SnapshotReady{Snapshot: snap, Loc: loc, IR: irBundle, ModuleContext: modCtx},
-			asset, dtRev.ID, slotSpecForCall, glossary, moduleDigests, crossModuleGraph, refPromptDocs, wholeRepoRollup, priorHybrid,
-			guidanceForSlot(retryGuidanceMap, targetSlot.SlotID), epCfg, llmSet, operatorID,
-		)
-		if retryErr != nil {
-			o.failRetrySlot(ctx, slotTask, retryErr.Error())
-			return
-		}
-	} else {
-		releaseLLMSlot, semErr := o.acquireLLMSlot(ctx)
-		if semErr != nil {
-			o.failRetrySlot(ctx, slotTask, "等待 LLM 并发槽位被取消: "+semErr.Error())
-			return
-		}
-		resp, callErr := o.executeSlotLLM(ctx, slotExecInput{
-			RepoID:            task.RepoID,
-			Subdirectory:      task.Subdirectory,
-			DocType:           asset,
-			Slot:              slotSpecForCall,
-			Glossary:          glossary,
-			IR:                irBundle,
-			ModuleContext:     modCtxForCall,
-			ModuleDigests:     moduleDigests,
-			CrossModuleGraph:  crossModuleGraph,
-			RefDocs:           refPromptDocs,
-			IsWholeRepoRollup: wholeRepoRollup,
-			ReviewGuidance:    guidanceForSlot(retryGuidanceMap, targetSlot.SlotID),
-			Endpoint:          epCfg,
-			MaxTokens:         maxOut,
-		})
-		releaseLLMSlot()
-
-		finAt := time.Now()
-		slotTask.FinishedAt = &finAt
-		if callErr != nil {
-			o.recordUsage(ctx, &task.ID, slotTask.DocumentID, task.RepoID, asset.Slug, &dtRev.ID, targetSlot.SlotID, "slot_retry", &llm.UsageMetrics{ModelName: epCfg.ModelName}, "failed", "LLM_RETRY_FAILED", operatorID)
-			o.failRetrySlot(ctx, slotTask, callErr.Error())
-			return
-		}
-
-		md, cited = llm.ParseSlotLLMOutput(resp.Content)
-		o.recordUsage(ctx, &task.ID, slotTask.DocumentID, task.RepoID, asset.Slug, &dtRev.ID, targetSlot.SlotID, "slot_retry", &resp.Usage, "success", "", operatorID)
-	}
-
-	finDone := time.Now()
-	slotTask.FinishedAt = &finDone
-	citedJSON, _ := json.Marshal(cited)
-	slotTask.Status = models.SlotTaskCompleted
-	slotTask.OutputMarkdown = md
-	slotTask.CitedAnchorsJSON = datatypes.JSON(citedJSON)
-	slotTask.ErrorMessage = ""
-	_ = o.taskRepo.UpdateSlotTask(ctx, slotTask)
-
-	// 加载目标文档最新修订，仅替换目标槽位 Markdown，其余槽位内容、cited_anchors 与 content_sha256 严格保留
-	var doc *models.Document
-	if slotTask.DocumentID != nil {
-		doc, err = o.docRepo.GetByID(ctx, *slotTask.DocumentID)
-	} else {
-		doc, err = o.docRepo.GetByScope(ctx, task.RepoID, task.Subdirectory, snap.RefName, asset.Slug)
-	}
-	if err != nil && !errors.Is(err, models.ErrNotFound) {
-		log.Printf("[%s] 单槽位重试查询目标文档失败 (task=%d slot=%s): %v", config.ServiceName, task.ID, slotTask.SlotID, err)
-		return
-	}
-
-	if doc == nil || doc.CurrentRevisionNo == 0 {
-		// 首次 ALL_SLOTS_FAILED 尚未建档：回查全任务槽位并创建文档与初始修订
-		_, allSlots, gErr := o.taskRepo.GetTaskWithSlots(ctx, task.ID)
-		if gErr != nil {
-			log.Printf("[%s] 全败任务单槽位重试回查槽位失败 (task=%d): %v", config.ServiceName, task.ID, gErr)
-			return
-		}
-		slotTaskMap := make(map[string]*models.GenSlotTask, len(allSlots))
-		for i := range allSlots {
-			slotTaskMap[allSlots[i].DocTypeSlug+"::"+allSlots[i].SlotID] = &allSlots[i]
-		}
-		var repo *commonModels.Repository
-		if o.masterRepo != nil {
-			repo, _ = o.masterRepo.GetRepository(ctx, task.RepoID)
-		}
-		if repo == nil {
-			repo = &commonModels.Repository{ID: task.RepoID, Name: fmt.Sprintf("repo-%d", task.RepoID)}
-		}
-		snapReady := &SnapshotReady{
-			Snapshot:      snap,
-			Loc:           loc,
-			IR:            irBundle,
-			ModuleContext: modCtx,
-		}
-		createdDoc, persistErr := o.persistGeneratedDocument(
-			ctx, repo, task, snapReady, asset, dtRev.ID, slotTaskMap,
-			nil, nil, nil, "", moduleDigests, refSnaps, operatorID,
-		)
-		if persistErr != nil {
-			log.Printf("[%s] 全败任务单槽位重试建档落库失败 (task=%d slot=%s): %v", config.ServiceName, task.ID, slotTask.SlotID, persistErr)
-			return
-		}
-		docID := createdDoc.ID
-		for i := range allSlots {
-			if allSlots[i].DocTypeSlug == asset.Slug {
-				allSlots[i].DocumentID = &docID
-				_ = o.taskRepo.UpdateSlotTask(ctx, &allSlots[i])
-			}
-		}
-		if task.Status == models.TaskStatusFailed {
-			recoverAt := time.Now()
-			_ = o.taskRepo.RecoverFailedTaskToReady(ctx, task.ID, map[string]any{
-				"progress_percent": 100,
-				"error_code":       "",
-				"error_message":    "",
-				"finished_at":      recoverAt,
-			})
-		}
-		return
-	}
-
-	if slotTask.DocumentID == nil {
-		docID := doc.ID
-		slotTask.DocumentID = &docID
-		_ = o.taskRepo.UpdateSlotTask(ctx, slotTask)
-	}
-
-	prevRev, prevEvs, err := o.docRepo.GetRevisionWithSections(ctx, doc.ID, doc.CurrentRevisionNo)
-	if err != nil {
-		log.Printf("[%s] 单槽位重试加载上一修订失败: %v", config.ServiceName, err)
-		return
-	}
-	sections := overlaySectionMetadata(unmarshalSectionSnapshots(prevRev.SectionsJSON), prevEvs)
-	prevEvBySlot := make(map[string][]verifier.CitedAnchorCandidate, len(prevEvs))
-	prevRefBySlot, _ := collectPriorRefCitationsBySlot(prevEvs)
-	for _, ev := range prevEvs {
-		var anchors []models.EvidenceAnchor
-		_ = json.Unmarshal(ev.EvidencesJSON, &anchors)
-		if len(anchors) > 0 {
-			cands := make([]verifier.CitedAnchorCandidate, 0, len(anchors))
-			for _, a := range anchors {
-				cands = append(cands, verifier.CitedAnchorCandidate{
-					Scope:      a.Scope,
-					FilePath:   a.FilePath,
-					SymbolKind: a.SymbolKind,
-					FQSymbol:   a.FQSymbol,
-				})
-			}
-			prevEvBySlot[ev.SlotID] = cands
-		}
-	}
-
-	sectionInputs := make([]verifier.SectionInput, 0, len(sections))
-	replaced := false
-	for i := range sections {
-		if sections[i].SlotID == slotTask.SlotID {
-			sections[i].Markdown = md
-			sections[i].ContentSHA256 = sha256Hex(md)
-			replaced = true
-			sectionInputs = append(sectionInputs, verifier.SectionInput{
-				SlotID:       sections[i].SlotID,
-				Title:        sections[i].Title,
-				Markdown:     md,
-				CitedAnchors: cited,
-			})
-		} else {
-			// 非目标槽位：原样保留 Markdown、ContentSHA256 与既往 CitedAnchors 及参考文档引用
-			priorCands := append([]verifier.CitedAnchorCandidate(nil), prevEvBySlot[sections[i].SlotID]...)
-			priorCands = append(priorCands, modelsRefCitationsToCandidates(prevRefBySlot[sections[i].SlotID])...)
-			sectionInputs = append(sectionInputs, verifier.SectionInput{
-				SlotID:       sections[i].SlotID,
-				Title:        sections[i].Title,
-				Markdown:     sections[i].Markdown,
-				CitedAnchors: priorCands,
-			})
-		}
-	}
-	if !replaced {
-		sections = append(sections, models.DocumentSectionSnapshot{
-			SlotID:        targetSlot.SlotID,
-			SectionOrder:  len(sections) + 1,
-			Title:         targetSlot.Title,
-			Ownership:     targetSlot.Ownership,
-			Markdown:      md,
-			ContentSHA256: sha256Hex(md),
-		})
-		sectionInputs = append(sectionInputs, verifier.SectionInput{
-			SlotID:       targetSlot.SlotID,
-			Title:        targetSlot.Title,
-			Markdown:     md,
-			CitedAnchors: cited,
-		})
-	}
-
-	if _, err := o.verifyAndAppendRevision(ctx, doc, snap.ID, snap.CommitSHA, dtRev.ID, asset, irBundle, modCtx, moduleDigests, snapshotsToVerifierSpecs(refSnaps), sections, sectionInputs, prevEvs, models.RevSourceAIGenerate, &task.ID, fmt.Sprintf("单槽位独立重试补齐: %s", targetSlot.SlotID), operatorID); err != nil {
-		log.Printf("[%s] 单槽位重试落库新修订失败: %v", config.ServiceName, err)
-		return
-	}
-	if task.Status == models.TaskStatusFailed {
-		recoverAt := time.Now()
-		_ = o.taskRepo.RecoverFailedTaskToReady(ctx, task.ID, map[string]any{
-			"progress_percent": 100,
-			"error_code":       "",
-			"error_message":    "",
-			"finished_at":      recoverAt,
-		})
-	}
-}
-
-func (o *GenerationOrchestrator) verifyAndAppendRevision(
-	ctx context.Context,
-	doc *models.Document,
-	snapshotID uint,
-	commitSHA string,
-	docTypeRevID uint,
-	asset *doctype.AssetBundle,
-	irBundle *codeir.CodeIRBundle,
-	modCtx *codeir.ModuleContextFacet,
-	moduleDigests []codeir.ModuleDigestInput,
-	activeRefSpecs []verifier.RefDocSpec,
-	sectionSnapshots []models.DocumentSectionSnapshot,
-	sectionInputs []verifier.SectionInput,
-	priorEvRows []models.SectionEvidence,
-	source string,
-	sourceRefID *uint,
-	changeSummary string,
-	operatorID uint,
-) (*models.Document, error) {
-	histRefSpecs := buildHistoricalRefDocSpecs(ctx, o.refDocSvc, priorEvRows, activeRefSpecs)
-	vRes := o.verifier.Verify(verifier.VerifyInput{
-		CommitSHA:         commitSHA,
-		IR:                irBundle,
-		ModuleContext:     modCtx,
-		ModuleDigests:     moduleDigests,
-		ActiveRefDocs:     activeRefSpecs,
-		HistoricalRefDocs: histRefSpecs,
-		Slots:             asset.Meta.Slots,
-		Policy:            asset.Meta.VerifyPolicy,
-		Sections:          sectionInputs,
-	})
-
-	_, priorRefRawMap := collectPriorRefCitationsBySlot(priorEvRows)
-
-	fullMD := assembleFullMarkdown(asset.TemplateMD, sectionSnapshots)
-	sectionsJSON, _ := json.Marshal(sectionSnapshots)
-	reportJSON, _ := json.Marshal(vRes.Report)
-
-	rev := &models.DocumentRevision{
-		SnapshotID:         snapshotID,
-		CommitSHA:          commitSHA,
-		DocTypeRevisionID:  docTypeRevID,
-		Source:             source,
-		SourceRefID:        sourceRefID,
-		ChangeSummary:      changeSummary,
-		SectionsJSON:       datatypes.JSON(sectionsJSON),
-		FullMarkdown:       fullMD,
-		VerifierPassed:     vRes.Report.Passed,
-		CanApprove:         vRes.Report.CanApprove,
-		SlotCoverageRate:   vRes.Report.SlotCoverageRate,
-		VerifierReportJSON: datatypes.JSON(reportJSON),
-		CreatedBy:          operatorID,
-	}
-
-	secEvidences := make([]models.SectionEvidence, 0, len(sectionSnapshots))
-	for _, sn := range sectionSnapshots {
-		evList := vRes.SectionEvidences[sn.SlotID]
-		if evList == nil {
-			evList = []verifier.EvidenceAnchor{}
-		}
-		evJSON, _ := json.Marshal(evList)
-		var refCitJSON datatypes.JSON
-		if refList := vRes.SectionRefCitations[sn.SlotID]; len(refList) > 0 {
-			raw, _ := json.Marshal(verifierRefCitationsToModels(refList))
-			refCitJSON = datatypes.JSON(raw)
-		} else if len(priorRefRawMap[sn.SlotID]) > 2 {
-			refCitJSON = priorRefRawMap[sn.SlotID]
-		} else {
-			refCitJSON = datatypes.JSON("[]")
-		}
-		sumJSON, _ := json.Marshal(vRes.SectionSummaries[sn.SlotID])
-		secEvidences = append(secEvidences, models.SectionEvidence{
-			SlotID:              sn.SlotID,
-			SectionOrder:        sn.SectionOrder,
-			Title:               sn.Title,
-			Ownership:           sn.Ownership,
-			IsOrphan:            sn.IsOrphan,
-			ManuallyEdited:      sn.ManuallyEdited,
-			NeedsDriftReview:    sn.NeedsDriftReview,
-			ContentSHA256:       sn.ContentSHA256,
-			VerifierSummaryJSON: datatypes.JSON(sumJSON),
-			EvidencesJSON:       datatypes.JSON(evJSON),
-			RefCitationsJSON:    refCitJSON,
-		})
-	}
-
-	if err := o.docRepo.AppendRevisionWithOptimisticLock(ctx, doc, doc.CurrentRevisionNo, rev, secEvidences); err != nil {
-		return nil, err
-	}
-
-	_ = o.govRepo.RecordQualityMetric(ctx, &models.QualityMetric{
-		DocumentID:        doc.ID,
-		RepoID:            doc.RepoID,
-		DocTypeSlug:       doc.DocTypeSlug,
-		DocTypeRevisionID: docTypeRevID,
-		MetricEvent:       models.MetricEventAIDraftVerified,
-		SlotCoverageRate:  vRes.Report.SlotCoverageRate,
-		VerifierBlocked:   !vRes.Report.CanApprove,
-	})
-
-	return doc, nil
-}
-
-type resolvedLLMEndpoints struct {
-	endpoints      map[string]llm.EndpointConfig
-	labels         map[string]string
-	openCodeModels map[string]string
-	maxTokens      int
-	maxFiles       int
-}
-
-func (r *resolvedLLMEndpoints) endpointFor(preferredModel string) llm.EndpointConfig {
-	key := strings.TrimSpace(preferredModel)
-	if ep, ok := r.endpoints[key]; ok {
-		return ep
-	}
-	return r.endpoints[""]
-}
-
-func (r *resolvedLLMEndpoints) labelFor(preferredModel string) string {
-	key := strings.TrimSpace(preferredModel)
-	if lbl, ok := r.labels[key]; ok {
-		return lbl
-	}
-	return r.labels[""]
-}
-
-func (r *resolvedLLMEndpoints) openCodeModelFor(preferredModel string) string {
-	key := strings.TrimSpace(preferredModel)
-	if m, ok := r.openCodeModels[key]; ok && m != "" {
-		return m
-	}
-	return r.openCodeModels[""]
-}
-
-func (r *resolvedLLMEndpoints) isAllModeBOpenCode(plans []*docTypeExecPlan) bool {
-	if len(plans) == 0 {
-		return r.openCodeModelFor("") != ""
-	}
-	for _, p := range plans {
-		if r.openCodeModelFor(p.asset.Meta.PreferredModel) == "" {
-			return false
-		}
-	}
-	return true
-}
-
-func (o *GenerationOrchestrator) loadLLMEndpointsAndLimits(
-	ctx context.Context,
-	assets []*doctype.AssetBundle,
-) (*resolvedLLMEndpoints, error) {
-	needKeys := []string{""}
-	seen := map[string]bool{"": true}
-	for _, a := range assets {
-		if a == nil {
-			continue
-		}
-		pref := strings.TrimSpace(a.Meta.PreferredModel)
-		if !seen[pref] {
-			seen[pref] = true
-			needKeys = append(needKeys, pref)
-		}
-	}
-
-	out := &resolvedLLMEndpoints{
-		endpoints:      make(map[string]llm.EndpointConfig, len(needKeys)),
-		labels:         make(map[string]string, len(needKeys)),
-		openCodeModels: make(map[string]string, len(needKeys)),
-	}
-
-	for _, key := range needKeys {
-		ep, cfg, err := ResolveLLMEndpoint(ctx, o.govRepo, key)
-		if err != nil {
-			return nil, err
-		}
-		out.endpoints[key] = ep
-		out.labels[key] = DisplayModelLabel(cfg)
-		if cfg != nil {
-			out.openCodeModels[key] = strings.TrimSpace(cfg.OpenCodeModel)
-		}
-
-		if cfg.MaxTokensPerTask > 0 && (out.maxTokens == 0 || cfg.MaxTokensPerTask < out.maxTokens) {
-			out.maxTokens = cfg.MaxTokensPerTask
-		}
-		if cfg.MaxFilesPerTask > 0 && (out.maxFiles == 0 || cfg.MaxFilesPerTask < out.maxFiles) {
-			out.maxFiles = cfg.MaxFilesPerTask
-		}
-	}
-
-	return out, nil
+	o.executeSingleSlotRetryWithAgentRunner(ctx, task, slotTaskID, operatorID)
 }
 
 func (o *GenerationOrchestrator) loadDocTypeAssetFromRevision(rev *models.DocTypeRevision, slug string) (*doctype.AssetBundle, error) {
@@ -2976,17 +1463,12 @@ func (o *GenerationOrchestrator) failRetrySlot(ctx context.Context, st *models.G
 	_ = o.taskRepo.UpdateSlotTask(ctx, st)
 }
 
-func (o *GenerationOrchestrator) markTaskFailed(ctx context.Context, taskID uint, fromStatus, errCode, errMsg string, advice *models.BudgetAdvice, estTokens int) {
+func (o *GenerationOrchestrator) markTaskFailed(ctx context.Context, taskID uint, fromStatus, errCode, errMsg string) {
 	now := time.Now()
 	updates := map[string]any{
-		"error_code":       errCode,
-		"error_message":    errMsg,
-		"estimated_tokens": estTokens,
-		"finished_at":      now,
-	}
-	if advice != nil {
-		b, _ := json.Marshal(advice)
-		updates["budget_advice_json"] = datatypes.JSON(b)
+		"error_code":    errCode,
+		"error_message": errMsg,
+		"finished_at":   now,
 	}
 	_ = o.taskRepo.TransitionTaskStatus(ctx, taskID, fromStatus, models.TaskStatusFailed, updates)
 }
@@ -2997,61 +1479,6 @@ func (o *GenerationOrchestrator) markTaskCanceled(ctx context.Context, taskID ui
 		"error_code":    "TASK_CANCELED",
 		"error_message": "任务已被取消",
 		"finished_at":   now,
-	})
-}
-
-func (o *GenerationOrchestrator) recordUsage(
-	ctx context.Context,
-	taskID *uint,
-	docID *uint,
-	repoID uint,
-	docTypeSlug string,
-	docTypeRevID *uint,
-	slotID string,
-	stage string,
-	usage *llm.UsageMetrics,
-	status string,
-	errCode string,
-	operatorID uint,
-) {
-	o.recordUsageWithEngine(ctx, taskID, docID, repoID, docTypeSlug, docTypeRevID, slotID, models.EngineNative, stage, usage, status, errCode, operatorID)
-}
-
-func (o *GenerationOrchestrator) recordUsageWithEngine(
-	ctx context.Context,
-	taskID *uint,
-	docID *uint,
-	repoID uint,
-	docTypeSlug string,
-	docTypeRevID *uint,
-	slotID string,
-	engine string,
-	stage string,
-	usage *llm.UsageMetrics,
-	status string,
-	errCode string,
-	operatorID uint,
-) {
-	if usage == nil {
-		usage = &llm.UsageMetrics{}
-	}
-	_ = o.govRepo.RecordLLMUsage(ctx, &models.LLMUsageLog{
-		TaskID:             taskID,
-		DocumentID:         docID,
-		RepoID:             repoID,
-		DocTypeSlug:        docTypeSlug,
-		DocTypeRevisionID:  docTypeRevID,
-		SlotID:             slotID,
-		Engine:             models.NormalizeEngine(engine),
-		Stage:              stage,
-		ModelName:          truncateRunes(usage.ModelName, 128),
-		PromptTokens:       usage.PromptTokens,
-		CachedPromptTokens: usage.CachedPromptTokens,
-		CompletionTokens:   usage.CompletionTokens,
-		LatencyMs:          usage.LatencyMs,
-		Status:             status,
-		ErrorCode:          errCode,
-		OperatorID:         operatorID,
 	})
 }
 
@@ -3113,46 +1540,11 @@ func sha256Hex(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func toModelBudgetAdvice(a llm.BudgetAdvice) models.BudgetAdvice {
-	dirs := make([]models.BudgetDirectoryItem, 0, len(a.TopDirectories))
-	for _, d := range a.TopDirectories {
-		dirs = append(dirs, models.BudgetDirectoryItem{
-			Path:            d.Path,
-			EstimatedTokens: d.EstimatedTokens,
-			FileCount:       d.FileCount,
-		})
-	}
-	dts := make([]models.BudgetDocTypeItem, 0, len(a.TopDocTypes))
-	for _, dt := range a.TopDocTypes {
-		dts = append(dts, models.BudgetDocTypeItem{
-			Slug:            dt.Slug,
-			EstimatedTokens: dt.EstimatedTokens,
-		})
-	}
-	return models.BudgetAdvice{
-		EstimatedTokens:  a.EstimatedTokens,
-		MaxTokensPerTask: a.MaxTokensPerTask,
-		EffectiveFiles:   a.EffectiveFiles,
-		MaxFilesPerTask:  a.MaxFilesPerTask,
-		TopDirectories:   dirs,
-		TopDocTypes:      dts,
-		Suggestions:      a.Suggestions,
-	}
-}
-
 func toGenTaskDetailVO(t *models.GenTask, repoName, commitSHA string, slots []models.GenSlotTask) GenTaskDetailVO {
 	var docTypes []string
 	_ = json.Unmarshal(t.DocTypesJSON, &docTypes)
 	if docTypes == nil {
 		docTypes = []string{}
-	}
-
-	var advicePtr *models.BudgetAdvice
-	if len(t.BudgetAdviceJSON) > 2 {
-		var adv models.BudgetAdvice
-		if json.Unmarshal(t.BudgetAdviceJSON, &adv) == nil && (adv.EstimatedTokens > 0 || adv.EffectiveFiles > 0 || len(adv.Suggestions) > 0) {
-			advicePtr = &adv
-		}
 	}
 
 	var slotVOs []GenSlotTaskVO
@@ -3189,10 +1581,8 @@ func toGenTaskDetailVO(t *models.GenTask, repoName, commitSHA string, slots []mo
 		TargetSlots:      targetSlots,
 		Status:           t.Status,
 		ProgressPercent:  t.ProgressPercent,
-		EstimatedTokens:  t.EstimatedTokens,
 		ErrorCode:        t.ErrorCode,
 		ErrorMessage:     t.ErrorMessage,
-		BudgetAdvice:     advicePtr,
 		SlotTasks:        slotVOs,
 		ReferenceDocs:    unmarshalTaskRefDocSnapshots(t.ReferenceDocSnapshotJSON),
 		TriggeredBy:      t.TriggeredBy,
@@ -3216,25 +1606,6 @@ func toGenSlotTaskVO(s *models.GenSlotTask) GenSlotTaskVO {
 		StartedAt:         s.StartedAt,
 		FinishedAt:        s.FinishedAt,
 	}
-}
-
-type slotExecInput struct {
-	RepoID            uint
-	Subdirectory      string
-	DocType           *doctype.AssetBundle
-	Slot              doctype.SlotSpec
-	Glossary          *codeir.GlossaryCache
-	IR                *codeir.CodeIRBundle
-	ModuleContext     *codeir.ModuleContextFacet
-	ModuleDigests     []codeir.ModuleDigestInput
-	CrossModuleGraph  []codeir.CrossModuleEdge
-	RefDocs           []refdoc.PromptDoc
-	IsWholeRepoRollup bool
-	PriorHybridMD     string
-	ReviewGuidance    []string
-	Nonce             string
-	Endpoint          llm.EndpointConfig
-	MaxTokens         int
 }
 
 func (o *GenerationOrchestrator) resolveTaskPromptDocs(task *models.GenTask) ([]models.TaskReferenceDocSnapshot, []refdoc.PromptDoc) {
@@ -3281,326 +1652,6 @@ func (o *GenerationOrchestrator) isWholeRepoRollup(ctx context.Context, repoID u
 	return false
 }
 
-// executeSlotLLM 统一执行单槽位 L2 推理：
-// - 普通清单/结构槽位：保持单轮确定性 L1 Code IR 直出（最大化 KV Cache 命中与低成本）；
-// - 声明 enable_source_tools=true 的核心流程/并发/调用链槽位：开启受限只读沙箱 Tool-Calling，按需核实函数实现与跨文件调用链，并保留降级兜底与活跃租约保护。
-func (o *GenerationOrchestrator) executeSlotLLM(ctx context.Context, in slotExecInput) (*llm.ChatResponse, error) {
-	var toolkit *llm.SandboxSourceToolkit
-	useTools := false
-
-	if in.Slot.EnableSourceTools {
-		var repoRoot, scopeRoot string
-		if o.snapSvc != nil {
-			repoRoot, scopeRoot, _ = o.snapSvc.ResolveSandboxScope(in.RepoID, in.Subdirectory)
-		}
-		extWhitelist := extractExternalFileWhitelist(in.ModuleContext)
-		tk := llm.NewSandboxSourceToolkit(llm.SandboxToolkitConfig{
-			ScopeRoot:             scopeRoot,
-			RepoRoot:              repoRoot,
-			IR:                    in.IR,
-			ExternalFileWhitelist: extWhitelist,
-			RefDocs:               in.RefDocs,
-		})
-		if tk.HasTools() {
-			toolkit = tk
-			useTools = true
-		}
-	}
-
-	msgs, nonce := llm.BuildSlotMessages(llm.SlotPromptInput{
-		DocType:           in.DocType,
-		Slot:              in.Slot,
-		Glossary:          in.Glossary,
-		IR:                in.IR,
-		CurrentModule:     in.Subdirectory,
-		ModuleContext:     in.ModuleContext,
-		ModuleDigests:     in.ModuleDigests,
-		CrossModuleGraph:  in.CrossModuleGraph,
-		RefDocs:           in.RefDocs,
-		IsWholeRepoRollup: in.IsWholeRepoRollup,
-		PriorHybridMD:     in.PriorHybridMD,
-		ReviewGuidance:    in.ReviewGuidance,
-		Nonce:             in.Nonce,
-		EnableSourceTools: useTools,
-	})
-
-	chatReq := llm.ChatRequest{
-		Messages:  msgs,
-		MaxTokens: in.MaxTokens,
-	}
-
-	if !useTools || toolkit == nil {
-		resp, err := o.llmClient.ChatCompletionStream(ctx, in.Endpoint, chatReq, nil)
-		if err == nil && resp != nil && resp.FinishReason == "length" {
-			log.Printf("[%s] 槽位 %s/%s 输出触及 max_tokens 上限被截断 (finish_reason=length, completion_tokens=%d)",
-				config.ServiceName, in.DocType.Slug, in.Slot.SlotID, resp.Usage.CompletionTokens)
-		}
-		return resp, err
-	}
-
-	releaseLease := o.leaseMgr.AcquireRepo(in.RepoID)
-	defer releaseLease()
-
-	maxRounds := in.Slot.MaxToolRounds
-	if maxRounds <= 0 {
-		maxRounds = 4
-	}
-	perSlotTokenCap := 0
-	if in.Slot.TokenBudget > 0 {
-		// 为多轮受限工具探索预留合理上限（槽位基础预算 * 4，最低 32K），超出即强制收敛输出
-		perSlotTokenCap = maxIntVal(in.Slot.TokenBudget*4, 32000)
-	}
-
-	loopRes, err := llm.RunToolLoop(ctx, o.llmClient, in.Endpoint, chatReq, toolkit, llm.ToolLoopOptions{
-		Nonce:          nonce,
-		MaxRounds:      maxRounds,
-		MaxTotalTokens: perSlotTokenCap,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if loopRes.ToolCallsCount > 0 || loopRes.FallbackNoTools {
-		log.Printf("[%s] 槽位 %s/%s Tool-Calling 完成: rounds=%d tool_calls=%d fallback_no_tools=%v prompt_tokens=%d completion_tokens=%d",
-			config.ServiceName, in.DocType.Slug, in.Slot.SlotID, loopRes.Rounds, loopRes.ToolCallsCount, loopRes.FallbackNoTools,
-			loopRes.Response.Usage.PromptTokens, loopRes.Response.Usage.CompletionTokens)
-	}
-	if loopRes.Response != nil && loopRes.Response.FinishReason == "length" {
-		log.Printf("[%s] 槽位 %s/%s ToolLoop 输出触及 max_tokens 上限被截断 (finish_reason=length, completion_tokens=%d)",
-			config.ServiceName, in.DocType.Slug, in.Slot.SlotID, loopRes.Response.Usage.CompletionTokens)
-	}
-	return loopRes.Response, nil
-}
-
-func maxIntVal(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}
-
-func hasContextInput(inputs []string, target string) bool {
-	for _, it := range inputs {
-		if strings.TrimSpace(it) == target {
-			return true
-		}
-	}
-	return false
-}
-
-// extractExternalFileWhitelist 从子模块跨模块上下文提取受控外部源码白名单（供 L2 生成与 Chat 精修共用）。
-func extractExternalFileWhitelist(modCtx *codeir.ModuleContextFacet) map[string]bool {
-	if modCtx == nil {
-		return nil
-	}
-	extWhitelist := make(map[string]bool, len(modCtx.ExternalFileWhitelist)+len(modCtx.ReferencedExtSymbols))
-	for _, wf := range modCtx.ExternalFileWhitelist {
-		if wf != "" {
-			extWhitelist[wf] = true
-		}
-	}
-	for _, es := range modCtx.ReferencedExtSymbols {
-		if es.FilePath != "" {
-			extWhitelist[es.FilePath] = true
-		}
-	}
-	return extWhitelist
-}
-
-// filterSlotSpecForScope 当整仓生成 (subdir == "") 且存在多模块摘要 (hasModuleDigests == true) 时，
-// 按 DocType.Meta.RepoIRFacets 裁剪槽位订阅的 IR 分片，避免把全量 symbols / runtime_primitives 塞进整仓汇总 Prompt；
-// 单模块小仓 (hasModuleDigests == false) 或子模块生成保持原 SlotSpec 不变（100% 兼容既有基线）。
-func filterSlotSpecForScope(slot doctype.SlotSpec, subdir string, meta doctype.Meta, hasModuleDigests bool) doctype.SlotSpec {
-	if subdir != "" || !hasModuleDigests || len(meta.RepoIRFacets) == 0 {
-		return slot
-	}
-	allowed := make(map[string]bool, len(meta.RepoIRFacets))
-	for _, f := range meta.RepoIRFacets {
-		allowed[f] = true
-	}
-	var filtered []string
-	for _, sf := range slot.IRFacets {
-		if allowed[sf] {
-			filtered = append(filtered, sf)
-		}
-	}
-	if len(filtered) == 0 {
-		filtered = append(filtered, meta.RepoIRFacets...)
-	}
-	cp := slot
-	cp.IRFacets = filtered
-	return cp
-}
-
-// buildModuleDigestsForRepo 零 LLM 确定性构建某仓库各活跃子模块的架构摘要（approved -> draft -> glossary_fallback，ADR-04 D-4 §6.3）。
-func (o *GenerationOrchestrator) buildModuleDigestsForRepo(
-	ctx context.Context,
-	repoID uint,
-	refName string,
-	asset *doctype.AssetBundle,
-	glossary *codeir.GlossaryCache,
-) ([]codeir.ModuleDigestInput, []string) {
-	return buildModuleDigestsForRepo(ctx, o.moduleRepo, o.masterRepo, o.docRepo, repoID, refName, asset, glossary)
-}
-
-func buildModuleDigestsForRepo(
-	ctx context.Context,
-	moduleRepo ModuleRepo,
-	masterRepo SharedMasterRepo,
-	docRepo DocumentRepo,
-	repoID uint,
-	refName string,
-	asset *doctype.AssetBundle,
-	glossary *codeir.GlossaryCache,
-) ([]codeir.ModuleDigestInput, []string) {
-	if moduleRepo == nil || asset == nil {
-		return nil, nil
-	}
-	mods, err := moduleRepo.ListModulesByRepo(ctx, repoID)
-	if err != nil || len(mods) == 0 {
-		return nil, nil
-	}
-	var activeSubdirs []string
-	for _, m := range mods {
-		if m.Status == models.ModuleStatusActive && m.Subdirectory != "" {
-			activeSubdirs = append(activeSubdirs, m.Subdirectory)
-		}
-	}
-	if len(activeSubdirs) == 0 {
-		return nil, nil
-	}
-
-	// 读取 architecture_elements 中文名映射
-	elemNameBySub := make(map[string]string)
-	if masterRepo != nil {
-		if elems, eErr := masterRepo.ListArchElementsByRepo(ctx, repoID); eErr == nil {
-			for _, el := range elems {
-				if ns, nErr := sandbox.NormalizeSubdir(el.Subdirectory); nErr == nil && ns != "" {
-					name := el.NameCn
-					if name == "" {
-						name = el.NameEn
-					}
-					if name != "" {
-						elemNameBySub[ns] = name
-					}
-				}
-			}
-		}
-	}
-
-	glossaryByPath := make(map[string]string)
-	if glossary != nil {
-		for _, ms := range glossary.ModuleSummaries {
-			p := strings.TrimPrefix(strings.TrimSpace(ms.Path), "./")
-			if p != "" && ms.Summary != "" {
-				glossaryByPath[p] = ms.Summary
-			}
-		}
-	}
-
-	srcSlug := asset.Slug
-	srcSlot := ""
-	if len(asset.Meta.Slots) > 0 {
-		srcSlot = asset.Meta.Slots[0].SlotID
-	}
-	maxChars := 600
-	if asset.Meta.ModuleDigestSource != nil {
-		if strings.TrimSpace(asset.Meta.ModuleDigestSource.DocTypeSlug) != "" {
-			srcSlug = strings.TrimSpace(asset.Meta.ModuleDigestSource.DocTypeSlug)
-		}
-		if strings.TrimSpace(asset.Meta.ModuleDigestSource.SlotID) != "" {
-			srcSlot = strings.TrimSpace(asset.Meta.ModuleDigestSource.SlotID)
-		}
-		if asset.Meta.ModuleDigestSource.MaxChars > 0 {
-			maxChars = asset.Meta.ModuleDigestSource.MaxChars
-		}
-	}
-
-	digests := make([]codeir.ModuleDigestInput, 0, len(activeSubdirs))
-	for _, sub := range activeSubdirs {
-		displayName := elemNameBySub[sub]
-		if displayName == "" {
-			displayName = sub
-		}
-
-		// 1. 优先尝试从子模块的同类型文档读取目标概览槽位（优先 approved 已发布修订，回退 draft 最新修订）
-		if docRepo != nil {
-			if modDoc, dErr := docRepo.GetByScope(ctx, repoID, sub, refName, srcSlug); dErr == nil && modDoc != nil {
-				var (
-					targetRev *models.DocumentRevision
-					sourceTag string
-				)
-				if modDoc.Status == models.DocStatusApproved && modDoc.PublishedRevisionID != nil {
-					if rev, _, rErr := docRepo.GetRevisionByIDWithSections(ctx, modDoc.ID, *modDoc.PublishedRevisionID); rErr == nil && rev != nil {
-						targetRev = rev
-						sourceTag = "approved"
-					}
-				}
-				if targetRev == nil && modDoc.CurrentRevisionNo > 0 {
-					if rev, _, rErr := docRepo.GetRevisionWithSections(ctx, modDoc.ID, modDoc.CurrentRevisionNo); rErr == nil && rev != nil {
-						targetRev = rev
-						sourceTag = "draft"
-					}
-				}
-				if targetRev != nil {
-					snaps := unmarshalSectionSnapshots(targetRev.SectionsJSON)
-					var picked *models.DocumentSectionSnapshot
-					for i := range snaps {
-						if snaps[i].SlotID == srcSlot {
-							picked = &snaps[i]
-							break
-						}
-					}
-					if picked == nil && len(snaps) > 0 {
-						picked = &snaps[0]
-					}
-					if picked != nil && strings.TrimSpace(picked.Markdown) != "" {
-						digestText := truncateRunes(strings.TrimSpace(picked.Markdown), maxChars)
-						contentSHA := picked.ContentSHA256
-						if contentSHA == "" {
-							contentSHA = sha256Hex(picked.Markdown)
-						}
-						docIDCopy := modDoc.ID
-						digests = append(digests, codeir.ModuleDigestInput{
-							ModulePath:     sub,
-							DisplayName:    displayName,
-							Source:         sourceTag,
-							DocID:          &docIDCopy,
-							RevisionNo:     targetRev.RevisionNo,
-							OverviewDigest: digestText,
-							ContentSHA256:  contentSHA,
-						})
-						continue
-					}
-				}
-			}
-		}
-
-		// 2. 回退至共享术语表 glossary.module_summaries
-		fallbackSummary := glossaryByPath[sub]
-		if fallbackSummary == "" {
-			for k, v := range glossaryByPath {
-				if strings.HasPrefix(k, sub+"/") || strings.HasSuffix(k, "/"+sub) {
-					fallbackSummary = v
-					break
-				}
-			}
-		}
-		if fallbackSummary == "" {
-			fallbackSummary = fmt.Sprintf("业务子模块 %s（%s）", sub, displayName)
-		}
-		fallbackSummary = truncateRunes(fallbackSummary, maxChars)
-		digests = append(digests, codeir.ModuleDigestInput{
-			ModulePath:     sub,
-			DisplayName:    displayName,
-			Source:         "glossary_fallback",
-			OverviewDigest: fallbackSummary,
-			ContentSHA256:  sha256Hex(fallbackSummary),
-		})
-	}
-
-	return digests, activeSubdirs
-}
-
 func truncateRunes(s string, maxRunes int) string {
 	if maxRunes <= 0 {
 		return s
@@ -3634,18 +1685,4 @@ func (o *GenerationOrchestrator) buildReviewGuidanceMap(ctx context.Context, doc
 		}
 	}
 	return out
-}
-
-func guidanceForSlot(m map[string][]string, slotID string) []string {
-	if len(m) == 0 {
-		return nil
-	}
-	var res []string
-	if globals := m[""]; len(globals) > 0 {
-		res = append(res, globals...)
-	}
-	if locals := m[slotID]; len(locals) > 0 {
-		res = append(res, locals...)
-	}
-	return res
 }

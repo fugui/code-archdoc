@@ -21,11 +21,10 @@ import (
 	"code-archdoc/handlers"
 	"code-archdoc/internal/testutil"
 	"code-archdoc/models"
-	"code-archdoc/pkg/codeir"
-	"code-archdoc/pkg/codeir/treesitter"
+	"code-archdoc/pkg/agent"
 	"code-archdoc/pkg/doctype"
-	"code-archdoc/pkg/llm"
 	"code-archdoc/pkg/publisher"
+	"code-archdoc/pkg/verifier"
 	"code-archdoc/services"
 	commonAudit "code-common/backend/audit"
 	commonAuth "code-common/backend/auth"
@@ -61,7 +60,6 @@ func TestW1ExitGateFullVerticalLoop(t *testing.T) {
 
 	tmpData := t.TempDir()
 	docTypesDir := filepath.Join(tmpData, "doc_types")
-	irCacheDir := filepath.Join(tmpData, "ir_cache")
 	sandboxDir := filepath.Join(tmpData, "sandbox_dir")
 	publishDir := filepath.Join(tmpData, "publish_dir")
 
@@ -69,13 +67,6 @@ func TestW1ExitGateFullVerticalLoop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	facetStore, err := codeir.NewLocalFSFacetStore(irCacheDir, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	cppCounter := &countingExtractor{inner: treesitter.NewCppExtractor()}
-	agg := codeir.NewAggregator(cppCounter, treesitter.NewCExtractor())
 	publishSink, err := publisher.NewLocalFSPublishSink(publishDir)
 	if err != nil {
 		t.Fatal(err)
@@ -97,13 +88,77 @@ func TestW1ExitGateFullVerticalLoop(t *testing.T) {
 		t.Fatalf("SeedAndSyncAll 失败: %v", err)
 	}
 
-	snapSvc := services.NewSnapshotService(snapStore, facetStore, agg, services.DefaultGitSyncer{}, sandboxDir, 1024*1024)
-	llmClient := llm.NewClientWithOptions(&http.Client{Timeout: 10 * time.Second}, 10*time.Millisecond)
+	var llmPhase atomic.Int32
+	llmPhase.Store(1)
+
+	syntheticSecret := "sk-" + "proj-LeakedLiveSecretToken1234567890ABCD"
+	agentRunner := &stubHandlerAgentRunner{
+		health: agent.HealthStatus{Available: true, InstanceGen: 1},
+		runDocFn: func(_ context.Context, req agent.DocGenRequest, _ agent.EventHandler) (*agent.DocGenResult, error) {
+			slots := make(map[string]agent.SlotOutput, len(req.Slots))
+			for _, sl := range req.Slots {
+				var out agent.SlotOutput
+				if llmPhase.Load() == 1 {
+					if sl.SlotID == "adr_constraints_debt" {
+						out = agent.SlotOutput{
+							SlotID: sl.SlotID,
+							Markdown: "### 架构决策与约束\n当前订单服务依赖测试凭据 " + syntheticSecret +
+								" 与伪造函数 `order::GhostPayment::NonExistentCall`，用于触发 W1 Verifier 校验。",
+							CitedAnchors: []verifier.CitedAnchorCandidate{
+								{
+									FilePath:   "src/order/order_service.cpp",
+									SymbolKind: "cpp_func",
+									FQSymbol:   "order::OrderService::CreateOrder",
+								},
+								{
+									FilePath:   "src/order/order_service.cpp",
+									SymbolKind: "cpp_func",
+									FQSymbol:   "order::GhostPayment::NonExistentCall",
+								},
+							},
+						}
+					} else {
+						out = agent.SlotOutput{
+							SlotID:   sl.SlotID,
+							Markdown: "### 核心服务边界\n订单核心逻辑由 `src/order/order_service.cpp` 中的 `order::OrderService` 实现，通过 `proto/order.proto` 暴露 RPC 契约。\n\n```mermaid\nflowchart LR\n  Client --> OrderService\n```",
+							CitedAnchors: []verifier.CitedAnchorCandidate{{
+								FilePath:   "src/order/order_service.cpp",
+								SymbolKind: "cpp_class",
+								FQSymbol:   "order::OrderService",
+							}},
+						}
+					}
+				} else {
+					out = agent.SlotOutput{
+						SlotID:   sl.SlotID,
+						Markdown: "### 更新后的架构说明 (v2)\n基于最新代码提交已自动刷新非锁定章节，引用 `src/order/order_service.cpp` 与 `proto/order.proto` 真实实现。",
+						CitedAnchors: []verifier.CitedAnchorCandidate{{
+							FilePath:   "src/order/order_service.cpp",
+							SymbolKind: "cpp_class",
+							FQSymbol:   "order::OrderService",
+						}},
+					}
+				}
+				slots[sl.SlotID] = out
+				if req.OnSlotCompleted != nil {
+					_ = req.OnSlotCompleted(out)
+				}
+			}
+			return &agent.DocGenResult{
+				SessionID:   "ses-w1-e2e",
+				InstanceGen: 1,
+				Slots:       slots,
+				Usage:       agent.UsageSummary{PromptTokens: 800, CompletionTokens: 180},
+			}, nil
+		},
+	}
+
+	snapSvc := services.NewSnapshotService(snapStore, services.DefaultGitSyncer{}, sandboxDir, 1024*1024)
 	genSvc := services.NewGenerationOrchestrator(
-		masterStore, docTypeStore, docTypeSvc, snapSvc, taskStore, docStore, govStore, llmClient, 2,
-	)
+		masterStore, docTypeStore, docTypeSvc, snapSvc, taskStore, docStore, govStore, 2,
+	).WithAgentRunner(agentRunner, 2)
 	revSvc := services.NewRevisionService(docStore, docTypeStore, masterStore, driftStore, snapSvc)
-	previewSvc := services.NewSourcePreviewService(docStore, masterStore, services.DefaultGitSyncer{}, agg, sandboxDir)
+	previewSvc := services.NewSourcePreviewService(docStore, masterStore, services.DefaultGitSyncer{}, sandboxDir)
 	publishSvc := services.NewPublishService(docStore, docTypeStore, masterStore, govStore, publishSink)
 
 	_ = commonAudit.Close(ctx)
@@ -152,64 +207,18 @@ func TestW1ExitGateFullVerticalLoop(t *testing.T) {
 	ownerTok := mustSignToken(t, ownerUser, false, []string{"user"})
 	readerTok := mustSignToken(t, normalUser, false, []string{"user"})
 
-	// Mock OpenAI Compatible LLM Server：
-	// phase=1：首次生成，在 adr_constraints_debt 故意注入明文 sk- 凭据与伪造符号以验证 Verifier 门禁；
-	// phase=2：重生成，输出干净更新文本，验证 locked 章节不被覆盖且 auto 章节已更新。
-	var llmPhase atomic.Int32
-	llmPhase.Store(1)
-
+	// Mock OpenAI Compatible LLM Server（供 /api/admin/llm-configs/:id/probe 探活接口验证）
 	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Model     string `json:"model"`
-			MaxTokens int    `json:"max_tokens"`
-			Messages  []struct {
-				Role    string `json:"role"`
-				Content string `json:"content"`
-			} `json:"messages"`
+			Model string `json:"model"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-
-		// 探活请求（max_tokens=1）直接回显模型名
-		if req.MaxTokens == 1 {
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"id":    "probe-1",
-				"model": req.Model,
-				"choices": []map[string]any{
-					{"message": map[string]any{"role": "assistant", "content": "ok"}},
-				},
-			})
-			return
-		}
-
-		userPrompt := ""
-		for _, m := range req.Messages {
-			if m.Role == "user" {
-				userPrompt += m.Content + "\n"
-			}
-		}
-
-		var contentJSON string
-		if llmPhase.Load() == 1 {
-			if strings.Contains(userPrompt, "adr_constraints_debt") {
-				contentJSON = `{"markdown":"### 架构决策与约束\n当前订单服务依赖测试凭据 sk-proj-LeakedLiveSecretToken1234567890ABCD 与伪造函数 ` + "`order::GhostPayment::NonExistentCall`" + `，用于触发 W1 Verifier 校验。","cited_anchors":[{"file_path":"src/order/order_service.cpp","symbol_kind":"cpp_func","fq_symbol":"order::OrderService::CreateOrder"}]}`
-			} else {
-				contentJSON = `{"markdown":"### 核心服务边界\n订单核心逻辑由 ` + "`src/order/order_service.cpp`" + ` 中的 ` + "`order::OrderService`" + ` 实现，通过 ` + "`proto/order.proto`" + ` 暴露 RPC 契约。\n\n` + "```mermaid\nflowchart LR\n  Client --> OrderService\n```" + `","cited_anchors":[{"file_path":"src/order/order_service.cpp","symbol_kind":"cpp_class","fq_symbol":"order::OrderService"}]}`
-			}
-		} else {
-			contentJSON = `{"markdown":"### 更新后的架构说明 (v2)\n基于最新代码提交已自动刷新非锁定章节，引用 ` + "`src/order/order_service.cpp`" + ` 与 ` + "`proto/order.proto`" + ` 真实实现。","cited_anchors":[{"file_path":"src/order/order_service.cpp","symbol_kind":"cpp_class","fq_symbol":"order::OrderService"}]}`
-		}
-
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"id":    "chatcmpl-w1",
+			"id":    "probe-1",
 			"model": req.Model,
 			"choices": []map[string]any{
-				{"message": map[string]any{"role": "assistant", "content": contentJSON}},
-			},
-			"usage": map[string]any{
-				"prompt_tokens":     800,
-				"completion_tokens": 180,
+				{"message": map[string]any{"role": "assistant", "content": "ok"}},
 			},
 		})
 	}))
@@ -217,15 +226,13 @@ func TestW1ExitGateFullVerticalLoop(t *testing.T) {
 
 	// 新增并探活默认模型（验证脱敏与探活链路）
 	w := doJSONReq(t, router, http.MethodPost, "/api/admin/llm-configs", adminTok, map[string]any{
-		"name":                "DeepSeek-V3-Mock",
-		"base_url":            mockLLM.URL + "/v1",
-		"model_name":          "mock-deepseek-model",
-		"api_key":             "sk-test-live-key-99887766",
-		"timeout_seconds":     60,
-		"max_retries":         1,
-		"max_tokens_per_task": 300000,
-		"max_files_per_task":  2000,
-		"is_active":           true,
+		"name":            "DeepSeek-V3-Mock",
+		"base_url":        mockLLM.URL + "/v1",
+		"model_name":      "mock-deepseek-model",
+		"api_key":         "sk-test-live-key-99887766",
+		"timeout_seconds": 60,
+		"max_retries":     1,
+		"is_active":       true,
 	})
 	if w.Code != http.StatusCreated {
 		t.Fatalf("新增 LLM 配置失败: status=%d body=%s", w.Code, w.Body.String())
@@ -264,12 +271,9 @@ func TestW1ExitGateFullVerticalLoop(t *testing.T) {
 	if task1Done.Status != models.TaskStatusReady {
 		t.Fatalf("首次生成任务未就绪: status=%s err=%s", task1Done.Status, task1Done.ErrorMessage)
 	}
-	if cppCounter.calls.Load() == 0 {
-		t.Fatalf("预期 C++ Tree-Sitter 抽取器至少被调用一次")
-	}
-	var facetCount int64
-	if err := db.Model(&models.CodeIRFacet{}).Count(&facetCount).Error; err != nil || facetCount == 0 {
-		t.Fatalf("预期 archdoc_code_ir_facets 已落库缓存分片，实际 count=%d err=%v", facetCount, err)
+	var snapCount int64
+	if err := db.Model(&models.RepoSnapshot{}).Count(&snapCount).Error; err != nil || snapCount == 0 {
+		t.Fatalf("预期 archdoc_repo_snapshots 已落库缓存 RepoMap，实际 count=%d err=%v", snapCount, err)
 	}
 
 	// ── 步骤 2：验证 Verifier 生效（伪造符号标 unverified + 明文凭据阻断发布返 422） ──
@@ -361,8 +365,9 @@ func TestW1ExitGateFullVerticalLoop(t *testing.T) {
 		t.Fatalf("清除凭据后 Verifier 应放行审批，实际 report=%+v", editedDoc.ViewingRevision.VerifierReport)
 	}
 
-	// 切换 Mock LLM 到阶段 2 并触发重新生成：确认命中 Code IR 缓存且 locked ADR 章节逐字节不被覆盖！
-	callsBeforeRegen := cppCounter.calls.Load()
+	// 切换 Mock Agent 到阶段 2 并触发重新生成：确认命中同一 commit RepoSnapshot 缓存且 locked ADR 章节逐字节不被覆盖！
+	var snapCountBeforeRegen int64
+	_ = db.Model(&models.RepoSnapshot{}).Count(&snapCountBeforeRegen).Error
 	llmPhase.Store(2)
 
 	regenResp := doJSONReq(t, router, http.MethodPost, "/api/tasks/generate", ownerTok, map[string]any{
@@ -381,8 +386,10 @@ func TestW1ExitGateFullVerticalLoop(t *testing.T) {
 	if task2Done.Status != models.TaskStatusReady {
 		t.Fatalf("重生成任务未就绪: status=%s err=%s", task2Done.Status, task2Done.ErrorMessage)
 	}
-	if cppCounter.calls.Load() != callsBeforeRegen {
-		t.Fatalf("同一 commit 重生成应直接复用 Code IR 缓存，期望 C++ 解析调用数不变(%d)，实际 %d", callsBeforeRegen, cppCounter.calls.Load())
+	var snapCountAfterRegen int64
+	_ = db.Model(&models.RepoSnapshot{}).Count(&snapCountAfterRegen).Error
+	if snapCountAfterRegen != snapCountBeforeRegen {
+		t.Fatalf("同一 commit 重生成应直接复用 RepoSnapshot 缓存，期望快照数不变(%d)，实际 %d", snapCountBeforeRegen, snapCountAfterRegen)
 	}
 
 	afterRegenResp := doJSONReq(t, router, http.MethodGet, fmt.Sprintf("/api/documents/%d", docID), ownerTok, nil)

@@ -10,44 +10,6 @@ type SnapshotStats struct {
 	DegradedReason     string           `json:"degraded_reason,omitempty"` // ADR-04 §4.3 超大仓降级原因
 }
 
-// 2. CodeIRFacet.SummaryJSON (< 512B 顶层轻量统计)
-type FacetSummary struct {
-	FacetName       string         `json:"facet_name"`
-	ExactCount      int            `json:"exact_count"`
-	HeuristicCount  int            `json:"heuristic_count"`
-	RedactedSecrets int            `json:"redacted_secrets,omitempty"`
-	ExtraCounts     map[string]int `json:"extra_counts,omitempty"`
-}
-
-// 3. GenTask.BudgetAdviceJSON (预算熔断结构化建议，SC-09 & ADR-04 D-5)
-type BudgetAdvice struct {
-	EstimatedTokens  int                   `json:"estimated_tokens"`
-	MaxTokensPerTask int                   `json:"max_tokens_per_task"`
-	EffectiveFiles   int                   `json:"effective_files"`
-	MaxFilesPerTask  int                   `json:"max_files_per_task"`
-	TopDirectories   []BudgetDirectoryItem `json:"top_directories"`
-	TopDocTypes      []BudgetDocTypeItem   `json:"top_doc_types"`
-	ModuleBreakdown  []BudgetModuleItem    `json:"module_breakdown,omitempty"`
-	Suggestions      []string              `json:"suggestions"`
-}
-
-type BudgetModuleItem struct {
-	Subdirectory    string `json:"subdirectory"`
-	EstimatedTokens int    `json:"estimated_tokens"`
-	EffectiveFiles  int    `json:"effective_files"`
-}
-
-type BudgetDirectoryItem struct {
-	Path            string `json:"path"`
-	EstimatedTokens int    `json:"estimated_tokens"`
-	FileCount       int    `json:"file_count"`
-}
-
-type BudgetDocTypeItem struct {
-	Slug            string `json:"slug"`
-	EstimatedTokens int    `json:"estimated_tokens"`
-}
-
 // 4. GenSlotTask.CitedAnchorsJSON (模型输出的候选证据引用，供 Verifier 对齐)
 type CitedAnchorCandidate struct {
 	FilePath   string `json:"file_path"`
@@ -161,11 +123,6 @@ type SlotDefinition struct {
 	Instruction        string   `json:"instruction,omitempty"`
 	AcceptanceCriteria []string `json:"acceptance_criteria,omitempty"`
 	FocusGlobs         []string `json:"focus_globs,omitempty"`
-	IRFacets           []string `json:"ir_facets,omitempty"`
-	TokenBudget        int      `json:"token_budget,omitempty"`
-	InstructionHint    string   `json:"instruction_hint,omitempty"`
-	EnableSourceTools  bool     `json:"enable_source_tools,omitempty"`
-	MaxToolRounds      int      `json:"max_tool_rounds,omitempty"`
 }
 
 // 13. HeadingNode 对应 ReferenceDoc.TOCJSON（ADR-10）

@@ -710,13 +710,11 @@ func TestLLMConfigInactiveDefaultRecoveryAndValidation(t *testing.T) {
 
 	// 构造历史异常记录：is_active=false 且 is_default=true，且 api_key 为空
 	broken := models.LLMConfig{
-		Name:             "deepseek-flash",
-		BaseURL:          "https://api.deepseek.com",
-		ModelName:        "deepseek-flash",
-		TimeoutSeconds:   180,
-		MaxRetries:       3,
-		MaxTokensPerTask: 200000,
-		MaxFilesPerTask:  2010,
+		Name:           "deepseek-flash",
+		BaseURL:        "https://api.deepseek.com",
+		ModelName:      "deepseek-flash",
+		TimeoutSeconds: 180,
+		MaxRetries:     3,
 	}
 	if err := db.Create(&broken).Error; err != nil {
 		t.Fatalf("创建异常测试记录失败: %v", err)

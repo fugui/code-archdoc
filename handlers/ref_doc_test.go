@@ -18,8 +18,6 @@ import (
 	"code-archdoc/handlers"
 	"code-archdoc/internal/testutil"
 	"code-archdoc/models"
-	"code-archdoc/pkg/codeir"
-	"code-archdoc/pkg/codeir/treesitter"
 	"code-archdoc/pkg/doctype"
 	"code-archdoc/pkg/llm"
 	"code-archdoc/services"
@@ -490,7 +488,6 @@ func setupRefDocTaskEnv(t *testing.T, llmURL string) *refDocTaskEnv {
 
 	tmpData := t.TempDir()
 	docTypesDir := filepath.Join(tmpData, "doc_types")
-	irCacheDir := filepath.Join(tmpData, "ir_cache")
 	sandboxDir := filepath.Join(tmpData, "sandbox_dir")
 	refDocsDir := filepath.Join(tmpData, "ref_docs")
 
@@ -498,11 +495,6 @@ func setupRefDocTaskEnv(t *testing.T, llmURL string) *refDocTaskEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	facetStore, err := codeir.NewLocalFSFacetStore(irCacheDir, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	agg := codeir.NewAggregator(treesitter.NewCppExtractor(), treesitter.NewCExtractor())
 	gitSyncer := &countingGitSyncer{
 		fixtureDir: fixtureDir,
 		commitSHA:  "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0",
@@ -532,17 +524,17 @@ func setupRefDocTaskEnv(t *testing.T, llmURL string) *refDocTaskEnv {
 		t.Fatalf("SeedAndSyncAll 失败: %v", err)
 	}
 
-	snapSvc := services.NewSnapshotService(snapStore, facetStore, agg, gitSyncer, sandboxDir, 1048576)
-	llmClient := llm.NewClientWithOptions(&http.Client{Timeout: 10 * time.Second}, 10*time.Millisecond)
+	snapSvc := services.NewSnapshotService(snapStore, gitSyncer, sandboxDir, 1048576)
 	genSvc := services.NewGenerationOrchestrator(
-		masterStore, docTypeStore, docTypeSvc, snapSvc, taskStore, docStore, govStore, llmClient, 4,
+		masterStore, docTypeStore, docTypeSvc, snapSvc, taskStore, docStore, govStore, 4,
 	).WithModuleGovernance(moduleStore, nil, rbacSvc).
-		WithRefDocService(refDocSvc)
+		WithRefDocService(refDocSvc).
+		WithAgentRunner(newDefaultStubAgentRunner(), 2)
 	revSvc := services.NewRevisionService(docStore, docTypeStore, masterStore, driftStore, snapSvc).
 		WithModuleContext(moduleStore).
 		WithRefDocService(refDocSvc)
 	driftSvc := services.NewDriftOrchestrator(
-		masterStore, docStore, docTypeStore, docTypeSvc, driftStore, rbacSvc, genSvc, agg, services.NewActiveLeaseManager(), sandboxDir, 15,
+		masterStore, docStore, docTypeStore, docTypeSvc, driftStore, rbacSvc, genSvc, services.NewActiveLeaseManager(), sandboxDir, 15,
 	).WithSnapshotService(snapSvc).WithModuleRepo(moduleStore)
 
 	_ = commonAudit.Close(context.Background())
@@ -574,16 +566,14 @@ func setupRefDocTaskEnv(t *testing.T, llmURL string) *refDocTaskEnv {
 	_ = db.Create(&repo).Error
 
 	llmCfg := models.LLMConfig{
-		Name:             "RefDoc-Test-Model",
-		BaseURL:          llmURL,
-		ModelName:        "mock-deepseek",
-		APIKey:           "sk-mock-refdoc-test-0001",
-		APIKeyMasked:     "sk-****0001",
-		TimeoutSeconds:   15,
-		MaxTokensPerTask: 200000,
-		MaxFilesPerTask:  2000,
-		IsActive:         true,
-		IsDefault:        true,
+		Name:           "RefDoc-Test-Model",
+		BaseURL:        llmURL,
+		ModelName:      "mock-deepseek",
+		APIKey:         "sk-mock-refdoc-test-0001",
+		APIKeyMasked:   "sk-****0001",
+		TimeoutSeconds: 15,
+		IsActive:       true,
+		IsDefault:      true,
 	}
 	_ = db.Create(&llmCfg).Error
 
@@ -936,16 +926,14 @@ func TestRefDocRefinePermissionsPreflightAndUsageLog_T_ADR11_03(t *testing.T) {
 	defer srv.Close()
 
 	llmCfg := models.LLMConfig{
-		Name:             "Refine-Mock-Model",
-		BaseURL:          srv.URL,
-		ModelName:        "mock-refine-model",
-		APIKey:           "sk-mock-refine-0001",
-		APIKeyMasked:     "sk-****0001",
-		TimeoutSeconds:   10,
-		MaxTokensPerTask: 8000, // effective full limit = max(8000/2, 4000) = 4000
-		MaxFilesPerTask:  1000,
-		IsActive:         true,
-		IsDefault:        true,
+		Name:           "Refine-Mock-Model",
+		BaseURL:        srv.URL,
+		ModelName:      "mock-refine-model",
+		APIKey:         "sk-mock-refine-0001",
+		APIKeyMasked:   "sk-****0001",
+		TimeoutSeconds: 10,
+		IsActive:       true,
+		IsDefault:      true,
 	}
 	if err := env.db.Create(&llmCfg).Error; err != nil {
 		t.Fatal(err)
@@ -1070,7 +1058,7 @@ func TestRefDocRefineDraftDynamicTOCAndReadOnlyAsk_T_ADR11_04(t *testing.T) {
 
 	_ = env.db.Create(&models.LLMConfig{
 		Name: "Dyn-Mock", BaseURL: srv.URL, ModelName: "mock-dyn", APIKey: "sk-mock", APIKeyMasked: "sk-****",
-		TimeoutSeconds: 10, MaxTokensPerTask: 64000, MaxFilesPerTask: 1000, IsActive: true, IsDefault: true,
+		TimeoutSeconds: 10, IsActive: true, IsDefault: true,
 	}).Error
 
 	// 1. 归属方传入在顶部新增 5 行的未保存草稿 draft_content_md，精修 sec-3（原 sec-2 下移）
@@ -1151,7 +1139,7 @@ func TestRefDocRefreshSummaryAndOptimisticLock_T_ADR11_05(t *testing.T) {
 	defer srv.Close()
 	_ = env.db.Create(&models.LLMConfig{
 		Name: "Sum-Mock", BaseURL: srv.URL, ModelName: "mock-sum", APIKey: "sk-mock", APIKeyMasked: "sk-****",
-		TimeoutSeconds: 10, MaxTokensPerTask: 64000, MaxFilesPerTask: 1000, IsActive: true, IsDefault: true,
+		TimeoutSeconds: 10, IsActive: true, IsDefault: true,
 	}).Error
 
 	// 1. 先采纳正文 PUT 升版至 v2.md（因原摘要是 manual，summary_stale 变为 true）

@@ -139,6 +139,7 @@ func DetectCodeDrift(ctx context.Context, in CodeDriftInput) CodeDriftResult {
 			if blob, err := in.ReadBlob(ctx, headSHA, repoRel); err == nil {
 				c.blob = blob
 				c.blobOK = true
+				parsedCount++
 			}
 		}
 		fileCache[repoRel] = c
@@ -187,7 +188,8 @@ func DetectCodeDrift(ctx context.Context, in CodeDriftInput) CodeDriftResult {
 		// 避免修改同文件内其他无关函数导致整文件级 file_modified 误报（ADR-03 / SC-11）。
 		symbolCoveredFiles := make(map[string]bool)
 		for _, anchor := range sec.Evidences {
-			if anchor.SymbolKind != "file" && strings.TrimSpace(anchor.FQSymbol) != "" {
+			hasSnippet := strings.TrimSpace(anchor.SnippetHash) != "" && anchor.LineStart > 0
+			if hasSnippet || (anchor.SymbolKind != "file" && strings.TrimSpace(anchor.FQSymbol) != "") {
 				if rel := normalizeRelPath(anchor.FilePath); rel != "" {
 					symbolCoveredFiles[rel] = true
 				}
@@ -238,7 +240,9 @@ func DetectCodeDrift(ctx context.Context, in CodeDriftInput) CodeDriftResult {
 				continue
 			}
 
-			if anchor.SymbolKind == "file" || strings.TrimSpace(anchor.FQSymbol) == "" {
+			// 统计本章节已具备细粒度（符号或原文 snippet_hash）锚点的文件集合
+			hasSnippet := strings.TrimSpace(anchor.SnippetHash) != "" && anchor.LineStart > 0
+			if !hasSnippet && (anchor.SymbolKind == "file" || strings.TrimSpace(anchor.FQSymbol) == "") {
 				if symbolCoveredFiles[anchorRel] {
 					continue
 				}
@@ -261,7 +265,6 @@ func DetectCodeDrift(ctx context.Context, in CodeDriftInput) CodeDriftResult {
 				}
 				if !fc.protoLoaded {
 					fc.protoLoaded = true
-					parsedCount++
 					fc.protoSyms, fc.protoOK = extractProtoContractFingerprints(ctx, anchorRel, fc.blob)
 				}
 				if !fc.protoOK {

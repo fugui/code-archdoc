@@ -86,11 +86,7 @@ func newFakeOpenCodeServer(t *testing.T, password string) (*httptest.Server, *fa
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(http.StatusOK)
-		fmt.Fprintf(w, "event: connected\ndata: {\"ok\":true}\n\n")
-		flusher.Flush()
-
+		// 先注册 SSE 订阅者再返回 200/connected，避免客户端收到 headers 后立即 /prompt 产生事件丢失竞态
 		ch := make(chan string, 64)
 		f.mu.Lock()
 		f.sseClients[ch] = struct{}{}
@@ -100,6 +96,11 @@ func newFakeOpenCodeServer(t *testing.T, password string) (*httptest.Server, *fa
 			delete(f.sseClients, ch)
 			f.mu.Unlock()
 		}()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprintf(w, "event: connected\ndata: {\"ok\":true}\n\n")
+		flusher.Flush()
 
 		for {
 			select {

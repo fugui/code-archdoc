@@ -18,8 +18,6 @@ import (
 	"code-archdoc/handlers"
 	"code-archdoc/internal/testutil"
 	"code-archdoc/models"
-	"code-archdoc/pkg/codeir"
-	"code-archdoc/pkg/codeir/treesitter"
 	"code-archdoc/pkg/doctype"
 	"code-archdoc/pkg/publisher"
 	"code-archdoc/services"
@@ -58,7 +56,6 @@ func setupM3TestEnv(t *testing.T) *m3TestEnv {
 
 	tmpData := t.TempDir()
 	docTypesDir := filepath.Join(tmpData, "doc_types")
-	irCacheDir := filepath.Join(tmpData, "ir_cache")
 	sandboxDir := filepath.Join(tmpData, "sandbox_dir")
 	publishDir := filepath.Join(tmpData, "publish_dir")
 
@@ -66,11 +63,6 @@ func setupM3TestEnv(t *testing.T) *m3TestEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	facetStore, err := codeir.NewLocalFSFacetStore(irCacheDir, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	agg := codeir.NewAggregator(treesitter.DefaultExtractors()...)
 	publishSink, err := publisher.NewLocalFSPublishSink(publishDir)
 	if err != nil {
 		t.Fatal(err)
@@ -92,9 +84,9 @@ func setupM3TestEnv(t *testing.T) *m3TestEnv {
 		t.Fatalf("SeedAndSyncAll 失败: %v", err)
 	}
 
-	snapSvc := services.NewSnapshotService(snapStore, facetStore, agg, nil, sandboxDir, 1024*1024)
+	snapSvc := services.NewSnapshotService(snapStore, nil, sandboxDir, 1024*1024)
 	revSvc := services.NewRevisionService(docStore, dtStore, masterStore, driftStore, snapSvc)
-	previewSvc := services.NewSourcePreviewService(docStore, masterStore, nil, agg, sandboxDir)
+	previewSvc := services.NewSourcePreviewService(docStore, masterStore, nil, sandboxDir)
 	publishSvc := services.NewPublishService(docStore, dtStore, masterStore, govStore, publishSink)
 
 	commonAudit.Init(db)

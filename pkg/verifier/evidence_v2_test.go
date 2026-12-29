@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"code-archdoc/pkg/doctype"
@@ -143,6 +144,48 @@ message CreateResp { bool ok = 1; }
 	}
 	if !foundUnauth || !foundAmbiguous {
 		t.Fatalf("未检出预期告警: unauth=%v ambiguous=%v refs=%+v", foundUnauth, foundAmbiguous, res.Report.UnverifiedRefs)
+	}
+}
+
+func TestTextMatchUsesQualifiedSuffixAndWordBoundary(t *testing.T) {
+	modRoot := t.TempDir()
+	srcPath := filepath.Join(modRoot, "order.cpp")
+	content := strings.Join([]string{
+		"namespace order {",
+		"int OrderService::Pay(int amount) {",
+		"    if (amount <= 0) return Err::PaymentFailed;",
+		"    return 0;",
+		"}",
+		"}",
+	}, "\n")
+	if err := os.WriteFile(srcPath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	v := verifier.New()
+	res := v.Verify(verifier.VerifyInput{
+		CommitSHA: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		ScopeRoot: modRoot,
+		Slots: []doctype.SlotSpec{
+			{SlotID: "s1", Title: "1. 支付", Ownership: "auto", Required: true},
+		},
+		Sections: []verifier.SectionInput{{
+			SlotID:   "s1",
+			Title:    "1. 支付",
+			Markdown: "支付入口说明，无内联文件路径。",
+			CitedAnchors: []verifier.CitedAnchorCandidate{
+				{FilePath: "order.cpp", FQSymbol: "order::OrderService::Pay"},
+				{FilePath: "order.cpp", FQSymbol: "Pay"},
+			},
+		}},
+	})
+	evs := res.SectionEvidences["s1"]
+	if len(evs) != 2 {
+		t.Fatalf("期望 2 条唯一 text_match 证据（不被 PaymentFailed 误干扰），实际 %+v unverified=%+v", evs, res.Report.UnverifiedRefs)
+	}
+	for _, ev := range evs {
+		if ev.EvidenceLevel != verifier.EvidenceLevelTextMatch || ev.LineStart != 2 || ev.LineEnd != 2 {
+			t.Fatalf("期望 text_match 命中第 2 行，实际 %+v", ev)
+		}
 	}
 }
 

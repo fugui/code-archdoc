@@ -41,8 +41,6 @@ type LLMConfigVO struct {
 	HasAPIKey          bool       `json:"has_api_key"`
 	TimeoutSeconds     int        `json:"timeout_seconds"`
 	MaxRetries         int        `json:"max_retries"`
-	MaxTokensPerTask   int        `json:"max_tokens_per_task"`
-	MaxFilesPerTask    int        `json:"max_files_per_task"`
 	IsActive           bool       `json:"is_active"`
 	IsDefault          bool       `json:"is_default"`
 	LastProbeStatus    string     `json:"last_probe_status"`
@@ -52,36 +50,32 @@ type LLMConfigVO struct {
 
 // LLMConfigAuditSnapshot 用于 commonAudit 字段级 Diff 的脱敏快照（强约束：严禁包含明文 APIKey）。
 type LLMConfigAuditSnapshot struct {
-	ID               uint   `json:"id"`
-	Name             string `json:"name"`
-	BaseURL          string `json:"base_url"`
-	ModelName        string `json:"model_name"`
-	OpenCodeModel    string `json:"opencode_model"`
-	APIKeyMasked     string `json:"api_key_masked"`
-	HasAPIKey        bool   `json:"has_api_key"`
-	APIKeyChanged    bool   `json:"api_key_changed"`
-	TimeoutSeconds   int    `json:"timeout_seconds"`
-	MaxRetries       int    `json:"max_retries"`
-	MaxTokensPerTask int    `json:"max_tokens_per_task"`
-	MaxFilesPerTask  int    `json:"max_files_per_task"`
-	IsActive         bool   `json:"is_active"`
-	IsDefault        bool   `json:"is_default"`
+	ID             uint   `json:"id"`
+	Name           string `json:"name"`
+	BaseURL        string `json:"base_url"`
+	ModelName      string `json:"model_name"`
+	OpenCodeModel  string `json:"opencode_model"`
+	APIKeyMasked   string `json:"api_key_masked"`
+	HasAPIKey      bool   `json:"has_api_key"`
+	APIKeyChanged  bool   `json:"api_key_changed"`
+	TimeoutSeconds int    `json:"timeout_seconds"`
+	MaxRetries     int    `json:"max_retries"`
+	IsActive       bool   `json:"is_active"`
+	IsDefault      bool   `json:"is_default"`
 }
 
 // LLMConfigUpsertRequest 对应 POST /api/admin/llm-configs 与 PUT /api/admin/llm-configs/:id 入参。
 type LLMConfigUpsertRequest struct {
-	Name             string `json:"name"`
-	BaseURL          string `json:"base_url"`
-	ModelName        string `json:"model_name"`
-	OpenCodeModel    string `json:"opencode_model"`
-	APIKey           string `json:"api_key"`
-	ClearAPIKey      bool   `json:"clear_api_key"`
-	TimeoutSeconds   int    `json:"timeout_seconds"`
-	MaxRetries       int    `json:"max_retries"`
-	MaxTokensPerTask int    `json:"max_tokens_per_task"`
-	MaxFilesPerTask  int    `json:"max_files_per_task"`
-	IsActive         *bool  `json:"is_active"`
-	IsDefault        *bool  `json:"is_default"`
+	Name           string `json:"name"`
+	BaseURL        string `json:"base_url"`
+	ModelName      string `json:"model_name"`
+	OpenCodeModel  string `json:"opencode_model"`
+	APIKey         string `json:"api_key"`
+	ClearAPIKey    bool   `json:"clear_api_key"`
+	TimeoutSeconds int    `json:"timeout_seconds"`
+	MaxRetries     int    `json:"max_retries"`
+	IsActive       *bool  `json:"is_active"`
+	IsDefault      *bool  `json:"is_default"`
 }
 
 // ProbeLLMConfigRequest 对应 POST /api/admin/llm-configs/:id/probe 与 POST /api/admin/llm-configs/probe 入参。
@@ -161,14 +155,12 @@ func (s *LLMConfigService) ListConfigs(ctx context.Context) ([]LLMConfigVO, erro
 }
 
 type normalizedLLMParams struct {
-	name             string
-	baseURL          string
-	modelName        string
-	openCodeModel    string
-	timeoutSeconds   int
-	maxRetries       int
-	maxTokensPerTask int
-	maxFilesPerTask  int
+	name           string
+	baseURL        string
+	modelName      string
+	openCodeModel  string
+	timeoutSeconds int
+	maxRetries     int
 }
 
 func normalizeAndValidateLLMParams(req LLMConfigUpsertRequest) (normalizedLLMParams, error) {
@@ -209,31 +201,13 @@ func normalizeAndValidateLLMParams(req LLMConfigUpsertRequest) (normalizedLLMPar
 		return normalizedLLMParams{}, fmt.Errorf("%w: max_retries 须在 0~10 之间", ErrInvalidLLMParam)
 	}
 
-	maxTokens := req.MaxTokensPerTask
-	if maxTokens == 0 {
-		maxTokens = 200000
-	}
-	if maxTokens < 0 {
-		return normalizedLLMParams{}, fmt.Errorf("%w: max_tokens_per_task 必须大于 0", ErrInvalidLLMParam)
-	}
-
-	maxFiles := req.MaxFilesPerTask
-	if maxFiles == 0 {
-		maxFiles = 2000
-	}
-	if maxFiles < 0 {
-		return normalizedLLMParams{}, fmt.Errorf("%w: max_files_per_task 必须大于 0", ErrInvalidLLMParam)
-	}
-
 	return normalizedLLMParams{
-		name:             name,
-		baseURL:          baseURL,
-		modelName:        modelName,
-		openCodeModel:    openCodeModel,
-		timeoutSeconds:   timeoutSec,
-		maxRetries:       req.MaxRetries,
-		maxTokensPerTask: maxTokens,
-		maxFilesPerTask:  maxFiles,
+		name:           name,
+		baseURL:        baseURL,
+		modelName:      modelName,
+		openCodeModel:  openCodeModel,
+		timeoutSeconds: timeoutSec,
+		maxRetries:     req.MaxRetries,
 	}, nil
 }
 
@@ -290,20 +264,18 @@ func (s *LLMConfigService) CreateConfig(
 	trimmedKey := strings.TrimSpace(req.APIKey)
 	opID := operatorID
 	cfg := &models.LLMConfig{
-		Name:             p.name,
-		BaseURL:          p.baseURL,
-		ModelName:        p.modelName,
-		OpenCodeModel:    p.openCodeModel,
-		APIKey:           trimmedKey,
-		APIKeyMasked:     security.MaskAPIKey(trimmedKey),
-		TimeoutSeconds:   p.timeoutSeconds,
-		MaxRetries:       p.maxRetries,
-		MaxTokensPerTask: p.maxTokensPerTask,
-		MaxFilesPerTask:  p.maxFilesPerTask,
-		IsActive:         isActive,
-		IsDefault:        isDefault,
-		LastProbeStatus:  "unknown",
-		UpdatedBy:        &opID,
+		Name:            p.name,
+		BaseURL:         p.baseURL,
+		ModelName:       p.modelName,
+		OpenCodeModel:   p.openCodeModel,
+		APIKey:          trimmedKey,
+		APIKeyMasked:    security.MaskAPIKey(trimmedKey),
+		TimeoutSeconds:  p.timeoutSeconds,
+		MaxRetries:      p.maxRetries,
+		IsActive:        isActive,
+		IsDefault:       isDefault,
+		LastProbeStatus: "unknown",
+		UpdatedBy:       &opID,
 	}
 
 	if err := s.govRepo.CreateLLMConfig(ctx, cfg); err != nil {
@@ -386,8 +358,6 @@ func (s *LLMConfigService) UpdateConfig(
 	cfg.OpenCodeModel = p.openCodeModel
 	cfg.TimeoutSeconds = p.timeoutSeconds
 	cfg.MaxRetries = p.maxRetries
-	cfg.MaxTokensPerTask = p.maxTokensPerTask
-	cfg.MaxFilesPerTask = p.maxFilesPerTask
 	cfg.IsActive = nextActive
 	cfg.IsDefault = nextDefault
 	opID := operatorID
@@ -728,8 +698,6 @@ func toLLMConfigVO(cfg *models.LLMConfig) LLMConfigVO {
 		HasAPIKey:          cfg.APIKey != "",
 		TimeoutSeconds:     cfg.TimeoutSeconds,
 		MaxRetries:         cfg.MaxRetries,
-		MaxTokensPerTask:   cfg.MaxTokensPerTask,
-		MaxFilesPerTask:    cfg.MaxFilesPerTask,
 		IsActive:           cfg.IsActive,
 		IsDefault:          cfg.IsDefault,
 		LastProbeStatus:    cfg.LastProbeStatus,
@@ -740,19 +708,17 @@ func toLLMConfigVO(cfg *models.LLMConfig) LLMConfigVO {
 
 func toLLMAuditSnapshot(cfg *models.LLMConfig, apiKeyChanged bool) LLMConfigAuditSnapshot {
 	return LLMConfigAuditSnapshot{
-		ID:               cfg.ID,
-		Name:             cfg.Name,
-		BaseURL:          cfg.BaseURL,
-		ModelName:        cfg.ModelName,
-		OpenCodeModel:    cfg.OpenCodeModel,
-		APIKeyMasked:     cfg.APIKeyMasked,
-		HasAPIKey:        cfg.APIKey != "",
-		APIKeyChanged:    apiKeyChanged,
-		TimeoutSeconds:   cfg.TimeoutSeconds,
-		MaxRetries:       cfg.MaxRetries,
-		MaxTokensPerTask: cfg.MaxTokensPerTask,
-		MaxFilesPerTask:  cfg.MaxFilesPerTask,
-		IsActive:         cfg.IsActive,
-		IsDefault:        cfg.IsDefault,
+		ID:             cfg.ID,
+		Name:           cfg.Name,
+		BaseURL:        cfg.BaseURL,
+		ModelName:      cfg.ModelName,
+		OpenCodeModel:  cfg.OpenCodeModel,
+		APIKeyMasked:   cfg.APIKeyMasked,
+		HasAPIKey:      cfg.APIKey != "",
+		APIKeyChanged:  apiKeyChanged,
+		TimeoutSeconds: cfg.TimeoutSeconds,
+		MaxRetries:     cfg.MaxRetries,
+		IsActive:       cfg.IsActive,
+		IsDefault:      cfg.IsDefault,
 	}
 }

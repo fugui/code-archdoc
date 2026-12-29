@@ -19,9 +19,9 @@ import (
 )
 
 // ExportReadOnlySubmoduleView 为单常驻 opencode serve 提供安全的目标工作目录（ADR-15 P0-1）：
-// - 整仓模式（subdir == ""）：直接返回受管只读工作树路径；
-// - Monorepo 子模块模式（subdir != ""）：基于固定提交导出不含顶层 .git 的纯只读子目录至 sandbox_views，
-//   利用无 .git 自然收敛 OpenCode 原生文件访问边界，彻底阻断兄弟子模块串读与路径漂移。
+//   - 整仓模式（subdir == ""）：直接返回受管只读工作树路径；
+//   - Monorepo 子模块模式（subdir != ""）：基于固定提交导出不含顶层 .git 的纯只读子目录至 sandbox_views，
+//     利用无 .git 自然收敛 OpenCode 原生文件访问边界，彻底阻断兄弟子模块串读与路径漂移。
 func (s *SnapshotService) ExportReadOnlySubmoduleView(
 	ctx context.Context,
 	repoID uint,

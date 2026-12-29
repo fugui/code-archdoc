@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"code-archdoc/models"
+	"code-archdoc/pkg/agent"
 	"code-archdoc/pkg/doctype"
 	"code-archdoc/pkg/llm"
 	"code-archdoc/pkg/sandbox"
@@ -571,9 +571,10 @@ type chatReviewHarness struct {
 	chatRepo   *stubChatRepo
 	reviewRepo *stubReviewRepo
 	govRepo    *stubGovRepo
+	runner     *fakeAgentRunner
 }
 
-func newChatReviewHarness(llmURL string, seedComments ...models.ReviewComment) *chatReviewHarness {
+func newChatReviewHarness(runner *fakeAgentRunner, seedComments ...models.ReviewComment) *chatReviewHarness {
 	meta := doctype.Meta{
 		Slots: []doctype.SlotSpec{
 			{SlotID: "sec_locked", Title: "锁定章节", Ownership: models.OwnershipLocked},
@@ -618,13 +619,14 @@ func newChatReviewHarness(llmURL string, seedComments ...models.ReviewComment) *
 		dt:  &models.DocType{Slug: "system-architecture", DisplayName: "系统架构"},
 		rev: &models.DocTypeRevision{ID: 1, MetaJSON: datatypes.JSON(metaJSON), TemplateMD: "# Doc"},
 	}
-	govRepo := &stubGovRepo{baseURL: llmURL}
+	govRepo := &stubGovRepo{baseURL: "http://127.0.0.1:0/v1"}
 	chatRepo := newStubChatRepo()
 	reviewRepo := newStubReviewRepo(seedComments...)
 	revSvc := NewRevisionService(docRepo, dtRepo, nil, nil, nil).WithReviewHooks(chatRepo, reviewRepo)
 	chatSvc := NewChatService(chatRepo, docRepo, dtRepo, nil, govRepo, revSvc, nil, nil, llm.NewClientWithOptions(&http.Client{}, 10*time.Millisecond)).
-		WithReviewCommentRepo(reviewRepo)
-	return &chatReviewHarness{chatSvc: chatSvc, revSvc: revSvc, docRepo: docRepo, chatRepo: chatRepo, reviewRepo: reviewRepo, govRepo: govRepo}
+		WithReviewCommentRepo(reviewRepo).
+		WithAgentRunner(runner)
+	return &chatReviewHarness{chatSvc: chatSvc, revSvc: revSvc, docRepo: docRepo, chatRepo: chatRepo, reviewRepo: reviewRepo, govRepo: govRepo, runner: runner}
 }
 
 type recordedEvent struct {
@@ -650,14 +652,17 @@ func TestChatReviewStudioPaths_T_ADR06_06_to_11(t *testing.T) {
 
 	// T-ADR06-06: Ask 只读模式放行 locked 章节与 global，不写 ChatProposalItem，不返回 JSON/EMPTY_PROPOSAL
 	t.Run("T-ADR06-06 Ask on locked and global", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "text/event-stream")
-			chunk, _ := json.Marshal(map[string]any{"choices": []map[string]any{{"delta": map[string]any{"content": "核心原因在于使用了分片锁。"}}}})
-			_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
-		}))
-		defer srv.Close()
+		runner := &fakeAgentRunner{
+			health: agent.HealthStatus{Available: true, InstanceGen: 1},
+			chatTurnFn: func(_ context.Context, _ agent.ChatTurnRequest, onEvent agent.EventHandler) (*agent.ChatTurnResult, error) {
+				if onEvent != nil {
+					onEvent(agent.AgentEvent{Type: "delta", DeltaText: "核心原因在于使用了分片锁。"})
+				}
+				return &agent.ChatTurnResult{SessionID: "ses-ask", InstanceGen: 1, AnswerText: "核心原因在于使用了分片锁。"}, nil
+			},
+		}
 
-		h := newChatReviewHarness(srv.URL)
+		h := newChatReviewHarness(runner)
 		for _, tc := range []ChatRefineRequest{
 			{Mode: models.ChatModeAsk, ScopeType: models.ChatScopeSlot, TargetSlotID: "sec_locked", BaseRevisionNo: 1, Prompt: "为何这样设计？"},
 			{Mode: models.ChatModeAsk, ScopeType: models.ChatScopeGlobal, BaseRevisionNo: 1, Prompt: "全局瓶颈在哪？"},
@@ -685,16 +690,20 @@ func TestChatReviewStudioPaths_T_ADR06_06_to_11(t *testing.T) {
 		}
 	})
 
-	// T-ADR06-07: inline 双段精修过滤 + proposal_item + diff_proposal
+	// T-ADR06-07: inline 精修不向 delta 泄露 JSON + 发出 proposal_item + diff_proposal
 	t.Run("T-ADR06-07 Inline dual-segment refine", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "text/event-stream")
-			payload, _ := json.Marshal(map[string]any{"choices": []map[string]any{{"delta": map[string]any{"content": llm.MarkerReply + "\n补充了队列超时说明。\n" + llm.MarkerPayloadJSON + "\n{\"reply\":\"r\",\"markdown\":\"Auto updated inline\"}"}}}})
-			_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", payload)
-		}))
-		defer srv.Close()
+		runner := &fakeAgentRunner{
+			health: agent.HealthStatus{Available: true, InstanceGen: 1},
+			chatTurnFn: func(_ context.Context, _ agent.ChatTurnRequest, _ agent.EventHandler) (*agent.ChatTurnResult, error) {
+				return &agent.ChatTurnResult{
+					SessionID:   "ses-inline",
+					InstanceGen: 1,
+					AnswerText:  `{"reply":"补充了队列超时说明。","slots":{"sec_auto":{"markdown":"Auto updated inline"}}}`,
+				}, nil
+			},
+		}
 
-		h := newChatReviewHarness(srv.URL)
+		h := newChatReviewHarness(runner)
 		prep, err := h.chatSvc.PrepareRefine(ctx, 10, ChatRefineRequest{
 			Mode:           models.ChatModeRevise,
 			ScopeType:      models.ChatScopeInline,
@@ -721,42 +730,24 @@ func TestChatReviewStudioPaths_T_ADR06_06_to_11(t *testing.T) {
 		}
 	})
 
-	// T-ADR06-08 & T-ADR06-10 & T-ADR06-11: review_batch Plan -> Refine + subset Apply + P-7① + Reject revert
+	// T-ADR06-08 & T-ADR06-10 & T-ADR06-11: review_batch Refine + subset Apply + P-7① + Reject revert
 	t.Run("T-ADR06-08_10_11 Batch Plan Refine Apply Reject Supersede", func(t *testing.T) {
 		var mu sync.Mutex
 		callNo := 0
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var reqBody map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&reqBody)
-			stream, _ := reqBody["stream"].(bool)
+		runner := &fakeAgentRunner{
+			health: agent.HealthStatus{Available: true, InstanceGen: 1},
+			chatTurnFn: func(_ context.Context, _ agent.ChatTurnRequest, _ agent.EventHandler) (*agent.ChatTurnResult, error) {
+				mu.Lock()
+				callNo++
+				n := callNo
+				mu.Unlock()
+				// 即使模型尝试返回 sec_locked，编排层也必须拒绝修改锁定章节，仅允许 sec_auto 与 sec_hybrid
+				ans := fmt.Sprintf(`{"reply":"已处理批注修订","slots":{"sec_locked":{"markdown":"Should be ignored"},"sec_auto":{"markdown":"Refined auto round %d"},"sec_hybrid":{"markdown":"Refined hybrid round %d"}}}`, n, n)
+				return &agent.ChatTurnResult{SessionID: "ses-batch", InstanceGen: 1, AnswerText: ans}, nil
+			},
+		}
 
-			mu.Lock()
-			callNo++
-			n := callNo
-			mu.Unlock()
-
-			if !stream {
-				// Stage A Plan: 包含一个 locked 误判和两个可编辑章节
-				planResp, _ := json.Marshal(map[string]any{
-					"choices": []map[string]any{{
-						"message": map[string]any{
-							"content": `{"intent":"review_batch","summary":"计划精修","target_slots":[{"slot_id":"sec_locked","action":"edit","comment_ids":[1]},{"slot_id":"sec_auto","action":"edit","comment_ids":[2]},{"slot_id":"sec_hybrid","action":"edit","comment_ids":[3]}]}`,
-						},
-					}},
-				})
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write(planResp)
-				return
-			}
-			w.Header().Set("Content-Type", "text/event-stream")
-			md := fmt.Sprintf("Refined section round %d", n)
-			text := llm.MarkerReply + "\n修订说明\n" + llm.MarkerPayloadJSON + fmt.Sprintf("\n{\"reply\":\"修订说明\",\"markdown\":%q}", md)
-			chunk, _ := json.Marshal(map[string]any{"choices": []map[string]any{{"delta": map[string]any{"content": text}}}})
-			_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
-		}))
-		defer srv.Close()
-
-		h := newChatReviewHarness(srv.URL,
+		h := newChatReviewHarness(runner,
 			models.ReviewComment{ID: 1, DocumentID: 10, CommentNo: 1, SlotID: "sec_locked", Category: models.ReviewCategoryCorrection, Content: "改锁定章", Status: models.ReviewStatusOpen},
 			models.ReviewComment{ID: 2, DocumentID: 10, CommentNo: 2, SlotID: "sec_auto", Category: models.ReviewCategorySupplement, Content: "补充架构", Status: models.ReviewStatusOpen},
 			models.ReviewComment{ID: 3, DocumentID: 10, CommentNo: 3, SlotID: "sec_hybrid", Category: models.ReviewCategoryConcise, Content: "精简链路", Status: models.ReviewStatusOpen},
@@ -878,13 +869,15 @@ func TestChatReviewStudioPaths_T_ADR06_06_to_11(t *testing.T) {
 	// T-ADR06-09: Abort 取消时清理 ProposalItem、Message 并退回批注状态
 	t.Run("T-ADR06-09 Abort cleanup", func(t *testing.T) {
 		cancelCtx, cancel := context.WithCancel(context.Background())
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			cancel()
-			w.WriteHeader(http.StatusRequestTimeout)
-		}))
-		defer srv.Close()
+		runner := &fakeAgentRunner{
+			health: agent.HealthStatus{Available: true, InstanceGen: 1},
+			chatTurnFn: func(_ context.Context, _ agent.ChatTurnRequest, _ agent.EventHandler) (*agent.ChatTurnResult, error) {
+				cancel()
+				return nil, agent.ErrInterrupted
+			},
+		}
 
-		h := newChatReviewHarness(srv.URL,
+		h := newChatReviewHarness(runner,
 			models.ReviewComment{ID: 9, DocumentID: 10, CommentNo: 1, SlotID: "sec_auto", Category: models.ReviewCategoryCorrection, Content: "x", Status: models.ReviewStatusOpen},
 		)
 		prep, err := h.chatSvc.PrepareRefine(ctx, 10, ChatRefineRequest{
@@ -910,20 +903,18 @@ func TestChatReviewStudioPaths_T_ADR06_06_to_11(t *testing.T) {
 
 	// T-ADR06-08b: 仅涉及 locked 章节的批量审阅 -> 优雅输出只读建议且零 ProposalItem / 批注维持 open
 	t.Run("T-ADR06-08b Advisory locked only graceful completion", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			resp, _ := json.Marshal(map[string]any{
-				"choices": []map[string]any{{
-					"message": map[string]any{
-						"content": `{"intent":"review_batch","summary":"目标均为锁定章节","target_slots":[{"slot_id":"sec_locked","action":"edit","comment_ids":[1]}]}`,
-					},
-				}},
-			})
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(resp)
-		}))
-		defer srv.Close()
+		runner := &fakeAgentRunner{
+			health: agent.HealthStatus{Available: true, InstanceGen: 1},
+			chatTurnFn: func(_ context.Context, _ agent.ChatTurnRequest, _ agent.EventHandler) (*agent.ChatTurnResult, error) {
+				return &agent.ChatTurnResult{
+					SessionID:   "ses-locked",
+					InstanceGen: 1,
+					AnswerText:  `{"reply":"目标均为锁定章节，仅提供只读建议。","slots":{}}`,
+				}, nil
+			},
+		}
 
-		h := newChatReviewHarness(srv.URL,
+		h := newChatReviewHarness(runner,
 			models.ReviewComment{ID: 1, DocumentID: 10, CommentNo: 1, SlotID: "sec_locked", Category: models.ReviewCategoryCorrection, Content: "建议调整锁定章", Status: models.ReviewStatusOpen},
 		)
 		prep, err := h.chatSvc.PrepareRefine(ctx, 10, ChatRefineRequest{
@@ -1127,27 +1118,27 @@ func TestChatAskAndRefineRefDocInjection_T_ADR10_13(t *testing.T) {
 
 	var mu sync.Mutex
 	var capturedPayloads []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		raw, _ := json.Marshal(body)
-		mu.Lock()
-		capturedPayloads = append(capturedPayloads, string(raw))
-		mu.Unlock()
+	runner := &fakeAgentRunner{
+		health: agent.HealthStatus{Available: true, InstanceGen: 1},
+		chatTurnFn: func(_ context.Context, req agent.ChatTurnRequest, onEvent agent.EventHandler) (*agent.ChatTurnResult, error) {
+			mu.Lock()
+			capturedPayloads = append(capturedPayloads, req.Prompt)
+			mu.Unlock()
+			if strings.Contains(req.Prompt, "Ask") {
+				if onEvent != nil {
+					onEvent(agent.AgentEvent{Type: "delta", DeltaText: "Ask 回答已结合参考文档。"})
+				}
+				return &agent.ChatTurnResult{SessionID: "ses-ref-ask", InstanceGen: 1, AnswerText: "Ask 回答已结合参考文档。"}, nil
+			}
+			return &agent.ChatTurnResult{
+				SessionID:   "ses-ref-revise",
+				InstanceGen: 1,
+				AnswerText:  `{"reply":"依据订单设计纲领精修","slots":{"sec_auto":{"markdown":"已按订单设计纲领完善核心架构。","cited_anchors":[{"scope":"ref_doc","file_path":"ref_doc:77","fq_symbol":"sec-1","symbol_kind":"ref_doc"}]}}}`,
+			}, nil
+		},
+	}
 
-		s := string(raw)
-		w.Header().Set("Content-Type", "application/json")
-		if strings.Contains(s, "Ask 只读问答模式") {
-			w.Header().Set("Content-Type", "text/event-stream")
-			chunk, _ := json.Marshal(map[string]any{"choices": []map[string]any{{"delta": map[string]any{"content": "Ask 回答已结合参考文档。"}}}})
-			_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
-			return
-		}
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"` + llm.MarkerReply + `\n依据订单设计纲领精修\n` + llm.MarkerPayloadJSON + `{\"reply\":\"ok\",\"markdown\":\"已按订单设计纲领完善核心架构。\",\"cited_anchors\":[{\"scope\":\"ref_doc\",\"file_path\":\"ref_doc:77\",\"fq_symbol\":\"sec-1\",\"symbol_kind\":\"ref_doc\"}]}"}}]}`))
-	}))
-	defer srv.Close()
-
-	h := newChatReviewHarness(srv.URL)
+	h := newChatReviewHarness(runner)
 	h.revSvc.WithRefDocService(refSvc)
 	h.chatSvc.WithModuleContext(nil, master).WithRefDocService(refSvc)
 
@@ -1161,8 +1152,8 @@ func TestChatAskAndRefineRefDocInjection_T_ADR10_13(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Ask PrepareRefine 失败: %v", err)
 	}
-	if !askPrep.EnableTools {
-		t.Fatal("存在参考文档时应开放工具集（含 read_ref_doc_section / search_ref_docs）")
+	if len(askPrep.RefDocs) == 0 {
+		t.Fatal("存在参考文档时应注入 RefDocs 上下文")
 	}
 	_ = collectSSE(ctx, h.chatSvc, askPrep)
 

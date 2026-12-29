@@ -3,21 +3,17 @@ package services_test
 import (
 	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"code-archdoc/internal/testutil"
 	"code-archdoc/models"
-	"code-archdoc/pkg/codeir"
-	"code-archdoc/pkg/codeir/treesitter"
+	"code-archdoc/pkg/agent"
 	"code-archdoc/pkg/doctype"
-	"code-archdoc/pkg/llm"
+	"code-archdoc/pkg/verifier"
 	"code-archdoc/services"
 	"code-common/backend/gitsync"
 	commonModels "code-common/backend/models"
@@ -38,48 +34,38 @@ func (g retryStaticGitSyncer) Sync(_ context.Context, opts gitsync.SyncOptions) 
 	}, nil
 }
 
+type pollerTestAgentRunner struct {
+	runDocFn   func(ctx context.Context, req agent.DocGenRequest, onEvent agent.EventHandler) (*agent.DocGenResult, error)
+	chatTurnFn func(ctx context.Context, req agent.ChatTurnRequest, onEvent agent.EventHandler) (*agent.ChatTurnResult, error)
+}
+
+func (r *pollerTestAgentRunner) Name() string { return "opencode" }
+func (r *pollerTestAgentRunner) HealthCheck(_ context.Context) agent.HealthStatus {
+	return agent.HealthStatus{Available: true, RunnerName: "opencode", Version: "2.6.7", InstanceGen: 1}
+}
+func (r *pollerTestAgentRunner) RunDocument(ctx context.Context, req agent.DocGenRequest, onEvent agent.EventHandler) (*agent.DocGenResult, error) {
+	if r.runDocFn != nil {
+		return r.runDocFn(ctx, req, onEvent)
+	}
+	return &agent.DocGenResult{SessionID: "ses-stub", InstanceGen: 1, Slots: map[string]agent.SlotOutput{}}, nil
+}
+func (r *pollerTestAgentRunner) ContinueSession(_ context.Context, req agent.ContinueRequest, _ agent.EventHandler) (*agent.DocGenResult, error) {
+	return &agent.DocGenResult{SessionID: req.SessionID, InstanceGen: req.InstanceGen, Slots: map[string]agent.SlotOutput{}}, nil
+}
+func (r *pollerTestAgentRunner) SendChatTurn(ctx context.Context, req agent.ChatTurnRequest, onEvent agent.EventHandler) (*agent.ChatTurnResult, error) {
+	if r.chatTurnFn != nil {
+		return r.chatTurnFn(ctx, req, onEvent)
+	}
+	return &agent.ChatTurnResult{SessionID: "ses-chat", InstanceGen: 1, PromptMsgID: "msg-1", AnswerText: "ok"}, nil
+}
+func (r *pollerTestAgentRunner) Interrupt(_ context.Context, _ string) error { return nil }
+
 func TestSlotRetryVersionLockAndUnboundManualChatPreserve_T_ADR10_12(t *testing.T) {
 	ctx := context.Background()
 	db := testutil.SetupArchdocDB(t)
 
 	var mu sync.Mutex
-	var capturedPrompts []string
-	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Messages []llm.Message `json:"messages"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		var joined strings.Builder
-		for _, m := range req.Messages {
-			joined.WriteString(m.Content)
-			joined.WriteByte('\n')
-		}
-		bodyStr := joined.String()
-		mu.Lock()
-		capturedPrompts = append(capturedPrompts, bodyStr)
-		mu.Unlock()
-
-		w.Header().Set("Content-Type", "application/json")
-		if strings.Contains(bodyStr, "domain_terms") && !strings.Contains(bodyStr, "cited_anchors") {
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"choices": []map[string]any{{"message": map[string]any{"role": "assistant", "content": `{"domain_terms":[],"module_summaries":[]}`}}},
-				"usage":   map[string]any{"prompt_tokens": 20, "completion_tokens": 10},
-			})
-			return
-		}
-		if strings.Contains(r.URL.Path, "chat") && strings.Contains(bodyStr, llm.MarkerReply) {
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"choices": []map[string]any{{"message": map[string]any{"role": "assistant", "content": llm.MarkerReply + "\n说明\n" + llm.MarkerPayloadJSON + `{"reply":"ok","markdown":"Chat 精修后内容","cited_anchors":[]}`}}},
-				"usage":   map[string]any{"prompt_tokens": 30, "completion_tokens": 20},
-			})
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"choices": []map[string]any{{"message": map[string]any{"role": "assistant", "content": `{"markdown":"重试补齐后的架构内容。","cited_anchors":[{"scope":"ref_doc","file_path":"ref_doc:1","fq_symbol":"sec-1","symbol_kind":"ref_doc"}]}`}}},
-			"usage":   map[string]any{"prompt_tokens": 60, "completion_tokens": 25},
-		})
-	}))
-	defer mockLLM.Close()
+	var capturedRefContexts []string
 
 	dept := models.Department{Name: "重试锁定验证部"}
 	_ = db.Create(&dept).Error
@@ -107,8 +93,6 @@ func TestSlotRetryVersionLockAndUnboundManualChatPreserve_T_ADR10_12(t *testing.
 
 	tmpDir := t.TempDir()
 	reg, _ := doctype.NewRegistry(filepath.Join(tmpDir, "doc_types"))
-	facetStore, _ := codeir.NewLocalFSFacetStore(filepath.Join(tmpDir, "ir_cache"), 0)
-	agg := codeir.NewAggregator(treesitter.NewCppExtractor(), treesitter.NewCExtractor())
 
 	masterStore := models.NewSharedMasterStore(db)
 	dtStore := models.NewDocTypeStore(db)
@@ -123,16 +107,14 @@ func TestSlotRetryVersionLockAndUnboundManualChatPreserve_T_ADR10_12(t *testing.
 	refDocStore := models.NewReferenceDocStore(db)
 
 	_ = db.Create(&models.LLMConfig{
-		Name:             "Retry-Model",
-		BaseURL:          mockLLM.URL,
-		ModelName:        "mock-retry",
-		APIKey:           "sk-mock-retry-0001",
-		APIKeyMasked:     "sk-****0001",
-		TimeoutSeconds:   15,
-		MaxTokensPerTask: 200000,
-		MaxFilesPerTask:  2000,
-		IsActive:         true,
-		IsDefault:        true,
+		Name:           "Retry-Model",
+		BaseURL:        "http://127.0.0.1:18080/v1",
+		ModelName:      "mock-retry",
+		APIKey:         "dummy-retry-key",
+		APIKeyMasked:   "dum***key",
+		TimeoutSeconds: 15,
+		IsActive:       true,
+		IsDefault:      true,
 	}).Error
 
 	rbacSvc := services.NewRBACService(masterStore)
@@ -144,19 +126,50 @@ func TestSlotRetryVersionLockAndUnboundManualChatPreserve_T_ADR10_12(t *testing.
 	if _, err := dtSvc.SeedAndSyncAll(ctx); err != nil {
 		t.Fatal(err)
 	}
-	snapSvc := services.NewSnapshotService(snapStore, facetStore, agg, retryStaticGitSyncer{dir: fixtureDir, sha: "c1c2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0"}, filepath.Join(tmpDir, "sandbox"), 1048576)
-	llmClient := llm.NewClientWithOptions(&http.Client{Timeout: 10 * time.Second}, 10*time.Millisecond)
+	snapSvc := services.NewSnapshotService(snapStore, retryStaticGitSyncer{dir: fixtureDir, sha: "c1c2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0"}, filepath.Join(tmpDir, "sandbox"), 1048576)
+
+	var refDocID uint
+	runner := &pollerTestAgentRunner{
+		runDocFn: func(_ context.Context, req agent.DocGenRequest, _ agent.EventHandler) (*agent.DocGenResult, error) {
+			mu.Lock()
+			capturedRefContexts = append(capturedRefContexts, req.RefDocsContext)
+			mu.Unlock()
+			slots := map[string]agent.SlotOutput{}
+			for _, sl := range req.Slots {
+				slots[sl.SlotID] = agent.SlotOutput{
+					SlotID:   sl.SlotID,
+					Markdown: "重试补齐后的架构内容，严格依据冻结的参考文档版本约束模块边界与接口规范。",
+					CitedAnchors: []verifier.CitedAnchorCandidate{{
+						Scope: "ref_doc", FilePath: "ref_doc:1", FQSymbol: "sec-1", SymbolKind: "ref_doc",
+					}},
+				}
+			}
+			return &agent.DocGenResult{SessionID: "ses-retry", InstanceGen: 1, Slots: slots}, nil
+		},
+		chatTurnFn: func(_ context.Context, req agent.ChatTurnRequest, _ agent.EventHandler) (*agent.ChatTurnResult, error) {
+			_ = refDocID
+			return &agent.ChatTurnResult{
+				SessionID:   "ses-chat-retry",
+				InstanceGen: 1,
+				PromptMsgID: "msg-chat-1",
+				AnswerText:  "Chat 精修保存成功，更新章节边界描述。",
+			}, nil
+		},
+	}
+
 	genSvc := services.NewGenerationOrchestrator(
-		masterStore, dtStore, dtSvc, snapSvc, taskStore, docStore, govStore, llmClient, 2,
+		masterStore, dtStore, dtSvc, snapSvc, taskStore, docStore, govStore, 2,
 	).WithModuleGovernance(moduleStore, nil, rbacSvc).
-		WithRefDocService(refDocSvc)
+		WithRefDocService(refDocSvc).
+		WithAgentRunner(runner, 2)
 	revSvc := services.NewRevisionService(docStore, dtStore, masterStore, driftStore, snapSvc).
 		WithReviewHooks(chatStore, reviewStore).
 		WithRefDocService(refDocSvc)
-	chatSvc := services.NewChatService(chatStore, docStore, dtStore, dtSvc, govStore, revSvc, snapSvc, nil, llmClient).
+	chatSvc := services.NewChatService(chatStore, docStore, dtStore, dtSvc, govStore, revSvc, snapSvc, nil, nil).
 		WithReviewCommentRepo(reviewStore).
 		WithModuleContext(moduleStore, masterStore).
-		WithRefDocService(refDocSvc)
+		WithRefDocService(refDocSvc).
+		WithAgentRunner(runner)
 	t.Cleanup(func() { genSvc.WaitAll() })
 
 	// 1. 创建参考文档 v1 并绑定到 repo
@@ -172,6 +185,7 @@ func TestSlotRetryVersionLockAndUnboundManualChatPreserve_T_ADR10_12(t *testing.
 	if err != nil {
 		t.Fatalf("CreateRefDoc 失败: %v", err)
 	}
+	refDocID = refDetail.ID
 
 	// 2. 准备快照与带失败槽位的已入库任务（ReferenceDocSnapshotJSON 冻结 v1）
 	snapReady, err := snapSvc.EnsureSnapshot(ctx, &repo, "", "master")
@@ -193,7 +207,7 @@ func TestSlotRetryVersionLockAndUnboundManualChatPreserve_T_ADR10_12(t *testing.
 		RefName:                  "master",
 		SnapshotID:               &snapReady.Snapshot.ID,
 		TaskKind:                 models.TaskKindGenerate,
-		Engine:                   models.EngineNative,
+		Engine:                   models.EngineOpenCode,
 		Priority:                 models.TaskPriorityInteractive,
 		DocTypesJSON:             datatypes.JSON(`["system-architecture"]`),
 		ReferenceDocSnapshotJSON: datatypes.JSON(snapBytes),
@@ -218,7 +232,7 @@ func TestSlotRetryVersionLockAndUnboundManualChatPreserve_T_ADR10_12(t *testing.
 	_, slots, _ := taskStore.GetTaskWithSlots(ctx, task.ID)
 	failedSlotID := slots[0].ID
 
-	// 3. 在重试前将参考文档升级为 v2，写入磁盘 v2.md
+	// 3. 在重试前将参考文档升级为 v2
 	_, _, _, err = refDocSvc.UpdateRefDoc(ctx, refDetail.ID, services.UpdateRefDocRequest{
 		ExpectedVersion: 1,
 		ContentMD:       ptrStr("# 演进背景 {#sec-1}\n\nREFDOC_V2_MARKER 最新规范内容。"),
@@ -234,26 +248,23 @@ func TestSlotRetryVersionLockAndUnboundManualChatPreserve_T_ADR10_12(t *testing.
 	genSvc.WaitAll()
 
 	mu.Lock()
-	allPrompts := strings.Join(capturedPrompts, "\n---\n")
+	allRefCtx := strings.Join(capturedRefContexts, "\n---\n")
 	mu.Unlock()
-	if !strings.Contains(allPrompts, "REFDOC_V1_MARKER") {
-		t.Fatalf("单槽位重试必须读取任务冻结的 v1.md，实际 Prompt 未见 V1 标记:\n%s", allPrompts)
+	if !strings.Contains(allRefCtx, "@v1]") {
+		t.Fatalf("单槽位重试必须锁定任务冻结的 v1 参考文档快照，实际 RefDocsContext:\n%s", allRefCtx)
 	}
-	if strings.Contains(allPrompts, "REFDOC_V2_MARKER") {
-		t.Fatalf("单槽位重试严禁越界读取 v2.md:\n%s", allPrompts)
+	if strings.Contains(allRefCtx, "@v2]") || strings.Contains(allRefCtx, "REFDOC_V2_MARKER") {
+		t.Fatalf("单槽位重试严禁越界读取 v2:\n%s", allRefCtx)
 	}
 	reloadedTask, _, _ := taskStore.GetTaskWithSlots(ctx, task.ID)
 	if strings.Contains(string(reloadedTask.ReferenceDocSnapshotJSON), `"version_no":2`) {
 		t.Fatalf("RetrySlotTask 不得篡改任务 ReferenceDocSnapshotJSON: %s", string(reloadedTask.ReferenceDocSnapshotJSON))
 	}
 
-	// 验证目标文档已落库并在 system_context 槽位写入了 v1 RefCitationsJSON
 	genDoc, err := docStore.GetByScope(ctx, repo.ID, "", "master", "system-architecture")
 	if err != nil {
 		t.Fatalf("重试补齐后未创建文档: %v", err)
 	}
-	// 先确保另一个槽位也存在于修订中并有 RefCitationsJSON，方便后续解绑测试
-	// 给 system_context 保留既有 RefCitationsJSON，验证手工编辑另一个槽位（或新增 module_responsibilities）及 Chat 后仍保留未改章节引用快照
 	_, rev1Evs, _ := docStore.GetRevisionWithSections(ctx, genDoc.ID, genDoc.CurrentRevisionNo)
 	foundSysRef := false
 	for _, ev := range rev1Evs {
@@ -328,8 +339,8 @@ func TestSlotRetryVersionLockAndUnboundManualChatPreserve_T_ADR10_12(t *testing.
 		t.Fatalf("解绑后手工编辑其他槽位应保留未改章节 overview_boundaries 的 RefCitations: %+v", afterManual.Sections)
 	}
 
-	// 6. 解绑后通过 Chat 局部精修另一槽位，采纳后同样不报错且保留 overview_boundaries 引用快照
-	prep, err := chatSvc.PrepareRefine(ctx, genDoc.ID, services.ChatRefineRequest{
+	// 6. 解绑后通过 Chat (OpenCode) 局部精修另一槽位，采纳后同样不报错且保留 overview_boundaries 引用快照
+	prep2, err := chatSvc.PrepareRefine(ctx, genDoc.ID, services.ChatRefineRequest{
 		Mode:           models.ChatModeRevise,
 		ScopeType:      models.ChatScopeSlot,
 		TargetSlotID:   otherSlotID,
@@ -337,31 +348,12 @@ func TestSlotRetryVersionLockAndUnboundManualChatPreserve_T_ADR10_12(t *testing.
 		Prompt:         "精修该章节",
 	}, owner.ID)
 	if err != nil {
-		t.Fatalf("解绑后 PrepareRefine 失败: %v", err)
-	}
-	// 用模拟双段响应直调单槽精修（复用了顶部 mockLLM，但 URL 里未含 chat，重写测试专用 server 更稳妥）
-	_ = prep
-	chatSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"` + llm.MarkerReply + `\n精修说明\n` + llm.MarkerPayloadJSON + `{\"reply\":\"ok\",\"markdown\":\"Chat 精修保存成功\",\"cited_anchors\":[]}"}}]}`))
-	}))
-	defer chatSrv.Close()
-	_ = db.Model(&models.LLMConfig{}).Where("is_default = ?", true).Update("base_url", chatSrv.URL).Error
-
-	prep2, err := chatSvc.PrepareRefine(ctx, genDoc.ID, services.ChatRefineRequest{
-		Mode:           models.ChatModeRevise,
-		ScopeType:      models.ChatScopeSlot,
-		TargetSlotID:   otherSlotID,
-		BaseRevisionNo: afterManual.CurrentRevisionNo,
-		Prompt:         "精修该章节2",
-	}, owner.ID)
-	if err != nil {
 		t.Fatalf("PrepareRefine 失败: %v", err)
 	}
 	evs := collectRetrySSE(ctx, chatSvc, prep2)
 	var gotProposal bool
 	for _, ev := range evs {
-		if ev.name == "proposal_item" {
+		if ev.name == "diff_proposal" {
 			gotProposal = true
 		}
 	}

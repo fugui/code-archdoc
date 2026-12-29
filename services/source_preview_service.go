@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"code-archdoc/models"
-	"code-archdoc/pkg/codeir"
+	"code-archdoc/pkg/repomap"
 	"code-archdoc/pkg/sandbox"
 	"code-common/backend/gitsync"
 )
@@ -51,7 +51,6 @@ type SourcePreviewService struct {
 	docRepo    DocumentRepo
 	masterRepo SharedMasterRepo
 	gitSyncer  GitSyncer
-	aggregator *codeir.Aggregator
 	sandboxDir string
 	leaseMgr   *ActiveLeaseManager
 	snapSvc    *SnapshotService
@@ -73,7 +72,6 @@ func NewSourcePreviewService(
 	docRepo DocumentRepo,
 	masterRepo SharedMasterRepo,
 	gitSyncer GitSyncer,
-	aggregator *codeir.Aggregator,
 	sandboxDir string,
 ) *SourcePreviewService {
 	if gitSyncer == nil {
@@ -83,7 +81,6 @@ func NewSourcePreviewService(
 		docRepo:    docRepo,
 		masterRepo: masterRepo,
 		gitSyncer:  gitSyncer,
-		aggregator: aggregator,
 		sandboxDir: sandboxDir,
 	}
 }
@@ -292,34 +289,6 @@ func (s *SourcePreviewService) isAllowedRepoScopedFile(
 			}
 		}
 	}
-	if viewRev != nil && viewRev.SnapshotID > 0 && s.snapSvc != nil {
-		if snap, loc, _, err := s.snapSvc.LoadIRBundleBySnapshotID(ctx, viewRev.SnapshotID); err == nil && snap != nil {
-			if modCtx := s.snapSvc.LoadModuleContext(ctx, snap, loc); modCtx != nil {
-				for _, wf := range modCtx.ExternalFileWhitelist {
-					if path.Clean(strings.TrimPrefix(wf, "./")) == cleanRelFile {
-						return true
-					}
-				}
-				for _, es := range modCtx.ReferencedExtSymbols {
-					if path.Clean(strings.TrimPrefix(es.FilePath, "./")) == cleanRelFile {
-						return true
-					}
-				}
-				for _, up := range modCtx.UpstreamModules {
-					for _, sf := range up.SampleFiles {
-						if path.Clean(strings.TrimPrefix(sf, "./")) == cleanRelFile {
-							return true
-						}
-					}
-				}
-				for _, bc := range modCtx.RepoBuildContext {
-					if path.Clean(strings.TrimPrefix(bc.BuildFile, "./")) == cleanRelFile {
-						return true
-					}
-				}
-			}
-		}
-	}
 	return false
 }
 
@@ -384,25 +353,35 @@ func (s *SourcePreviewService) relocateSymbol(
 		shortSym = shortSym[idx+1:]
 	}
 
-	// 1. 优先复用 L1 AST 提取器精确重定位
-	if s.aggregator != nil {
-		syms := s.aggregator.ExtractSingleFileSymbols(ctx, relPath, lang, content)
-		for _, sf := range syms {
-			if sf.FQSymbol == symbol || sf.FQSymbol == shortSym ||
-				strings.HasSuffix(sf.FQSymbol, "::"+shortSym) ||
-				strings.HasSuffix(sf.FQSymbol, "."+shortSym) {
-				if sf.Meta.Span.LineStart > 0 {
-					end := sf.Meta.Span.LineEnd
-					if end < sf.Meta.Span.LineStart {
-						end = sf.Meta.Span.LineStart
+	// 1. .proto 文件优先使用纯 Go Proto 解析器精确重定位
+	if strings.HasSuffix(strings.ToLower(relPath), ".proto") {
+		if res, _ := repomap.ParseProtoFile(ctx, relPath, content); res != nil && res.Contract != nil {
+			pf := res.Contract
+			for _, svc := range pf.Services {
+				if svc.FullName == symbol || svc.Name == shortSym {
+					if svc.Span.LineStart > 0 {
+						return svc.Span.LineStart, max(svc.Span.LineEnd, svc.Span.LineStart), true
 					}
-					return sf.Meta.Span.LineStart, end, true
+				}
+				for _, rpc := range svc.RPCs {
+					if svc.FullName+"/"+rpc.MethodName == symbol || rpc.MethodName == shortSym {
+						if rpc.Span.LineStart > 0 {
+							return rpc.Span.LineStart, max(rpc.Span.LineEnd, rpc.Span.LineStart), true
+						}
+					}
+				}
+			}
+			for _, msg := range pf.Messages {
+				if msg.FullName == symbol || msg.Name == shortSym {
+					if msg.Span.LineStart > 0 {
+						return msg.Span.LineStart, max(msg.Span.LineEnd, msg.Span.LineStart), true
+					}
 				}
 			}
 		}
 	}
 
-	// 2. 轻量文本兜底定位（兼容 .proto / 配置键 / 非 C++ 源码）
+	// 2. 轻量文本重定位（零 CGO）
 	for i, line := range lines {
 		if strings.Contains(line, symbol) || (shortSym != "" && strings.Contains(line, shortSym)) {
 			return i + 1, i + 1, true

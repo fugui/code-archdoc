@@ -15,8 +15,6 @@ import (
 	"code-archdoc/handlers"
 	"code-archdoc/internal/testutil"
 	"code-archdoc/models"
-	"code-archdoc/pkg/codeir"
-	"code-archdoc/pkg/codeir/treesitter"
 	"code-archdoc/pkg/doctype"
 	"code-archdoc/services"
 	commonModels "code-common/backend/models"
@@ -223,17 +221,15 @@ func TestQualityMetricsCompareAcrossDocTypeRevisions(t *testing.T) {
 	llmSvc := services.NewLLMConfigService(govStore)
 	leaseMgr := services.NewActiveLeaseManager()
 	sched := services.NewTaskScheduler(services.SchedulerConfig{MaxConcurrency: 4, MaxUserConcurrency: 2})
-	agg := codeir.NewAggregator(treesitter.DefaultExtractors()...)
-	genSvc := services.NewGenerationOrchestrator(masterStore, dtStore, dtSvc, nil, taskStore, docStore, govStore, nil, 4)
-	driftSvc := services.NewDriftOrchestrator(masterStore, docStore, dtStore, dtSvc, driftStore, rbacSvc, genSvc, agg, leaseMgr, filepath.Join(tmpDir, "sandbox_dir"), 15)
+	genSvc := services.NewGenerationOrchestrator(masterStore, dtStore, dtSvc, nil, taskStore, docStore, govStore, 4).
+		WithAgentRunner(newDefaultStubAgentRunner(), 2)
+	driftSvc := services.NewDriftOrchestrator(masterStore, docStore, dtStore, dtSvc, driftStore, rbacSvc, genSvc, leaseMgr, filepath.Join(tmpDir, "sandbox_dir"), 15)
 	pollerSvc := services.NewRemoteHeadPoller(services.PollerConfig{Enabled: false, Concurrency: 2}, driftStore, nil, nil, nil)
 	metricsSvc := services.NewQualityMetricsService(govStore, dtStore)
 	reaperSvc := services.NewResourceReaper(services.ReaperConfig{
 		SandboxDir:      filepath.Join(tmpDir, "sandbox_dir"),
-		IRCacheDir:      filepath.Join(tmpDir, "ir_cache"),
 		PublishDir:      filepath.Join(tmpDir, "publish_dir"),
 		SandboxMaxBytes: 1024 * 1024 * 100,
-		IRCacheMaxBytes: 1024 * 1024 * 100,
 	}, snapStore, govStore, leaseMgr, sched)
 
 	appH := handlers.NewAppHandlers(rbacSvc, repoSvc, llmSvc, dtSvc, nil).
@@ -338,7 +334,7 @@ func TestQualityMetricsCompareAcrossDocTypeRevisions(t *testing.T) {
 	if err := json.Unmarshal(statsResp.Body.Bytes(), &statsVO); err != nil {
 		t.Fatal(err)
 	}
-	if statsVO.Scheduler.MaxConcurrency != 4 || statsVO.Sandbox.MaxMB <= 0 || statsVO.IRCache.MaxMB <= 0 {
+	if statsVO.Scheduler.MaxConcurrency != 4 || statsVO.Sandbox.MaxMB <= 0 {
 		t.Fatalf("storage stats 调度或配额信息不符预期: %+v", statsVO)
 	}
 

@@ -13,9 +13,7 @@ import (
 	"code-archdoc/config"
 	"code-archdoc/models"
 	"code-archdoc/pkg/agent"
-	"code-archdoc/pkg/codeir"
 	"code-archdoc/pkg/doctype"
-	"code-archdoc/pkg/drift"
 	"code-archdoc/pkg/llm"
 	"code-archdoc/pkg/refdoc"
 	"code-archdoc/pkg/security"
@@ -196,27 +194,19 @@ type PreparedChatRefine struct {
 	TargetSlot        doctype.SlotSpec
 	SlotSpecMap       map[string]doctype.SlotSpec
 	DocTypeBundle     *doctype.AssetBundle
-	IR                *codeir.CodeIRBundle
-	ModuleContext     *codeir.ModuleContextFacet
-	ModuleDigests     []codeir.ModuleDigestInput
-	CrossModuleGraph  []codeir.CrossModuleEdge
 	RefDocSnapshots   []models.TaskReferenceDocSnapshot
 	RefDocs           []refdoc.PromptDoc
 	IsWholeRepoRollup bool
 	ReviewComments    []models.ReviewComment
 	CommentIDs        []uint
 	InlineAnchor      *models.ReviewCommentAnchor
-	History           []llm.Message
 	UserPrompt        string
 	Session           *models.ChatSession
 	AssistantMsg      *models.ChatMessage
 	ModelName         string
 	Endpoint          llm.EndpointConfig
-	PromptMessages    []llm.Message
-	PromptNonce       string
 	RepoRoot          string
 	ScopeRoot         string
-	EnableTools       bool
 	OperatorID        uint
 }
 
@@ -519,10 +509,9 @@ func (s *ChatService) PrepareRefine(
 	slotSpecMap := make(map[string]doctype.SlotSpec, len(snaps))
 	for _, sn := range snaps {
 		slotSpecMap[sn.SlotID] = doctype.SlotSpec{
-			SlotID:      sn.SlotID,
-			Title:       sn.Title,
-			Ownership:   sn.Ownership,
-			TokenBudget: 6000,
+			SlotID:    sn.SlotID,
+			Title:     sn.Title,
+			Ownership: sn.Ownership,
 		}
 	}
 	if dtBundle != nil {
@@ -543,33 +532,6 @@ func (s *ChatService) PrepareRefine(
 	endpointCfg, resolvedModelName, err := s.resolveEndpoint(ctx, preferredModel)
 	if err != nil {
 		return nil, err
-	}
-
-	// 加载快照 Code IR、ADR-04 module_context 以及整仓多模块摘要/跨模块依赖拓扑
-	var (
-		irBundle         *codeir.CodeIRBundle
-		modCtx           *codeir.ModuleContextFacet
-		moduleDigests    []codeir.ModuleDigestInput
-		crossModuleGraph []codeir.CrossModuleEdge
-	)
-	if s.snapSvc != nil && curRev.SnapshotID > 0 {
-		if snap, loc, ir, irErr := s.snapSvc.LoadIRBundleBySnapshotID(ctx, curRev.SnapshotID); irErr == nil {
-			irBundle = ir
-			modCtx = s.snapSvc.LoadModuleContext(ctx, snap, loc)
-			if doc.Subdirectory == "" && s.moduleRepo != nil && dtBundle != nil && hasContextInput(dtBundle.Meta.ContextInputs, "module_digests") {
-				glossary, _ := s.snapSvc.ReadCachedGlossary(ctx, snap, loc)
-				digests, activeMods := buildModuleDigestsForRepo(ctx, s.moduleRepo, s.masterRepo, s.docRepo, doc.RepoID, doc.RefName, dtBundle, glossary)
-				if len(digests) > 0 {
-					moduleDigests = digests
-					crossModuleGraph = codeir.BuildCrossModuleGraph(irBundle, activeMods)
-				}
-			}
-		}
-	}
-
-	// ADR-04 整仓分片裁剪
-	if dtBundle != nil && targetIdx >= 0 {
-		targetSlot = filterSlotSpecForScope(targetSlot, doc.Subdirectory, dtBundle.Meta, len(moduleDigests) > 0)
 	}
 
 	var (
@@ -596,20 +558,6 @@ func (s *ChatService) PrepareRefine(
 	if err != nil {
 		return nil, err
 	}
-	var history []llm.Message
-	if _, msgMap, listErr := s.chatRepo.ListSessionsWithMessages(ctx, doc.ID); listErr == nil {
-		existingMsgs := msgMap[sess.ID]
-		start := 0
-		if len(existingMsgs) > 6 {
-			start = len(existingMsgs) - 6
-		}
-		for _, m := range existingMsgs[start:] {
-			if (m.Role == "user" || m.Role == "assistant") && strings.TrimSpace(m.Content) != "" {
-				history = append(history, llm.Message{Role: m.Role, Content: m.Content})
-			}
-		}
-	}
-
 	intent := models.ChatIntentRevise
 	if mode == models.ChatModeAsk {
 		intent = models.ChatIntentAsk
@@ -673,83 +621,8 @@ func (s *ChatService) PrepareRefine(
 	}
 
 	var repoRoot, scopeRoot string
-	hasFS := false
 	if s.snapSvc != nil {
-		repoRoot, scopeRoot, hasFS = s.snapSvc.ResolveSandboxScope(doc.RepoID, doc.Subdirectory)
-	}
-	enableTools := hasFS || irBundle != nil || len(refPromptDocs) > 0
-
-	var promptMsgs []llm.Message
-	var promptNonce string
-	switch {
-	case mode == models.ChatModeAsk:
-		var slotPtr *doctype.SlotSpec
-		var curMD string
-		var evSnips map[string]string
-		var allSec []llm.AskSectionSummary
-		if targetIdx >= 0 {
-			cp := targetSlot
-			slotPtr = &cp
-			curMD = snaps[targetIdx].Markdown
-			evSnips = s.collectEvidenceSnippets(ctx, doc.ID, curRev.CommitSHA, snaps[targetIdx].SlotID, prevEvs)
-		} else {
-			allSec = make([]llm.AskSectionSummary, 0, len(snaps))
-			for _, sn := range snaps {
-				allSec = append(allSec, llm.AskSectionSummary{
-					SlotID:    sn.SlotID,
-					Title:     sn.Title,
-					Ownership: sn.Ownership,
-					Markdown:  sn.Markdown,
-				})
-			}
-		}
-		promptMsgs, promptNonce = llm.BuildChatAskMessages(llm.ChatAskPromptInput{
-			DocType:           dtBundle,
-			Slot:              slotPtr,
-			CurrentMarkdown:   curMD,
-			AllSections:       allSec,
-			IR:                irBundle,
-			ModuleContext:     modCtx,
-			ModuleDigests:     moduleDigests,
-			CrossModuleGraph:  crossModuleGraph,
-			RefDocs:           refPromptDocs,
-			IsWholeRepoRollup: isWholeRepoRollup,
-			EvidenceSnippets:  evSnips,
-			InlineAnchor:      toLLMInlineAnchor(inlineCopy),
-			ReviewComments:    toLLMReviewComments(comments),
-			History:           history,
-			UserPrompt:        promptText,
-			EnableSourceTools: enableTools,
-		})
-	case scopeType == models.ChatScopeSlot || scopeType == models.ChatScopeInline:
-		evSnips := s.collectEvidenceSnippets(ctx, doc.ID, curRev.CommitSHA, snaps[targetIdx].SlotID, prevEvs)
-		promptMsgs, promptNonce = llm.BuildChatRefineMessages(llm.ChatRefinePromptInput{
-			DocType:           dtBundle,
-			Slot:              targetSlot,
-			CurrentMarkdown:   snaps[targetIdx].Markdown,
-			IR:                irBundle,
-			ModuleContext:     modCtx,
-			ModuleDigests:     moduleDigests,
-			CrossModuleGraph:  crossModuleGraph,
-			RefDocs:           refPromptDocs,
-			IsWholeRepoRollup: isWholeRepoRollup,
-			EvidenceSnippets:  evSnips,
-			InlineAnchor:      toLLMInlineAnchor(inlineCopy),
-			ReviewComments:    toLLMReviewComments(comments),
-			History:           history,
-			UserPrompt:        promptText,
-			EnableSourceTools: enableTools,
-		})
-	default:
-		// global / review_batch: 预装配 Plan 阶段消息
-		promptMsgs, promptNonce = llm.BuildReviewPlanMessages(llm.ReviewPlanPromptInput{
-			DocType:           dtBundle,
-			Sections:          buildPlanSectionSummaries(snaps),
-			Comments:          buildPlanComments(comments),
-			RefDocs:           refPromptDocs,
-			IsWholeRepoRollup: isWholeRepoRollup,
-			UserPrompt:        promptText,
-		})
+		repoRoot, scopeRoot, _ = s.snapSvc.ResolveSandboxScope(doc.RepoID, doc.Subdirectory)
 	}
 
 	return &PreparedChatRefine{
@@ -763,35 +636,24 @@ func (s *ChatService) PrepareRefine(
 		TargetSlot:        targetSlot,
 		SlotSpecMap:       slotSpecMap,
 		DocTypeBundle:     dtBundle,
-		IR:                irBundle,
-		ModuleContext:     modCtx,
-		ModuleDigests:     moduleDigests,
-		CrossModuleGraph:  crossModuleGraph,
 		RefDocSnapshots:   refDocSnapshots,
 		RefDocs:           refPromptDocs,
 		IsWholeRepoRollup: isWholeRepoRollup,
 		ReviewComments:    comments,
 		CommentIDs:        cleanCommentIDs,
 		InlineAnchor:      inlineCopy,
-		History:           history,
 		UserPrompt:        promptText,
 		Session:           sess,
 		AssistantMsg:      assistantMsg,
 		ModelName:         resolvedModelName,
 		Endpoint:          endpointCfg,
-		PromptMessages:    promptMsgs,
-		PromptNonce:       promptNonce,
 		RepoRoot:          repoRoot,
 		ScopeRoot:         scopeRoot,
-		EnableTools:       enableTools,
 		OperatorID:        operatorID,
 	}, nil
 }
 
-// ExecuteRefineStream 根据 Mode 与 ScopeType 分流三条执行路径：
-// 1. Ask 只读问答（纯 Markdown 直出，不产生 ProposalItem）；
-// 2. Refine 单章节/划词微修（StreamSplitFilter 双段过滤 + 联合 Verifier + 单 ProposalItem）；
-// 3. Refine 全局/批量批注（Plan 规划守卫 -> 顺序孤立精修 -> 联合 Verifier -> 多槽位 ProposalItem 组）。
+// ExecuteRefineStream ADR-15 D-2.3：将 Canvas Studio 问答与精修统一收归单常驻 OpenCode 执行。
 func (s *ChatService) ExecuteRefineStream(
 	ctx context.Context,
 	prep *PreparedChatRefine,
@@ -820,672 +682,16 @@ func (s *ChatService) ExecuteRefineStream(
 		return
 	}
 
-	// ADR-15 D-2.3：若已注入单常驻 OpenCode AgentRunner，Canvas Studio 问答与精修统一收归 OpenCode
-	if s.agentRunner != nil {
-		s.executeRefineStreamWithAgentRunner(ctx, prep, safeEmit)
-		return
-	}
-
-	// 获取只读沙箱源码工具（统一注入 ADR-04 跨模块外围白名单）
-	var toolkit *llm.SandboxSourceToolkit
-	if prep.EnableTools {
-		toolkit = llm.NewSandboxSourceToolkit(llm.SandboxToolkitConfig{
-			ScopeRoot:             prep.ScopeRoot,
-			RepoRoot:              prep.RepoRoot,
-			IR:                    prep.IR,
-			ExternalFileWhitelist: extractExternalFileWhitelist(prep.ModuleContext),
-			RefDocs:               prep.RefDocs,
-			Redactor:              s.redactor,
-		})
-	}
-
-	switch {
-	case prep.Mode == models.ChatModeAsk:
-		s.executeAskStream(ctx, prep, toolkit, safeEmit)
-	case prep.ScopeType == models.ChatScopeSlot || prep.ScopeType == models.ChatScopeInline:
-		s.executeSingleSlotRefineStream(ctx, prep, toolkit, safeEmit)
-	default:
-		s.executeBatchRefineStream(ctx, prep, toolkit, safeEmit)
-	}
-}
-
-func (s *ChatService) invokeStreamWithOptionalTools(
-	ctx context.Context,
-	prep *PreparedChatRefine,
-	toolkit *llm.SandboxSourceToolkit,
-	slotID string,
-	maxRounds int,
-	msgs []llm.Message,
-	callbacks llm.ToolLoopCallbacks,
-) (*llm.ChatResponse, error) {
-	if prep.EnableTools && toolkit != nil && toolkit.HasTools() {
-		if maxRounds <= 0 {
-			maxRounds = 4
-		}
-		res, err := llm.RunToolLoopStream(ctx, s.llmClient, prep.Endpoint, llm.ChatRequest{
-			Messages: msgs,
-			Stream:   true,
-		}, toolkit, llm.ToolLoopOptions{
-			Nonce:     prep.PromptNonce,
-			MaxRounds: maxRounds,
-		}, callbacks)
-		if err != nil {
-			return nil, err
-		}
-		return res.Response, nil
-	}
-	return s.llmClient.ChatCompletionStream(ctx, prep.Endpoint, llm.ChatRequest{
-		Messages: msgs,
-		Stream:   true,
-	}, callbacks.OnDelta)
-}
-
-func (s *ChatService) executeAskStream(
-	ctx context.Context,
-	prep *PreparedChatRefine,
-	toolkit *llm.SandboxSourceToolkit,
-	safeEmit func(string, any) error,
-) {
-	if err := safeEmit("stage", map[string]any{
-		"stage":   "refining_slot",
-		"slot_id": prep.TargetSlot.SlotID,
-	}); err != nil {
-		s.cleanupAbortedRefine(prep, "CLIENT_DISCONNECTED")
-		return
-	}
-
-	if prep.EnableTools && toolkit != nil && toolkit.HasTools() && s.snapSvc != nil {
-		releaseLease := s.snapSvc.AcquireRepoLease(prep.Doc.RepoID)
-		defer releaseLease()
-	}
-
-	start := time.Now()
-	resp, err := s.invokeStreamWithOptionalTools(
-		ctx, prep, toolkit, prep.TargetSlot.SlotID, prep.TargetSlot.MaxToolRounds, prep.PromptMessages,
-		llm.ToolLoopCallbacks{
-			OnDelta: func(delta string) error {
-				return safeEmit("delta", map[string]any{"text": delta, "slot_id": prep.TargetSlot.SlotID})
-			},
-			OnToolEvent: func(ev llm.ToolTraceEvent) error {
-				return safeEmit("tool_call", ev)
-			},
-		},
-	)
-	latencyMs := time.Since(start).Milliseconds()
-	if err != nil {
-		s.handleStreamError(ctx, prep, err, latencyMs, safeEmit)
-		return
-	}
-	if ctx.Err() != nil {
-		s.cleanupAbortedRefine(prep, "CLIENT_ABORTED")
-		return
-	}
-
-	answer := strings.TrimSpace(resp.Content)
-	if answer == "" {
-		s.failEmptyProposal(prep, safeEmit, "模型未生成有效回答，请重试")
-		return
-	}
-
-	prep.AssistantMsg.Content = answer
-	prep.AssistantMsg.ProposalStatus = models.ProposalStatusNone
-	if err := s.chatRepo.UpdateMessage(ctx, prep.AssistantMsg); err != nil {
-		_ = safeEmit("error", map[string]any{"code": "PERSIST_FAILED", "message": "保存问答消息失败"})
-		return
-	}
-
-	usage := resp.Usage
-	if usage.LatencyMs <= 0 {
-		usage.LatencyMs = latencyMs
-	}
-	s.recordUsageLog(ctx, prep, prep.TargetSlot.SlotID, "chat_ask", &usage, "success", "")
-	_ = safeEmit("done", map[string]any{
-		"message_id":           prep.AssistantMsg.ID,
-		"prompt_tokens":        usage.PromptTokens,
-		"cached_prompt_tokens": usage.CachedPromptTokens,
-		"completion_tokens":    usage.CompletionTokens,
-		"latency_ms":           usage.LatencyMs,
-	})
-}
-
-func (s *ChatService) executeSingleSlotRefineStream(
-	ctx context.Context,
-	prep *PreparedChatRefine,
-	toolkit *llm.SandboxSourceToolkit,
-	safeEmit func(string, any) error,
-) {
-	if err := safeEmit("stage", map[string]any{
-		"stage":   "refining_slot",
-		"slot_id": prep.TargetSlot.SlotID,
-		"index":   1,
-		"total":   1,
-	}); err != nil {
-		s.cleanupAbortedRefine(prep, "CLIENT_DISCONNECTED")
-		return
-	}
-
-	if prep.EnableTools && toolkit != nil && toolkit.HasTools() && s.snapSvc != nil {
-		releaseLease := s.snapSvc.AcquireRepoLease(prep.Doc.RepoID)
-		defer releaseLease()
-	}
-
-	filter := llm.NewStreamSplitFilter(
-		func(d string) error {
-			return safeEmit("delta", map[string]any{"text": d, "slot_id": prep.TargetSlot.SlotID})
-		},
-		func() {
-			_ = safeEmit("stage", map[string]any{"stage": "drafting_diff", "slot_id": prep.TargetSlot.SlotID})
-		},
-	)
-
-	start := time.Now()
-	resp, err := s.invokeStreamWithOptionalTools(
-		ctx, prep, toolkit, prep.TargetSlot.SlotID, prep.TargetSlot.MaxToolRounds, prep.PromptMessages,
-		llm.ToolLoopCallbacks{
-			OnTurnStart: func(turn int) {
-				if turn > 1 {
-					filter.ResetTurn()
-				}
-			},
-			OnDelta: filter.Push,
-			OnToolEvent: func(ev llm.ToolTraceEvent) error {
-				return safeEmit("tool_call", ev)
-			},
-		},
-	)
-	if err == nil {
-		err = filter.Flush()
-	}
-	latencyMs := time.Since(start).Milliseconds()
-	if err != nil {
-		s.handleStreamError(ctx, prep, err, latencyMs, safeEmit)
-		return
-	}
-	if ctx.Err() != nil {
-		s.cleanupAbortedRefine(prep, "CLIENT_ABORTED")
-		return
-	}
-
-	replyText, afterMD, citedCandidates := llm.ParseChatRefineOutput(resp.Content)
-	if strings.TrimSpace(afterMD) == "" {
-		s.failEmptyProposal(prep, safeEmit, "模型未生成有效的章节修订内容，请重试")
-		return
-	}
-	if !filter.HasEmittedDelta() && strings.TrimSpace(replyText) != "" {
-		_ = safeEmit("delta", map[string]any{"text": replyText, "slot_id": prep.TargetSlot.SlotID})
-	}
-
-	_ = safeEmit("stage", map[string]any{"stage": "verifying", "slot_id": prep.TargetSlot.SlotID})
-
-	beforeMD := prep.Sections[prep.TargetIdx].Markdown
-	unifiedDiff, _, _ := drift.ComputeUnifiedDiff(beforeMD, afterMD)
-
-	changedMap := map[string]string{prep.TargetSlot.SlotID: afterMD}
-	citedMap := map[string][]verifier.CitedAnchorCandidate{prep.TargetSlot.SlotID: citedCandidates}
-	verifyRes := s.runJointVerifier(prep, changedMap, citedMap)
-
-	alignedAnchors := convertVerifierAnchors(verifyRes.SectionEvidences[prep.TargetSlot.SlotID])
-	persistedAnchors := alignedAnchors
-	if len(persistedAnchors) == 0 && len(citedCandidates) > 0 {
-		persistedAnchors = candidatesToEvidenceAnchors(citedCandidates)
-	}
-	if persistedAnchors == nil {
-		persistedAnchors = []models.EvidenceAnchor{}
-	}
-	previewVO := buildChatVerifierPreview(verifyRes.Report)
-	previewBytes, _ := json.Marshal(previewVO)
-
-	citedBytes, _ := json.Marshal(persistedAnchors)
-	refCits := verifierRefCitationsToModels(verifyRes.SectionRefCitations[prep.TargetSlot.SlotID])
-	if refCits == nil {
-		refCits = []models.RefDocCitation{}
-	}
-	refCitsBytes, _ := json.Marshal(refCits)
-	addrBytes, _ := json.Marshal(prep.CommentIDs)
-	propItem := &models.ChatProposalItem{
-		MessageID:               prep.AssistantMsg.ID,
-		DocumentID:              prep.Doc.ID,
-		SlotID:                  prep.TargetSlot.SlotID,
-		BaseRevisionNo:          prep.CurrentRev.RevisionNo,
-		ProposedBeforeMD:        beforeMD,
-		ProposedAfterMD:         afterMD,
-		UnifiedDiff:             unifiedDiff,
-		CitedAnchorsJSON:        datatypes.JSON(citedBytes),
-		RefCitationsJSON:        datatypes.JSON(refCitsBytes),
-		VerifierPreviewJSON:     datatypes.JSON(previewBytes),
-		AddressedCommentIDsJSON: datatypes.JSON(addrBytes),
-		Status:                  models.ProposalStatusPending,
-	}
-	if err := s.chatRepo.CreateProposalItem(ctx, propItem); err != nil {
-		_ = safeEmit("error", map[string]any{"code": "PERSIST_FAILED", "message": "保存精修提案项失败"})
-		return
-	}
-
-	prep.AssistantMsg.Content = replyText
-	prep.AssistantMsg.ProposedBeforeMD = beforeMD
-	prep.AssistantMsg.ProposedAfterMD = afterMD
-	prep.AssistantMsg.UnifiedDiff = unifiedDiff
-	prep.AssistantMsg.VerifierPreviewJSON = datatypes.JSON(previewBytes)
-	prep.AssistantMsg.ProposalStatus = models.ProposalStatusPending
-	if err := s.chatRepo.UpdateMessage(ctx, prep.AssistantMsg); err != nil {
-		_ = safeEmit("error", map[string]any{"code": "PERSIST_FAILED", "message": "保存精修提案失败"})
-		return
-	}
-	if s.reviewRepo != nil && len(prep.CommentIDs) > 0 {
-		if mErr := s.reviewRepo.MarkProposed(ctx, prep.Doc.ID, prep.CommentIDs, prep.AssistantMsg.ID); mErr != nil {
-			log.Printf("[Code-Archdoc] 标记批注为 proposed 失败: %v", mErr)
-		}
-	}
-
-	usage := resp.Usage
-	if usage.LatencyMs <= 0 {
-		usage.LatencyMs = latencyMs
-	}
-	s.recordUsageLog(ctx, prep, prep.TargetSlot.SlotID, "chat_refine", &usage, "success", "")
-
-	itemVO := toChatProposalItemVO(*propItem, prep.TargetSlot.Title)
-	itemVO.CitedAnchors = alignedAnchors
-	itemVO.VerifierPreview = &previewVO
-
-	if err := safeEmit("proposal_item", itemVO); err != nil {
-		return
-	}
-	if err := safeEmit("diff_proposal", map[string]any{
-		"proposal_id":   prep.AssistantMsg.ID,
-		"slot_id":       prep.TargetSlot.SlotID,
-		"before_md":     beforeMD,
-		"after_md":      afterMD,
-		"unified_diff":  unifiedDiff,
-		"cited_anchors": alignedAnchors,
-	}); err != nil {
-		return
-	}
-	if err := safeEmit("verifier_preview", previewVO); err != nil {
-		return
-	}
-	_ = safeEmit("done", map[string]any{
-		"message_id":           prep.AssistantMsg.ID,
-		"prompt_tokens":        usage.PromptTokens,
-		"cached_prompt_tokens": usage.CachedPromptTokens,
-		"completion_tokens":    usage.CompletionTokens,
-		"latency_ms":           usage.LatencyMs,
-	})
-}
-
-func (s *ChatService) executeBatchRefineStream(
-	ctx context.Context,
-	prep *PreparedChatRefine,
-	toolkit *llm.SandboxSourceToolkit,
-	safeEmit func(string, any) error,
-) {
-	if err := safeEmit("stage", map[string]any{
-		"stage": "planning",
-	}); err != nil {
-		s.cleanupAbortedRefine(prep, "CLIENT_DISCONNECTED")
-		return
-	}
-
-	start := time.Now()
-	planResp, err := s.llmClient.ChatCompletionStream(ctx, prep.Endpoint, llm.ChatRequest{
-		Messages: prep.PromptMessages,
-		Stream:   false,
-	}, nil)
-	if err != nil {
-		s.handleStreamError(ctx, prep, err, time.Since(start).Milliseconds(), safeEmit)
-		return
-	}
-	if ctx.Err() != nil {
-		s.cleanupAbortedRefine(prep, "CLIENT_ABORTED")
-		return
-	}
-
-	plan := llm.ParseAndGuardReviewPlan(
-		planResp.Content,
-		buildPlanSectionSummaries(prep.Sections),
-		buildPlanComments(prep.ReviewComments),
-	)
-	planVO := buildChatPlanSummaryVO(plan, prep.Sections)
-	planBytes, _ := json.Marshal(planVO)
-	prep.AssistantMsg.PlanSummaryJSON = datatypes.JSON(planBytes)
-	_ = s.chatRepo.UpdateMessage(ctx, prep.AssistantMsg)
-
-	if err := safeEmit("plan", planVO); err != nil {
-		s.cleanupAbortedRefine(prep, "CLIENT_DISCONNECTED")
-		return
-	}
-
-	totalUsage := planResp.Usage
-
-	// 若规划结果全部命中锁定章节（无可编辑目标槽位）：优雅输出只读建议与总结，不创建 ProposalItem，也不流转批注
-	if len(plan.TargetSlots) == 0 {
-		advisoryMD := buildAdvisoryOnlyReply(planVO)
-		_ = safeEmit("delta", map[string]any{"text": advisoryMD})
-		prep.AssistantMsg.Content = advisoryMD
-		prep.AssistantMsg.ProposalStatus = models.ProposalStatusNone
-		_ = s.chatRepo.UpdateMessage(ctx, prep.AssistantMsg)
-
-		totalUsage.LatencyMs = time.Since(start).Milliseconds()
-		s.recordUsageLog(ctx, prep, globalChatSlotID, "chat_plan_refine", &totalUsage, "success", "")
-		_ = safeEmit("done", map[string]any{
-			"message_id":           prep.AssistantMsg.ID,
-			"prompt_tokens":        totalUsage.PromptTokens,
-			"cached_prompt_tokens": totalUsage.CachedPromptTokens,
-			"completion_tokens":    totalUsage.CompletionTokens,
-			"latency_ms":           totalUsage.LatencyMs,
+	if s.agentRunner == nil {
+		s.cleanupAbortedRefine(prep, "ENGINE_UNAVAILABLE")
+		_ = safeEmit("error", map[string]any{
+			"code":  "ENGINE_UNAVAILABLE",
+			"error": "OpenCode 运行时未初始化，无法执行 Canvas Studio 问答或精修",
 		})
 		return
 	}
 
-	// 单次全生命周期持有 1 个沙箱租约，按规划顺序孤立精修各目标章节
-	if prep.EnableTools && toolkit != nil && toolkit.HasTools() && s.snapSvc != nil {
-		releaseLease := s.snapSvc.AcquireRepoLease(prep.Doc.RepoID)
-		defer releaseLease()
-	}
-
-	secBySlot := make(map[string]models.DocumentSectionSnapshot, len(prep.Sections))
-	for _, sn := range prep.Sections {
-		secBySlot[sn.SlotID] = sn
-	}
-	commentByID := make(map[uint]models.ReviewComment, len(prep.ReviewComments))
-	for _, cm := range prep.ReviewComments {
-		commentByID[cm.ID] = cm
-	}
-
-	type slotDraft struct {
-		action          llm.ReviewPlanSlotAction
-		slotTitle       string
-		beforeMD        string
-		afterMD         string
-		unifiedDiff     string
-		replyText       string
-		citedCandidates []verifier.CitedAnchorCandidate
-	}
-
-	var (
-		drafts      []slotDraft
-		replyParts  []string
-		failedSlots []string
-	)
-	totalSlots := len(plan.TargetSlots)
-	var meta doctype.Meta
-	if prep.DocTypeBundle != nil {
-		meta = prep.DocTypeBundle.Meta
-	}
-
-	for idx, act := range plan.TargetSlots {
-		if ctx.Err() != nil {
-			s.cleanupAbortedRefine(prep, "CLIENT_ABORTED")
-			return
-		}
-		sn, ok := secBySlot[act.SlotID]
-		if !ok || sn.Ownership == models.OwnershipLocked {
-			continue
-		}
-		_ = safeEmit("stage", map[string]any{
-			"stage":   "refining_slot",
-			"slot_id": act.SlotID,
-			"index":   idx + 1,
-			"total":   totalSlots,
-		})
-
-		slotSpec := prep.SlotSpecMap[act.SlotID]
-		slotSpec = filterSlotSpecForScope(slotSpec, prep.Doc.Subdirectory, meta, len(prep.ModuleDigests) > 0)
-		evSnips := s.collectEvidenceSnippets(ctx, prep.Doc.ID, prep.CurrentRev.CommitSHA, act.SlotID, prep.SectionEvs)
-
-		var slotComments []models.ReviewComment
-		for _, cid := range act.CommentIDs {
-			if cm, exists := commentByID[cid]; exists {
-				slotComments = append(slotComments, cm)
-			}
-		}
-		slotInstruction := prep.UserPrompt
-		if strings.TrimSpace(act.Reason) != "" {
-			slotInstruction = fmt.Sprintf("%s\n\n本章节修订分工说明：%s", prep.UserPrompt, strings.TrimSpace(act.Reason))
-		}
-		slotMsgs, _ := llm.BuildChatRefineMessages(llm.ChatRefinePromptInput{
-			DocType:           prep.DocTypeBundle,
-			Slot:              slotSpec,
-			CurrentMarkdown:   sn.Markdown,
-			IR:                prep.IR,
-			ModuleContext:     prep.ModuleContext,
-			ModuleDigests:     prep.ModuleDigests,
-			CrossModuleGraph:  prep.CrossModuleGraph,
-			RefDocs:           prep.RefDocs,
-			IsWholeRepoRollup: prep.IsWholeRepoRollup,
-			EvidenceSnippets:  evSnips,
-			ReviewComments:    toLLMReviewComments(slotComments),
-			History:           prep.History,
-			UserPrompt:        slotInstruction,
-			Nonce:             prep.PromptNonce,
-			EnableSourceTools: prep.EnableTools,
-		})
-
-		prefixHeader := fmt.Sprintf("**[%s]** ", sn.Title)
-		wrotePrefix := false
-		emitSlotDelta := func(delta string) error {
-			text := delta
-			if !wrotePrefix {
-				wrotePrefix = true
-				if len(replyParts) > 0 || idx > 0 {
-					text = "\n\n" + prefixHeader + text
-				} else {
-					text = prefixHeader + text
-				}
-			}
-			return safeEmit("delta", map[string]any{"text": text, "slot_id": act.SlotID})
-		}
-
-		filter := llm.NewStreamSplitFilter(emitSlotDelta, nil)
-		slotResp, slotErr := s.invokeStreamWithOptionalTools(
-			ctx, prep, toolkit, act.SlotID, slotSpec.MaxToolRounds, slotMsgs,
-			llm.ToolLoopCallbacks{
-				OnTurnStart: func(turn int) {
-					if turn > 1 {
-						filter.ResetTurn()
-					}
-				},
-				OnDelta: filter.Push,
-				OnToolEvent: func(ev llm.ToolTraceEvent) error {
-					evCopy := ev
-					return safeEmit("tool_call", map[string]any{
-						"round":       evCopy.Round,
-						"tool_name":   evCopy.ToolName,
-						"summary":     evCopy.Summary,
-						"is_error":    evCopy.IsError,
-						"duration_ms": evCopy.DurationMs,
-						"slot_id":     act.SlotID,
-					})
-				},
-			},
-		)
-		if slotErr == nil {
-			slotErr = filter.Flush()
-		}
-		if slotErr != nil {
-			if ctx.Err() != nil || errors.Is(slotErr, context.Canceled) {
-				s.cleanupAbortedRefine(prep, "CLIENT_ABORTED")
-				return
-			}
-			failedSlots = append(failedSlots, fmt.Sprintf("%s(%v)", act.SlotID, slotErr))
-			continue
-		}
-
-		totalUsage.PromptTokens += slotResp.Usage.PromptTokens
-		totalUsage.CachedPromptTokens += slotResp.Usage.CachedPromptTokens
-		totalUsage.CompletionTokens += slotResp.Usage.CompletionTokens
-
-		replyText, afterMD, citedCandidates := llm.ParseChatRefineOutput(slotResp.Content)
-		if strings.TrimSpace(afterMD) == "" {
-			failedSlots = append(failedSlots, act.SlotID+"(空内容)")
-			continue
-		}
-		if !filter.HasEmittedDelta() && strings.TrimSpace(replyText) != "" {
-			_ = emitSlotDelta(replyText)
-		}
-		diffText, _, _ := drift.ComputeUnifiedDiff(sn.Markdown, afterMD)
-		replyParts = append(replyParts, fmt.Sprintf("- **%s**: %s", sn.Title, replyText))
-		drafts = append(drafts, slotDraft{
-			action:          act,
-			slotTitle:       sn.Title,
-			beforeMD:        sn.Markdown,
-			afterMD:         afterMD,
-			unifiedDiff:     diffText,
-			replyText:       replyText,
-			citedCandidates: citedCandidates,
-		})
-	}
-
-	if ctx.Err() != nil {
-		s.cleanupAbortedRefine(prep, "CLIENT_ABORTED")
-		return
-	}
-	if len(drafts) == 0 {
-		s.failEmptyProposal(prep, safeEmit, "所有规划章节均未能生成有效修订内容，请重试")
-		return
-	}
-
-	_ = safeEmit("stage", map[string]any{"stage": "verifying"})
-
-	changedMap := make(map[string]string, len(drafts))
-	citedMap := make(map[string][]verifier.CitedAnchorCandidate, len(drafts))
-	for _, d := range drafts {
-		changedMap[d.action.SlotID] = d.afterMD
-		citedMap[d.action.SlotID] = d.citedCandidates
-	}
-	verifyRes := s.runJointVerifier(prep, changedMap, citedMap)
-	previewVO := buildChatVerifierPreview(verifyRes.Report)
-	previewBytes, _ := json.Marshal(previewVO)
-
-	var coveredCommentIDs []uint
-	var createdVOs []ChatProposalItemVO
-	for _, d := range drafts {
-		alignedAnchors := convertVerifierAnchors(verifyRes.SectionEvidences[d.action.SlotID])
-		persistedAnchors := alignedAnchors
-		if len(persistedAnchors) == 0 && len(d.citedCandidates) > 0 {
-			persistedAnchors = candidatesToEvidenceAnchors(d.citedCandidates)
-		}
-		if persistedAnchors == nil {
-			persistedAnchors = []models.EvidenceAnchor{}
-		}
-		citedBytes, _ := json.Marshal(persistedAnchors)
-		refCits := verifierRefCitationsToModels(verifyRes.SectionRefCitations[d.action.SlotID])
-		if refCits == nil {
-			refCits = []models.RefDocCitation{}
-		}
-		refCitsBytes, _ := json.Marshal(refCits)
-		addrBytes, _ := json.Marshal(d.action.CommentIDs)
-		item := &models.ChatProposalItem{
-			MessageID:               prep.AssistantMsg.ID,
-			DocumentID:              prep.Doc.ID,
-			SlotID:                  d.action.SlotID,
-			BaseRevisionNo:          prep.CurrentRev.RevisionNo,
-			ProposedBeforeMD:        d.beforeMD,
-			ProposedAfterMD:         d.afterMD,
-			UnifiedDiff:             d.unifiedDiff,
-			CitedAnchorsJSON:        datatypes.JSON(citedBytes),
-			RefCitationsJSON:        datatypes.JSON(refCitsBytes),
-			VerifierPreviewJSON:     datatypes.JSON(previewBytes),
-			AddressedCommentIDsJSON: datatypes.JSON(addrBytes),
-			Status:                  models.ProposalStatusPending,
-		}
-		if err := s.chatRepo.CreateProposalItem(ctx, item); err != nil {
-			s.cleanupAbortedRefine(prep, "PERSIST_FAILED")
-			_ = safeEmit("error", map[string]any{"code": "PERSIST_FAILED", "message": "保存多槽位精修提案失败"})
-			return
-		}
-		for _, cid := range d.action.CommentIDs {
-			coveredCommentIDs = appendUniqueID(coveredCommentIDs, cid)
-		}
-		vo := toChatProposalItemVO(*item, d.slotTitle)
-		vo.VerifierPreview = &previewVO
-		createdVOs = append(createdVOs, vo)
-	}
-
-	summaryContent := strings.Join(replyParts, "\n")
-	if len(failedSlots) > 0 {
-		summaryContent += fmt.Sprintf("\n\n> 注意：以下章节本轮精修失败已跳过：%s", strings.Join(failedSlots, "、"))
-	}
-	prep.AssistantMsg.Content = summaryContent
-	prep.AssistantMsg.TargetSlotID = drafts[0].action.SlotID
-	prep.AssistantMsg.ProposedBeforeMD = drafts[0].beforeMD
-	prep.AssistantMsg.ProposedAfterMD = drafts[0].afterMD
-	prep.AssistantMsg.UnifiedDiff = drafts[0].unifiedDiff
-	prep.AssistantMsg.VerifierPreviewJSON = datatypes.JSON(previewBytes)
-	prep.AssistantMsg.ProposalStatus = models.ProposalStatusPending
-	if err := s.chatRepo.UpdateMessage(ctx, prep.AssistantMsg); err != nil {
-		_ = safeEmit("error", map[string]any{"code": "PERSIST_FAILED", "message": "更新精修消息失败"})
-		return
-	}
-	if s.reviewRepo != nil && len(coveredCommentIDs) > 0 {
-		if mErr := s.reviewRepo.MarkProposed(ctx, prep.Doc.ID, coveredCommentIDs, prep.AssistantMsg.ID); mErr != nil {
-			log.Printf("[Code-Archdoc] 批量标记批注为 proposed 失败: %v", mErr)
-		}
-	}
-
-	totalUsage.LatencyMs = time.Since(start).Milliseconds()
-	s.recordUsageLog(ctx, prep, globalChatSlotID, "chat_plan_refine", &totalUsage, "success", "")
-
-	for _, vo := range createdVOs {
-		if err := safeEmit("proposal_item", vo); err != nil {
-			return
-		}
-	}
-	if err := safeEmit("verifier_preview", previewVO); err != nil {
-		return
-	}
-	_ = safeEmit("done", map[string]any{
-		"message_id":           prep.AssistantMsg.ID,
-		"prompt_tokens":        totalUsage.PromptTokens,
-		"cached_prompt_tokens": totalUsage.CachedPromptTokens,
-		"completion_tokens":    totalUsage.CompletionTokens,
-		"latency_ms":           totalUsage.LatencyMs,
-	})
-}
-
-func (s *ChatService) runJointVerifier(
-	prep *PreparedChatRefine,
-	changedMarkdownBySlot map[string]string,
-	citedBySlot map[string][]verifier.CitedAnchorCandidate,
-) *verifier.VerifyResult {
-	prevAnchors := parsePrevAnchorsBySlot(prep.SectionEvs)
-	prevRefCits, _ := collectPriorRefCitationsBySlot(prep.SectionEvs)
-	secInputs := make([]verifier.SectionInput, 0, len(prep.Sections))
-	for _, sn := range prep.Sections {
-		md := sn.Markdown
-		var cited []verifier.CitedAnchorCandidate
-		if newMD, changed := changedMarkdownBySlot[sn.SlotID]; changed {
-			md = newMD
-			cited = citedBySlot[sn.SlotID]
-		} else {
-			cited = evidenceAnchorsToCandidates(prevAnchors[sn.SlotID])
-			cited = append(cited, modelsRefCitationsToCandidates(prevRefCits[sn.SlotID])...)
-		}
-		secInputs = append(secInputs, verifier.SectionInput{
-			SlotID:       sn.SlotID,
-			Title:        sn.Title,
-			Markdown:     md,
-			CitedAnchors: cited,
-		})
-	}
-	var slots []doctype.SlotSpec
-	var policy *doctype.VerifyPolicy
-	if prep.DocTypeBundle != nil {
-		slots = prep.DocTypeBundle.Meta.Slots
-		policy = prep.DocTypeBundle.Meta.VerifyPolicy
-	}
-	activeRefSpecs := promptDocsToVerifierSpecs(prep.RefDocs)
-	histRefSpecs := buildHistoricalRefDocSpecs(context.Background(), s.refDocSvc, prep.SectionEvs, activeRefSpecs)
-	return s.verifier.Verify(verifier.VerifyInput{
-		CommitSHA:         prep.CurrentRev.CommitSHA,
-		IR:                prep.IR,
-		ModuleContext:     prep.ModuleContext,
-		ModuleDigests:     prep.ModuleDigests,
-		ActiveRefDocs:     activeRefSpecs,
-		HistoricalRefDocs: histRefSpecs,
-		Slots:             slots,
-		Policy:            policy,
-		Sections:          secInputs,
-	})
+	s.executeRefineStreamWithAgentRunner(ctx, prep, safeEmit)
 }
 
 // ApplyProposalItems 原子采纳提案组中选定的全部或部分章节（可选带人工 override_markdown 微调）：
@@ -2130,117 +1336,6 @@ func toChatProposalItemVO(it models.ChatProposalItem, slotTitle string) ChatProp
 		Status:              it.Status,
 		AppliedRevisionID:   it.AppliedRevisionID,
 	}
-}
-
-func buildPlanSectionSummaries(snaps []models.DocumentSectionSnapshot) []llm.ReviewPlanSectionSummary {
-	out := make([]llm.ReviewPlanSectionSummary, 0, len(snaps))
-	for _, sn := range snaps {
-		out = append(out, llm.ReviewPlanSectionSummary{
-			SlotID:          sn.SlotID,
-			Title:           sn.Title,
-			Ownership:       sn.Ownership,
-			MarkdownPreview: truncateRunes(strings.TrimSpace(sn.Markdown), 220),
-		})
-	}
-	return out
-}
-
-func buildPlanComments(comments []models.ReviewComment) []llm.ReviewPlanComment {
-	out := make([]llm.ReviewPlanComment, 0, len(comments))
-	for _, cm := range comments {
-		var an models.ReviewCommentAnchor
-		_ = json.Unmarshal(cm.AnchorJSON, &an)
-		out = append(out, llm.ReviewPlanComment{
-			CommentID: cm.ID,
-			CommentNo: cm.CommentNo,
-			SlotID:    cm.SlotID,
-			Action:    cm.Category,
-			Quote:     an.Quote,
-			Body:      cm.Content,
-			StartLine: an.SourceLineStart,
-			EndLine:   an.SourceLineEnd,
-		})
-	}
-	return out
-}
-
-func buildChatPlanSummaryVO(plan *llm.ReviewPlanResult, snaps []models.DocumentSectionSnapshot) ChatPlanSummaryVO {
-	titleBySlot := make(map[string]string, len(snaps))
-	for _, sn := range snaps {
-		titleBySlot[sn.SlotID] = sn.Title
-	}
-	targets := make([]ChatPlanTargetSlotVO, 0, len(plan.TargetSlots))
-	for _, t := range plan.TargetSlots {
-		targets = append(targets, ChatPlanTargetSlotVO{
-			SlotID:     t.SlotID,
-			Title:      titleBySlot[t.SlotID],
-			CommentIDs: t.CommentIDs,
-			Reason:     t.Reason,
-		})
-	}
-	locked := make([]ChatPlanLockedAdviceVO, 0, len(plan.AdvisoryLocked))
-	for _, a := range plan.AdvisoryLocked {
-		locked = append(locked, ChatPlanLockedAdviceVO{
-			SlotID:     a.SlotID,
-			Title:      titleBySlot[a.SlotID],
-			CommentIDs: a.CommentIDs,
-			Advice:     a.Reason,
-		})
-	}
-	return ChatPlanSummaryVO{
-		Intent:             plan.Intent,
-		Summary:            plan.Summary,
-		TargetSlots:        targets,
-		SkippedLockedSlots: locked,
-		TruncatedSlots:     plan.TruncatedSlots,
-	}
-}
-
-func buildAdvisoryOnlyReply(planVO ChatPlanSummaryVO) string {
-	var b strings.Builder
-	b.WriteString(planVO.Summary)
-	if len(planVO.SkippedLockedSlots) > 0 {
-		b.WriteString("\n\n以下目标章节已处于 **locked（锁定）** 状态，遵循“人工锁定铁律”，本次仅输出只读修改建议而不修改原文：\n")
-		for _, a := range planVO.SkippedLockedSlots {
-			title := a.Title
-			if title == "" {
-				title = a.SlotID
-			}
-			b.WriteString(fmt.Sprintf("- **%s (`%s`)**: %s\n", title, a.SlotID, a.Advice))
-		}
-	}
-	return b.String()
-}
-
-func toLLMInlineAnchor(in *models.ReviewCommentAnchor) *llm.RefineInlineAnchorInput {
-	if in == nil {
-		return nil
-	}
-	return &llm.RefineInlineAnchorInput{
-		StartLine: in.SourceLineStart,
-		EndLine:   in.SourceLineEnd,
-		Quote:     in.Quote,
-	}
-}
-
-func toLLMReviewComments(comments []models.ReviewComment) []llm.RefineReviewCommentInput {
-	if len(comments) == 0 {
-		return nil
-	}
-	out := make([]llm.RefineReviewCommentInput, 0, len(comments))
-	for _, cm := range comments {
-		var an models.ReviewCommentAnchor
-		_ = json.Unmarshal(cm.AnchorJSON, &an)
-		out = append(out, llm.RefineReviewCommentInput{
-			CommentNo: cm.CommentNo,
-			Action:    cm.Category,
-			Quote:     an.Quote,
-			Body:      cm.Content,
-			StartLine: an.SourceLineStart,
-			EndLine:   an.SourceLineEnd,
-		})
-	}
-	return out
 }
 
 func dedupeUintSlice(ids []uint) []uint {

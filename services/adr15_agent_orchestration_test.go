@@ -44,15 +44,15 @@ func (s stubGitSyncer) Sync(_ context.Context, _ gitsync.SyncOptions) (*gitsync.
 }
 
 type fakeAgentRunner struct {
-	mu           sync.Mutex
-	health       agent.HealthStatus
-	runDocFn     func(ctx context.Context, req agent.DocGenRequest, onEvent agent.EventHandler) (*agent.DocGenResult, error)
-	chatTurnFn   func(ctx context.Context, req agent.ChatTurnRequest, onEvent agent.EventHandler) (*agent.ChatTurnResult, error)
-	interrupted  []string
-	runDocCalls  int
-	chatCalls    int
-	lastChatReq  agent.ChatTurnRequest
-	lastDocReq   agent.DocGenRequest
+	mu          sync.Mutex
+	health      agent.HealthStatus
+	runDocFn    func(ctx context.Context, req agent.DocGenRequest, onEvent agent.EventHandler) (*agent.DocGenResult, error)
+	chatTurnFn  func(ctx context.Context, req agent.ChatTurnRequest, onEvent agent.EventHandler) (*agent.ChatTurnResult, error)
+	interrupted []string
+	runDocCalls int
+	chatCalls   int
+	lastChatReq agent.ChatTurnRequest
+	lastDocReq  agent.DocGenRequest
 }
 
 func (f *fakeAgentRunner) Name() string { return "opencode" }
@@ -137,7 +137,7 @@ func TestExportReadOnlySubmoduleView_StripsGitEnvAndSiblings(t *testing.T) {
 	if err := os.MkdirAll(sandboxDir, 0750); err != nil {
 		t.Fatal(err)
 	}
-	snapSvc := NewSnapshotService(nil, nil, nil, stubGitSyncer{repoPath: repoDir, commitSHA: sha}, sandboxDir, 1024*1024)
+	snapSvc := NewSnapshotService(nil, stubGitSyncer{repoPath: repoDir, commitSHA: sha}, sandboxDir, 1024*1024)
 
 	// 1. 整仓模式直接返回 repoDir
 	wholeView, cleanupWhole, err := snapSvc.ExportReadOnlySubmoduleView(context.Background(), 10, repoDir, sha, "")
@@ -283,14 +283,12 @@ func TestADR15_UnifiedOpenCodeDocGen_ZeroQuota_PartialPreservation_And_Chat(t *t
 
 	// 即使旧配置字段设置极小配额 (1 token / 1 file)，ADR-15 下也绝不触发 TOKEN_BUDGET_EXCEEDED
 	if err := govStore.CreateLLMConfig(context.Background(), &models.LLMConfig{
-		Name:             "default-qwen",
-		BaseURL:          "http://127.0.0.1:18080/v1",
-		ModelName:        "qwen3-coder",
-		APIKey:           "test-key",
-		IsActive:         true,
-		IsDefault:        true,
-		MaxTokensPerTask: 1,
-		MaxFilesPerTask:  1,
+		Name:      "default-qwen",
+		BaseURL:   "http://127.0.0.1:18080/v1",
+		ModelName: "qwen3-coder",
+		APIKey:    "test-key",
+		IsActive:  true,
+		IsDefault: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +304,7 @@ func TestADR15_UnifiedOpenCodeDocGen_ZeroQuota_PartialPreservation_And_Chat(t *t
 	}
 
 	sandboxDir := filepath.Join(t.TempDir(), "sandbox_dir")
-	snapSvc := NewSnapshotService(snapStore, nil, nil, stubGitSyncer{repoPath: repoDir, commitSHA: sha}, sandboxDir, 1024*1024)
+	snapSvc := NewSnapshotService(snapStore, stubGitSyncer{repoPath: repoDir, commitSHA: sha}, sandboxDir, 1024*1024)
 
 	runner := &fakeAgentRunner{
 		health: agent.HealthStatus{Available: true, Version: "2.6.7", InstanceGen: 1},
@@ -348,7 +346,7 @@ func TestADR15_UnifiedOpenCodeDocGen_ZeroQuota_PartialPreservation_And_Chat(t *t
 		},
 	}
 
-	genSvc := NewGenerationOrchestrator(masterStore, docTypeStore, docTypeSvc, snapSvc, taskStore, docStore, govStore, nil, 4).
+	genSvc := NewGenerationOrchestrator(masterStore, docTypeStore, docTypeSvc, snapSvc, taskStore, docStore, govStore, 4).
 		WithGovernance(NewActiveLeaseManager(), nil).
 		WithAgentRunner(runner, 2)
 
@@ -531,13 +529,12 @@ func TestADR15_RefDocFullRefine_ChunkedWithoutQuotaRefusal(t *testing.T) {
 
 	govStore := models.NewGovernanceStore(db)
 	if err := govStore.CreateLLMConfig(context.Background(), &models.LLMConfig{
-		Name:             "direct-refdoc",
-		BaseURL:          mockLLM.URL + "/v1",
-		ModelName:        "qwen3",
-		APIKey:           "dummy",
-		IsActive:         true,
-		IsDefault:        true,
-		MaxTokensPerTask: 100, // 旧字段极小也绝不拒单
+		Name:      "direct-refdoc",
+		BaseURL:   mockLLM.URL + "/v1",
+		ModelName: "qwen3",
+		APIKey:    "dummy",
+		IsActive:  true,
+		IsDefault: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -611,7 +608,7 @@ func TestADR15_IncrementalRefresh_PreservesUntouchedAndLockedSlots(t *testing.T)
 	docTypeSvc := NewDocTypeService(registry, docTypeStore)
 	_, _ = docTypeSvc.SeedAndSyncAll(context.Background())
 
-	snapSvc := NewSnapshotService(snapStore, nil, nil, stubGitSyncer{repoPath: repoDir, commitSHA: sha}, filepath.Join(t.TempDir(), "sb"), 1024*1024)
+	snapSvc := NewSnapshotService(snapStore, stubGitSyncer{repoPath: repoDir, commitSHA: sha}, filepath.Join(t.TempDir(), "sb"), 1024*1024)
 
 	var seenSlots []string
 	runner := &fakeAgentRunner{
@@ -629,7 +626,7 @@ func TestADR15_IncrementalRefresh_PreservesUntouchedAndLockedSlots(t *testing.T)
 		},
 	}
 
-	genSvc := NewGenerationOrchestrator(masterStore, docTypeStore, docTypeSvc, snapSvc, taskStore, docStore, govStore, nil, 4).
+	genSvc := NewGenerationOrchestrator(masterStore, docTypeStore, docTypeSvc, snapSvc, taskStore, docStore, govStore, 4).
 		WithGovernance(NewActiveLeaseManager(), nil).
 		WithAgentRunner(runner, 2)
 

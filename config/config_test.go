@@ -25,7 +25,7 @@ func TestLoadConfigDefaultsAndOverrides(t *testing.T) {
 	if AppConfig.Storage.EffectivePublishDir() != filepath.Join("./data", "publish_dir") {
 		t.Fatalf("期望默认 PublishDir=./data/publish_dir，实际为 %q", AppConfig.Storage.EffectivePublishDir())
 	}
-	if AppConfig.Storage.SandboxMaxMB != 20480 || AppConfig.Storage.IRCacheMaxMB != 10240 || AppConfig.Storage.MaxFileBytes != 1048576 || AppConfig.Storage.ReapIntervalMins != 10 || AppConfig.Storage.EffectiveRefDocMaxBytes() != 524288 {
+	if AppConfig.Storage.SandboxMaxMB != 20480 || AppConfig.Storage.MaxFileBytes != 1048576 || AppConfig.Storage.ReapIntervalMins != 10 || AppConfig.Storage.EffectiveRefDocMaxBytes() != 524288 {
 		t.Fatalf("Storage 默认值异常: %+v", AppConfig.Storage)
 	}
 	if AppConfig.Storage.RefDocsDir() != filepath.Join("./data", "ref_docs") {
@@ -98,10 +98,10 @@ opencode:
 		t.Fatalf("自定义 PublishDir 未生效: %q", AppConfig.Storage.EffectivePublishDir())
 	}
 	if AppConfig.Storage.SandboxDir() != "/tmp/archdoc-data/sandbox_dir" ||
-		AppConfig.Storage.IRCacheDir() != "/tmp/archdoc-data/ir_cache" ||
+		AppConfig.Storage.SandboxViewsDir() != "/tmp/archdoc-data/sandbox_views" ||
 		AppConfig.Storage.DocTypesDir() != "/tmp/archdoc-data/doc_types" {
-		t.Fatalf("子目录路径计算异常: sandbox=%s ir=%s doctypes=%s",
-			AppConfig.Storage.SandboxDir(), AppConfig.Storage.IRCacheDir(), AppConfig.Storage.DocTypesDir())
+		t.Fatalf("子目录路径计算异常: sandbox=%s views=%s doctypes=%s",
+			AppConfig.Storage.SandboxDir(), AppConfig.Storage.SandboxViewsDir(), AppConfig.Storage.DocTypesDir())
 	}
 }
 

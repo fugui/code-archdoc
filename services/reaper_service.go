@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"code-archdoc/config"
-	"code-archdoc/models"
 )
 
 const (
@@ -22,30 +21,26 @@ const (
 	draftPriorityAgeWindow   = 24 * time.Hour
 )
 
-// ReaperConfig 定义沙箱与 Code IR 缓存配额及周期回收配置（F-27）。
+// ReaperConfig 定义沙箱配额及周期回收配置（F-27 / ADR-15 已移除 ir_cache）。
 type ReaperConfig struct {
 	SandboxDir      string
-	IRCacheDir      string
 	PublishDir      string
 	SandboxMaxBytes int64 // 默认 20 GB
-	IRCacheMaxBytes int64 // 默认 10 GB
 	ReapInterval    time.Duration
 	HighWatermark   float64 // 默认 0.90
 	LowWatermark    float64 // 默认 0.75
 }
 
-// ReapResultVO 对应 POST /api/admin/storage/reap 响应（01-http-api-contract.md §3.10）。
+// ReapResultVO 对应 POST /api/admin/storage/reap 响应。
 type ReapResultVO struct {
 	ReapedSandboxes     int   `json:"reaped_sandboxes"`
-	ReapedIRFacets      int   `json:"reaped_ir_facets"`
 	FreedBytes          int64 `json:"freed_bytes"`
 	SkippedActiveLeases int   `json:"skipped_active_leases"`
 }
 
-// StorageStatsVO 对应 GET /api/admin/storage/stats 响应（01-http-api-contract.md §3.10）。
+// StorageStatsVO 对应 GET /api/admin/storage/stats 响应。
 type StorageStatsVO struct {
 	Sandbox    SandboxStorageStatVO `json:"sandbox"`
-	IRCache    IRCacheStorageStatVO `json:"ir_cache"`
 	PublishDir PublishStorageStatVO `json:"publish_dir"`
 	Scheduler  SchedulerStatsVO     `json:"scheduler"`
 }
@@ -55,13 +50,6 @@ type SandboxStorageStatVO struct {
 	MaxMB        int64 `json:"max_mb"`
 	RepoCount    int   `json:"repo_count"`
 	ActiveLeases int   `json:"active_leases"`
-}
-
-type IRCacheStorageStatVO struct {
-	UsedMB       int64 `json:"used_mb"`
-	MaxMB        int64 `json:"max_mb"`
-	FacetCount   int64 `json:"facet_count"`
-	EvictedCount int64 `json:"evicted_count"`
 }
 
 type PublishStorageStatVO struct {
@@ -94,9 +82,6 @@ func NewResourceReaper(
 ) *ResourceReaper {
 	if cfg.SandboxMaxBytes <= 0 {
 		cfg.SandboxMaxBytes = 20480 * 1024 * 1024
-	}
-	if cfg.IRCacheMaxBytes <= 0 {
-		cfg.IRCacheMaxBytes = 10240 * 1024 * 1024
 	}
 	if cfg.ReapInterval <= 0 {
 		cfg.ReapInterval = 10 * time.Minute
@@ -190,15 +175,6 @@ func (r *ResourceReaper) Reap(ctx context.Context) (*ReapResultVO, error) {
 		res.FreedBytes += vFreed
 		res.SkippedActiveLeases += vSkipped
 	}
-
-	// 2. Code IR 缓存 (ir_cache) 分级 LRU 回收（先未发布旧草稿分片，再已发布分片；先 os.Remove 再标 evicted_at）
-	irReaped, irFreed, irSkipped, err := r.reapIRCache(ctx)
-	if err != nil {
-		return nil, err
-	}
-	res.ReapedIRFacets = irReaped
-	res.FreedBytes += irFreed
-	res.SkippedActiveLeases += irSkipped
 
 	return res, nil
 }
@@ -356,170 +332,14 @@ func (r *ResourceReaper) reapSandboxViews(ctx context.Context) (reaped int, free
 	return reaped, freed, skipped, nil
 }
 
-func (r *ResourceReaper) reapIRCache(ctx context.Context) (reaped int, freed int64, skipped int, err error) {
-	if r.snapRepo == nil {
-		return 0, 0, 0, nil
-	}
-
-	root := strings.TrimSpace(r.cfg.IRCacheDir)
-	absRoot := ""
-	var diskTotalBytes int64
-	if root != "" {
-		if a, absErr := filepath.Abs(root); absErr == nil {
-			absRoot = a
-			diskTotalBytes, _, _ = dirUsageStats(absRoot)
-		}
-	}
-
-	// 查询全部未回收分片以识别活跃租约保护数与总占用
-	allActiveFacets, err := r.snapRepo.ListEvictableFacets(ctx, nil, 0)
-	if err != nil {
-		return 0, 0, 0, err
-	}
-
-	var dbTotalBytes int64
-	for _, f := range allActiveFacets {
-		dbTotalBytes += f.CompressedBytes
-	}
-
-	currentBytes := diskTotalBytes
-	if dbTotalBytes > currentBytes {
-		currentBytes = dbTotalBytes
-	}
-
-	highBytes := int64(float64(r.cfg.IRCacheMaxBytes) * r.cfg.HighWatermark)
-	lowBytes := int64(float64(r.cfg.IRCacheMaxBytes) * r.cfg.LowWatermark)
-	if currentBytes <= highBytes {
-		return 0, 0, 0, nil
-	}
-
-	publishedSnapIDs, err := r.snapRepo.ListPublishedSnapshotIDs(ctx)
-	if err != nil {
-		return 0, 0, 0, err
-	}
-
-	activeSnapSet := make(map[uint]bool)
-	for _, id := range r.leaseMgr.ActiveSnapshotIDs() {
-		activeSnapSet[id] = true
-	}
-
-	now := time.Now()
-	type facetCandidate struct {
-		facet    models.CodeIRFacet
-		tier     int // 0: >24h 旧草稿分片; 1: 其余未发布草稿分片; 2: 已发布文档引用的分片
-		fileSize int64
-	}
-
-	candidates := make([]facetCandidate, 0, len(allActiveFacets))
-	skippedSnapSet := make(map[uint]bool)
-	for _, f := range allActiveFacets {
-		if activeSnapSet[f.SnapshotID] {
-			if !skippedSnapSet[f.SnapshotID] {
-				skippedSnapSet[f.SnapshotID] = true
-				skipped++
-			}
-			continue
-		}
-
-		tier := 1
-		if publishedSnapIDs[f.SnapshotID] {
-			tier = 2
-		} else if now.Sub(f.LastAccessedAt) >= draftPriorityAgeWindow {
-			tier = 0
-		}
-
-		sz := f.CompressedBytes
-		if absPath := r.resolveSafeIRPath(absRoot, f.StoragePath); absPath != "" {
-			if st, stErr := os.Stat(absPath); stErr == nil && !st.IsDir() {
-				sz = st.Size()
-			}
-		}
-
-		candidates = append(candidates, facetCandidate{
-			facet:    f,
-			tier:     tier,
-			fileSize: sz,
-		})
-	}
-
-	sort.Slice(candidates, func(i, j int) bool {
-		if candidates[i].tier != candidates[j].tier {
-			return candidates[i].tier < candidates[j].tier
-		}
-		if !candidates[i].facet.LastAccessedAt.Equal(candidates[j].facet.LastAccessedAt) {
-			return candidates[i].facet.LastAccessedAt.Before(candidates[j].facet.LastAccessedAt)
-		}
-		return candidates[i].facet.ID < candidates[j].facet.ID
-	})
-
-	for _, cand := range candidates {
-		if ctx.Err() != nil {
-			break
-		}
-		if currentBytes <= lowBytes {
-			break
-		}
-
-		// 回收前先 os.Remove 归还操作系统空间，再落库标 evicted_at
-		if absPath := r.resolveSafeIRPath(absRoot, cand.facet.StoragePath); absPath != "" {
-			if rmErr := os.Remove(absPath); rmErr != nil && !os.IsNotExist(rmErr) {
-				log.Printf("[%s] 删除 Code IR 分片文件 %s 失败: %v", config.ServiceName, absPath, rmErr)
-				continue
-			}
-		}
-		if markErr := r.snapRepo.MarkFacetEvicted(ctx, cand.facet.ID, now); markErr != nil {
-			log.Printf("[%s] 标记 Code IR 分片 evicted_at 失败 (id=%d): %v", config.ServiceName, cand.facet.ID, markErr)
-			continue
-		}
-
-		reaped++
-		freed += cand.fileSize
-		currentBytes -= cand.fileSize
-	}
-
-	return reaped, freed, skipped, nil
-}
-
-func (r *ResourceReaper) resolveSafeIRPath(absRoot, storagePath string) string {
-	trimmed := strings.TrimSpace(storagePath)
-	if trimmed == "" || absRoot == "" {
-		return ""
-	}
-	var candidate string
-	if filepath.IsAbs(trimmed) {
-		candidate = filepath.Clean(trimmed)
-	} else {
-		candidate = filepath.Clean(filepath.Join(absRoot, trimmed))
-	}
-	rootPrefix := absRoot + string(os.PathSeparator)
-	if !strings.HasPrefix(candidate, rootPrefix) {
-		return ""
-	}
-	return candidate
-}
-
-// GetStorageStats 汇总 sandbox_dir、ir_cache、publish_dir 与 TaskScheduler 运行态势。
+// GetStorageStats 汇总 sandbox_dir、publish_dir 与 TaskScheduler 运行态势（ADR-15 已移除 ir_cache）。
 func (r *ResourceReaper) GetStorageStats(ctx context.Context) (*StorageStatsVO, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
 	sbBytes, sbRepos := scanSandboxOverview(r.cfg.SandboxDir)
-	irBytes, _, _ := dirUsageStats(r.cfg.IRCacheDir)
 	pubBytes, pubFiles := scanPublishedFiles(r.cfg.PublishDir)
-
-	var activeFacets, evictedFacets int64
-	if r.snapRepo != nil {
-		ac, ec, dbBytes, err := r.snapRepo.CountFacetStats(ctx)
-		if err != nil {
-			return nil, err
-		}
-		activeFacets = ac
-		evictedFacets = ec
-		if dbBytes > irBytes {
-			irBytes = dbBytes
-		}
-	}
 
 	var schedStats SchedulerStatsVO
 	if r.scheduler != nil {
@@ -532,12 +352,6 @@ func (r *ResourceReaper) GetStorageStats(ctx context.Context) (*StorageStatsVO, 
 			MaxMB:        bytesToMB(r.cfg.SandboxMaxBytes),
 			RepoCount:    sbRepos,
 			ActiveLeases: r.leaseMgr.ActiveRepoCount(),
-		},
-		IRCache: IRCacheStorageStatVO{
-			UsedMB:       bytesToMB(irBytes),
-			MaxMB:        bytesToMB(r.cfg.IRCacheMaxBytes),
-			FacetCount:   activeFacets,
-			EvictedCount: evictedFacets,
 		},
 		PublishDir: PublishStorageStatVO{
 			UsedMB:         bytesToMB(pubBytes),

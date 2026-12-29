@@ -2,44 +2,19 @@ package drift_test
 
 import (
 	"context"
-	"path"
 	"strings"
 	"testing"
 
-	"code-archdoc/pkg/codeir"
-	"code-archdoc/pkg/codeir/treesitter"
 	"code-archdoc/pkg/drift"
+	"code-archdoc/pkg/verifier"
 	"code-common/backend/gitsync"
 )
 
-func buildCppExtractorAdapter() drift.SingleFileSymbolExtractor {
-	agg := codeir.NewAggregator(treesitter.DefaultExtractors()...)
-	return func(ctx context.Context, relPath string, content []byte) (map[string]string, error) {
-		ext := strings.ToLower(path.Ext(relPath))
-		lang := "cpp"
-		switch ext {
-		case ".c":
-			lang = "c"
-		case ".java":
-			lang = "java"
-		case ".py":
-			lang = "python"
-		}
-		syms := agg.ExtractSingleFileSymbols(ctx, relPath, lang, content)
-		out := make(map[string]string, len(syms))
-		for _, s := range syms {
-			out[s.FQSymbol] = s.Meta.ContentFingerprint
-		}
-		return out, nil
-	}
-}
-
-// TestCodeDriftZeroFalsePositiveOnLineShift 验证 SC-11 黄金场景：
+// TestCodeDriftZeroFalsePositiveOnLineShift 验证 ADR-15 无 AST 行移零误报黄金场景：
 // 同一 .cpp 文件顶部插入 10 行注释（两函数行号均下移 10 行）并仅修改 OrderService::Pay 函数体时，
-// 仅第 3 章标为 Code Drift (reason="symbol_modified", changed_symbols=["order::OrderService::Pay"])，第 1 章漂移为 0！
+// 通过 git diff -U0 偏移重定位 + snippet_hash 比对，仅第 3 章标为 Code Drift，第 1 章漂移为 0！
 func TestCodeDriftZeroFalsePositiveOnLineShift(t *testing.T) {
 	ctx := context.Background()
-	extractor := buildCppExtractorAdapter()
 
 	oldCpp := `namespace order {
 
@@ -104,15 +79,13 @@ int OrderService::Pay(int order_id, int amount) {
 `
 
 	relPath := "src/order/order_service.cpp"
-	oldSyms, err := extractor(ctx, relPath, []byte(oldCpp))
-	if err != nil {
-		t.Fatalf("提取旧版 C++ 符号失败: %v", err)
-	}
-	createFP, okCreate := oldSyms["order::OrderService::Create"]
-	payFP, okPay := oldSyms["order::OrderService::Pay"]
-	if !okCreate || !okPay || createFP == "" || payFP == "" {
-		t.Fatalf("未能提取预期 C++ 符号指纹: syms=%+v", oldSyms)
-	}
+	oldLines := strings.Split(oldCpp, "\n")
+	createSnippet := strings.Join(oldLines[8:14], "\n")
+	paySnippet := strings.Join(oldLines[15:21], "\n")
+	createHash := verifier.ComputeSnippetHash(createSnippet)
+	payHash := verifier.ComputeSnippetHash(paySnippet)
+
+	diffU0 := "@@ -0,0 +1,10 @@\n@@ -17,4 +27,5 @@\n"
 
 	readCalls := 0
 	res := drift.DetectCodeDrift(ctx, drift.CodeDriftInput{
@@ -129,12 +102,12 @@ int OrderService::Pay(int order_id, int amount) {
 				Ownership: "auto",
 				Evidences: []drift.AnchorEvidenceInput{
 					{
-						FilePath:           relPath,
-						SymbolKind:         "cpp_func",
-						FQSymbol:           "order::OrderService::Create",
-						ContentFingerprint: createFP,
-						LineStart:          9,
-						LineEnd:            14,
+						FilePath:        relPath,
+						EvidenceLevel:   verifier.EvidenceLevelTextMatch,
+						SnippetHash:     createHash,
+						SnippetHashAlgo: verifier.SnippetHashAlgoV1,
+						LineStart:       9,
+						LineEnd:         14,
 					},
 				},
 			},
@@ -144,12 +117,12 @@ int OrderService::Pay(int order_id, int amount) {
 				Ownership: "hybrid",
 				Evidences: []drift.AnchorEvidenceInput{
 					{
-						FilePath:           relPath,
-						SymbolKind:         "cpp_func",
-						FQSymbol:           "order::OrderService::Pay",
-						ContentFingerprint: payFP,
-						LineStart:          16,
-						LineEnd:            21,
+						FilePath:        relPath,
+						EvidenceLevel:   verifier.EvidenceLevelTextMatch,
+						SnippetHash:     payHash,
+						SnippetHashAlgo: verifier.SnippetHashAlgoV1,
+						LineStart:       16,
+						LineEnd:         21,
 					},
 				},
 			},
@@ -161,7 +134,12 @@ int OrderService::Pay(int order_id, int amount) {
 			}
 			return []byte(newCpp), nil
 		},
-		ExtractSymbols: extractor,
+		ReadDiffU0: func(_ context.Context, _, _, p string) (string, error) {
+			if p != relPath {
+				return "", nil
+			}
+			return diffU0, nil
+		},
 	})
 
 	if !res.HasDrift {
@@ -180,11 +158,8 @@ int OrderService::Pay(int order_id, int amount) {
 	if got.SlotID != "core_request_flows" {
 		t.Fatalf("预期受影响槽位为 core_request_flows，实际 %q", got.SlotID)
 	}
-	if got.Reason != "symbol_modified" {
-		t.Fatalf("预期 reason=symbol_modified，实际 %q", got.Reason)
-	}
-	if len(got.ChangedSymbols) != 1 || got.ChangedSymbols[0] != "order::OrderService::Pay" {
-		t.Fatalf("预期 changed_symbols=[order::OrderService::Pay]，实际 %+v", got.ChangedSymbols)
+	if got.Reason != "snippet_modified" {
+		t.Fatalf("预期 reason=snippet_modified，实际 %q", got.Reason)
 	}
 }
 
@@ -279,10 +254,10 @@ func TestCodeDriftDetectsRemovedSymbolAndRenamedFile(t *testing.T) {
 // TestSpecDriftDetectsAddedModifiedRemovedSlots 验证 SC-08 槽位级 Spec Drift 精确计算与无改动返回 false。
 func TestSpecDriftDetectsAddedModifiedRemovedSlots(t *testing.T) {
 	oldSlots := []drift.SpecSlotMeta{
-		{SlotID: "overview", Title: "1. 概览", Ownership: "auto", Required: true, IRFacets: []string{"tree", "deps"}},
-		{SlotID: "flows", Title: "2. 链路", Ownership: "hybrid", Required: true, IRFacets: []string{"symbols"}, InstructionHint: "old hint"},
-		{SlotID: "legacy", Title: "3. 旧槽位", Ownership: "auto", Required: false, IRFacets: []string{"tree"}},
-		{SlotID: "locked_notes", Title: "4. 锁定说明", Ownership: "locked", Required: false, IRFacets: []string{"tree"}},
+		{SlotID: "overview", Title: "1. 概览", Ownership: "auto", Required: true, FocusGlobs: []string{"src/**", "include/**"}},
+		{SlotID: "flows", Title: "2. 链路", Ownership: "hybrid", Required: true, Instruction: "old hint"},
+		{SlotID: "legacy", Title: "3. 旧槽位", Ownership: "auto", Required: false},
+		{SlotID: "locked_notes", Title: "4. 锁定说明", Ownership: "locked", Required: false},
 	}
 
 	// 1. 无模板改动时返回 has_drift=false
@@ -302,10 +277,10 @@ func TestSpecDriftDetectsAddedModifiedRemovedSlots(t *testing.T) {
 
 	// 2. 新增 security_boundary、修改 flows、删除 legacy
 	newSlots := []drift.SpecSlotMeta{
-		{SlotID: "overview", Title: "1. 概览", Ownership: "auto", Required: true, IRFacets: []string{"deps", "tree"}}, // 顺序不同但集合相同 -> 未变更
-		{SlotID: "flows", Title: "2. 链路", Ownership: "hybrid", Required: true, IRFacets: []string{"symbols"}, InstructionHint: "new hint"},
-		{SlotID: "locked_notes", Title: "4. 锁定说明", Ownership: "locked", Required: false, IRFacets: []string{"tree"}},
-		{SlotID: "security_boundary", Title: "5. 安全边界", Ownership: "auto", Required: true, IRFacets: []string{"config_keys"}},
+		{SlotID: "overview", Title: "1. 概览", Ownership: "auto", Required: true, FocusGlobs: []string{"include/**", "src/**"}}, // 顺序不同但集合相同 -> 未变更
+		{SlotID: "flows", Title: "2. 链路", Ownership: "hybrid", Required: true, Instruction: "new hint"},
+		{SlotID: "locked_notes", Title: "4. 锁定说明", Ownership: "locked", Required: false},
+		{SlotID: "security_boundary", Title: "5. 安全边界", Ownership: "auto", Required: true},
 	}
 
 	got := drift.DetectSpecDrift(drift.SpecDriftInput{
@@ -380,14 +355,14 @@ func TestCodeDriftSymbolAnchorSubsumesFileAnchor(t *testing.T) {
 // ComputeSpecDrift 仅返回槽位 A（reason="slot_modified"），兄弟槽位零误报。
 func TestSpecDriftHeadingRenameDoesNotTriggerSiblingPromptChanged(t *testing.T) {
 	boundSlots := []drift.SpecSlotMeta{
-		{SlotID: "slot_a", Title: "1. 模块边界", Ownership: "auto", Required: true, IRFacets: []string{"tree"}},
-		{SlotID: "slot_b", Title: "2. 核心链路", Ownership: "auto", Required: true, IRFacets: []string{"symbols"}},
-		{SlotID: "slot_c", Title: "3. 约束说明", Ownership: "hybrid", Required: false, IRFacets: []string{"deps"}},
+		{SlotID: "slot_a", Title: "1. 模块边界", Ownership: "auto", Required: true},
+		{SlotID: "slot_b", Title: "2. 核心链路", Ownership: "auto", Required: true},
+		{SlotID: "slot_c", Title: "3. 约束说明", Ownership: "hybrid", Required: false},
 	}
 	latestSlots := []drift.SpecSlotMeta{
-		{SlotID: "slot_a", Title: "1. 系统职责与模块分层边界", Ownership: "auto", Required: true, IRFacets: []string{"tree"}},
-		{SlotID: "slot_b", Title: "2. 核心链路", Ownership: "auto", Required: true, IRFacets: []string{"symbols"}},
-		{SlotID: "slot_c", Title: "3. 约束说明", Ownership: "hybrid", Required: false, IRFacets: []string{"deps"}},
+		{SlotID: "slot_a", Title: "1. 系统职责与模块分层边界", Ownership: "auto", Required: true},
+		{SlotID: "slot_b", Title: "2. 核心链路", Ownership: "auto", Required: true},
+		{SlotID: "slot_c", Title: "3. 约束说明", Ownership: "hybrid", Required: false},
 	}
 
 	boundTpl := "# 系统架构\n\n## 1. 模块边界\n<!-- slot:slot_a -->\n\n## 2. 核心链路\n<!-- slot:slot_b -->\n\n## 3. 约束说明\n<!-- slot:slot_c -->\n"
@@ -406,15 +381,15 @@ func TestSpecDriftHeadingRenameDoesNotTriggerSiblingPromptChanged(t *testing.T) 
 // 新增槽位 E、删除槽位 C 或仅重排槽位顺序（未改静态骨架）时，不触发兄弟槽位 prompt_changed 误报。
 func TestSpecDriftAddRemoveSlotDoesNotTriggerSiblingPromptChanged(t *testing.T) {
 	baseSlots := []drift.SpecSlotMeta{
-		{SlotID: "slot_a", Title: "1. 概览", Ownership: "auto", Required: true, IRFacets: []string{"tree"}},
-		{SlotID: "slot_b", Title: "2. 链路", Ownership: "auto", Required: true, IRFacets: []string{"symbols"}},
-		{SlotID: "slot_c", Title: "3. 排障", Ownership: "hybrid", Required: false, IRFacets: []string{"config_keys"}},
+		{SlotID: "slot_a", Title: "1. 概览", Ownership: "auto", Required: true},
+		{SlotID: "slot_b", Title: "2. 链路", Ownership: "auto", Required: true},
+		{SlotID: "slot_c", Title: "3. 排障", Ownership: "hybrid", Required: false},
 	}
 	baseTpl := "# 文档主标题\n\n## 1. 概览\n<!-- slot:slot_a -->\n\n## 2. 链路\n<!-- slot:slot_b -->\n\n## 3. 排障\n<!-- slot:slot_c -->\n"
 
 	// 1. 新增槽位 E（同步新增绑定标题与占位标记）
 	addedSlots := append(append([]drift.SpecSlotMeta(nil), baseSlots...), drift.SpecSlotMeta{
-		SlotID: "slot_e", Title: "4. 扩展边界", Ownership: "auto", Required: true, IRFacets: []string{"deps"},
+		SlotID: "slot_e", Title: "4. 扩展边界", Ownership: "auto", Required: true,
 	})
 	addedTpl := baseTpl + "\n## 4. 扩展边界\n<!-- slot:slot_e -->\n"
 	addedItems := drift.ComputeSpecDrift(baseSlots, addedSlots, "p1", "p1", baseTpl, addedTpl)

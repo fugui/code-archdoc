@@ -158,6 +158,13 @@ func (s *ChatService) executeRefineStreamWithAgentRunner(
 	idleTimeout := time.Duration(config.AppConfig.OpenCode.EffectiveIdleTimeoutSeconds()) * time.Second
 	started := time.Now()
 
+	stageName := "refining"
+	if prep.Mode == models.ChatModeAsk {
+		stageName = "answering"
+	}
+	_ = safeEmit("stage", map[string]any{"stage": stageName})
+
+	emittedDelta := false
 	turnRes, turnErr := s.agentRunner.SendChatTurn(ctx, agent.ChatTurnRequest{
 		SessionID:               reuseID,
 		InstanceGen:             reuseGen,
@@ -172,7 +179,9 @@ func (s *ChatService) executeRefineStreamWithAgentRunner(
 	}, func(ev agent.AgentEvent) {
 		switch ev.Type {
 		case "delta":
-			if ev.DeltaText != "" {
+			// Ask 只读模式实时透传自然语言增量；Revise 写模式在解析 JSON 后仅输出人类可读 reply，避免向聊天气泡泄露 JSON
+			if prep.Mode == models.ChatModeAsk && ev.DeltaText != "" {
+				emittedDelta = true
 				_ = safeEmit("delta", map[string]any{"text": ev.DeltaText})
 			}
 		case "tool":
@@ -223,6 +232,9 @@ func (s *ChatService) executeRefineStreamWithAgentRunner(
 	prep.AssistantMsg.ModelName = modelRef.Label
 
 	if prep.Mode == models.ChatModeAsk {
+		if !emittedDelta && strings.TrimSpace(turnRes.AnswerText) != "" {
+			_ = safeEmit("delta", map[string]any{"text": turnRes.AnswerText})
+		}
 		prep.AssistantMsg.ProposalStatus = models.ProposalStatusNone
 		_ = s.chatRepo.UpdateMessage(ctx, prep.AssistantMsg)
 		_ = safeEmit("done", map[string]any{
@@ -236,8 +248,23 @@ func (s *ChatService) executeRefineStreamWithAgentRunner(
 	}
 
 	// Refine 写模式：解析单/多槽位修改提案、执行 Gate 4 + Mermaid 预检并落库 ProposalItem
-	proposedBySlot := extractProposedSlots(turnRes.AnswerText, allowedSlots, prep.TargetSlot.SlotID)
+	replyText, proposedBySlot := extractProposedSlotsWithReply(turnRes.AnswerText, allowedSlots, prep.TargetSlot.SlotID)
 	if len(proposedBySlot) == 0 {
+		advisory := strings.TrimSpace(replyText)
+		if advisory == "" {
+			advisory = strings.TrimSpace(turnRes.AnswerText)
+		}
+		if prep.ScopeType == models.ChatScopeReviewBatch || prep.ScopeType == models.ChatScopeGlobal {
+			_ = safeEmit("plan", map[string]any{
+				"intent":  "advisory_locked_only",
+				"summary": advisory,
+				"slots":   []any{},
+			})
+		}
+		if advisory != "" {
+			_ = safeEmit("delta", map[string]any{"text": advisory})
+			prep.AssistantMsg.Content = advisory
+		}
 		prep.AssistantMsg.ProposalStatus = models.ProposalStatusNone
 		_ = s.chatRepo.UpdateMessage(ctx, prep.AssistantMsg)
 		_ = safeEmit("done", map[string]any{
@@ -252,15 +279,30 @@ func (s *ChatService) executeRefineStreamWithAgentRunner(
 	for _, sn := range prep.Sections {
 		secMap[sn.SlotID] = sn
 	}
+	activeRefSpecs := promptDocsToVerifierSpecs(prep.RefDocs)
+	if len(activeRefSpecs) == 0 {
+		activeRefSpecs = snapshotsToVerifierSpecs(prep.RefDocSnapshots)
+	}
+	histRefSpecs := extractHistoricalRefDocSpecs(prep.SectionEvs)
 
 	var createdItems []ChatProposalItemVO
 	var affectedSlots []string
+	var addressedCommentIDs []uint
 	var firstBefore, firstAfter, firstDiff string
 	var combinedPreview ChatVerifierPreviewVO
 	combinedPreview.CanApprove = true
 	combinedPreview.Issues = []ChatVerifierIssueVO{}
 
-	for slotID, out := range proposedBySlot {
+	// 按章节顺序输出，确保确定性
+	orderedSlots := make([]string, 0, len(proposedBySlot))
+	for _, sn := range prep.Sections {
+		if _, ok := proposedBySlot[sn.SlotID]; ok {
+			orderedSlots = append(orderedSlots, sn.SlotID)
+		}
+	}
+
+	for _, slotID := range orderedSlots {
+		out := proposedBySlot[slotID]
 		sn, ok := secMap[slotID]
 		if !ok || sn.Ownership == models.OwnershipLocked {
 			continue
@@ -304,9 +346,47 @@ func (s *ChatService) executeRefineStreamWithAgentRunner(
 			combinedPreview.ErrorCount++
 			combinedPreview.CanApprove = false
 		}
+
+		// 拆分代码引用与参考文档引用，并执行确定性参考文档对齐
+		var codeCands []verifier.CitedAnchorCandidate
+		var refCands []verifier.CitedAnchorCandidate
+		for _, c := range out.CitedAnchors {
+			if strings.EqualFold(strings.TrimSpace(c.Scope), "ref_doc") || strings.EqualFold(strings.TrimSpace(c.SymbolKind), "ref_doc") || strings.HasPrefix(strings.TrimSpace(c.FilePath), "ref_doc:") {
+				refCands = append(refCands, verifier.CitedAnchorCandidate{
+					Scope:      "ref_doc",
+					FilePath:   c.FilePath,
+					FQSymbol:   c.FQSymbol,
+					SymbolKind: "ref_doc",
+				})
+			} else {
+				codeCands = append(codeCands, c)
+			}
+		}
+		var modelRefCits []models.RefDocCitation
+		if len(refCands) > 0 {
+			alignedRefs, _ := verifier.AlignRefDocCandidates(activeRefSpecs, histRefSpecs, slotID, refCands)
+			for _, rc := range alignedRefs {
+				modelRefCits = append(modelRefCits, models.RefDocCitation{
+					DocID:        rc.DocID,
+					DocTitle:     rc.DocTitle,
+					VersionNo:    rc.VersionNo,
+					SectionID:    rc.SectionID,
+					SectionTitle: rc.SectionTitle,
+					ScopeLevel:   rc.ScopeLevel,
+					Stale:        rc.Stale,
+				})
+			}
+		}
+
+		slotCommentIDs := filterCommentIDsForSlot(prep.ReviewComments, prep.CommentIDs, slotID)
+		for _, cid := range slotCommentIDs {
+			addressedCommentIDs = appendUniqueID(addressedCommentIDs, cid)
+		}
+
 		previewJSON, _ := json.Marshal(itemPreview)
-		anchorsJSON, _ := json.Marshal(candidatesToEvidenceAnchors(out.CitedAnchors))
-		cidsJSON, _ := json.Marshal(prep.CommentIDs)
+		anchorsJSON, _ := json.Marshal(candidatesToEvidenceAnchors(codeCands))
+		refCitsJSON, _ := json.Marshal(modelRefCits)
+		cidsJSON, _ := json.Marshal(slotCommentIDs)
 
 		item := &models.ChatProposalItem{
 			MessageID:               prep.AssistantMsg.ID,
@@ -317,6 +397,7 @@ func (s *ChatService) executeRefineStreamWithAgentRunner(
 			ProposedAfterMD:         afterMD,
 			UnifiedDiff:             udiff,
 			CitedAnchorsJSON:        datatypes.JSON(anchorsJSON),
+			RefCitationsJSON:        datatypes.JSON(refCitsJSON),
 			VerifierPreviewJSON:     datatypes.JSON(previewJSON),
 			AddressedCommentIDsJSON: datatypes.JSON(cidsJSON),
 			Status:                  models.ProposalStatusPending,
@@ -330,15 +411,23 @@ func (s *ChatService) executeRefineStreamWithAgentRunner(
 			firstAfter = afterMD
 			firstDiff = udiff
 		}
-		createdItems = append(createdItems, toChatProposalItemVO(*item, sn.Title))
+		vo := toChatProposalItemVO(*item, sn.Title)
+		createdItems = append(createdItems, vo)
 	}
 
 	if len(createdItems) > 0 {
+		humanReply := strings.TrimSpace(replyText)
+		if humanReply == "" {
+			humanReply = fmt.Sprintf("已为 %d 个章节生成精修提案，请在下方差异卡片中审阅并采纳。", len(createdItems))
+		}
+		_ = safeEmit("delta", map[string]any{"text": humanReply})
+		prep.AssistantMsg.Content = humanReply
+
 		if supersededCids, sErr := s.chatRepo.SupersedePendingProposalsBySlots(ctx, prep.Doc.ID, affectedSlots, prep.AssistantMsg.ID); sErr == nil && len(supersededCids) > 0 && s.reviewRepo != nil {
 			_ = s.reviewRepo.RevertProposedByCommentIDs(ctx, prep.Doc.ID, supersededCids)
 		}
-		if len(prep.CommentIDs) > 0 && s.reviewRepo != nil {
-			_ = s.reviewRepo.MarkProposed(ctx, prep.Doc.ID, prep.CommentIDs, prep.AssistantMsg.ID)
+		if len(addressedCommentIDs) > 0 && s.reviewRepo != nil {
+			_ = s.reviewRepo.MarkProposed(ctx, prep.Doc.ID, addressedCommentIDs, prep.AssistantMsg.ID)
 		}
 		prep.AssistantMsg.ProposedBeforeMD = firstBefore
 		prep.AssistantMsg.ProposedAfterMD = firstAfter
@@ -349,6 +438,9 @@ func (s *ChatService) executeRefineStreamWithAgentRunner(
 		}
 		_ = s.chatRepo.UpdateMessage(ctx, prep.AssistantMsg)
 
+		for _, vo := range createdItems {
+			_ = safeEmit("proposal_item", vo)
+		}
 		_ = safeEmit("diff_proposal", map[string]any{
 			"message_id":     prep.AssistantMsg.ID,
 			"slot_id":        createdItems[0].SlotID,
@@ -359,6 +451,19 @@ func (s *ChatService) executeRefineStreamWithAgentRunner(
 		})
 		_ = safeEmit("verifier_preview", combinedPreview)
 	} else {
+		advisory := strings.TrimSpace(replyText)
+		if advisory == "" {
+			advisory = "未生成可编辑章节的新差异提案。"
+		}
+		if prep.ScopeType == models.ChatScopeReviewBatch || prep.ScopeType == models.ChatScopeGlobal {
+			_ = safeEmit("plan", map[string]any{
+				"intent":  "advisory_locked_only",
+				"summary": advisory,
+				"slots":   []any{},
+			})
+		}
+		_ = safeEmit("delta", map[string]any{"text": advisory})
+		prep.AssistantMsg.Content = advisory
 		prep.AssistantMsg.ProposalStatus = models.ProposalStatusNone
 		_ = s.chatRepo.UpdateMessage(ctx, prep.AssistantMsg)
 	}
@@ -396,6 +501,10 @@ func (s *ChatService) recordChatAgentUsage(
 	}
 	docID := prep.Doc.ID
 	dtRevID := prep.CurrentRev.DocTypeRevisionID
+	stage := "chat_refine"
+	if prep.Mode == models.ChatModeAsk {
+		stage = "chat_ask"
+	}
 	var usage agent.UsageSummary
 	if res != nil {
 		usage = res.Usage
@@ -411,7 +520,7 @@ func (s *ChatService) recordChatAgentUsage(
 				Engine:             models.EngineOpenCode,
 				RunAttemptID:       runAttemptID,
 				StepKey:            st.StepKey,
-				Stage:              "chat_" + prep.Mode,
+				Stage:              stage,
 				ModelName:          modelLabel,
 				PromptTokens:       st.PromptTokens,
 				CachedPromptTokens: st.CachedPromptTokens,
@@ -435,7 +544,7 @@ func (s *ChatService) recordChatAgentUsage(
 		Engine:             models.EngineOpenCode,
 		RunAttemptID:       runAttemptID,
 		StepKey:            "summary",
-		Stage:              "chat_" + prep.Mode,
+		Stage:              stage,
 		ModelName:          modelLabel,
 		PromptTokens:       usage.PromptTokens,
 		CachedPromptTokens: usage.CachedPromptTokens,
@@ -459,8 +568,26 @@ func buildAllowedChatSlots(prep *PreparedChatRefine) map[string]agent.SlotPrompt
 		}
 		return allowed
 	}
+	var commentSlotFilter map[string]bool
+	if prep.ScopeType == models.ChatScopeReviewBatch && len(prep.ReviewComments) > 0 {
+		hasGlobal := false
+		commentSlotFilter = make(map[string]bool, len(prep.ReviewComments))
+		for _, c := range prep.ReviewComments {
+			if c.SlotID == "" || c.SlotID == globalChatSlotID {
+				hasGlobal = true
+				break
+			}
+			commentSlotFilter[c.SlotID] = true
+		}
+		if hasGlobal {
+			commentSlotFilter = nil
+		}
+	}
 	for _, sn := range prep.Sections {
 		if sn.Ownership == models.OwnershipLocked {
+			continue
+		}
+		if commentSlotFilter != nil && !commentSlotFilter[sn.SlotID] {
 			continue
 		}
 		allowed[sn.SlotID] = agent.SlotPromptSpec{
@@ -481,7 +608,19 @@ func buildChatAgentPrompt(prep *PreparedChatRefine, allowed map[string]agent.Slo
 		for _, sn := range prep.Sections {
 			fmt.Fprintf(&sb, "### slot_id: %s — %s (ownership=%s)\n%s\n\n", sn.SlotID, sn.Title, sn.Ownership, strings.TrimSpace(sn.Markdown))
 		}
-		if len(prep.RefDocSnapshots) > 0 {
+		if len(prep.RefDocs) > 0 {
+			sb.WriteString("## 生效参考文档上下文\n")
+			for _, rd := range prep.RefDocs {
+				fmt.Fprintf(&sb, "### [ref_doc:%d@v%d] %s (%s / %s)\n", rd.DocID, rd.VersionNo, rd.Title, rd.DocKind, rd.SourceScopeLabel)
+				if strings.TrimSpace(rd.SummaryMD) != "" {
+					fmt.Fprintf(&sb, "摘要: %s\n", strings.TrimSpace(rd.SummaryMD))
+				}
+				if body := strings.TrimSpace(rd.Markdown); body != "" {
+					fmt.Fprintf(&sb, "%s\n", truncateRunes(body, 4000))
+				}
+				sb.WriteString("\n")
+			}
+		} else if len(prep.RefDocSnapshots) > 0 {
 			sb.WriteString("## 生效参考文档摘要\n")
 			sb.WriteString(buildRefDocsContextText(prep.RefDocSnapshots))
 			sb.WriteString("\n")
@@ -504,25 +643,73 @@ func buildChatAgentPrompt(prep *PreparedChatRefine, allowed map[string]agent.Slo
 		for sid := range allowed {
 			slotList = append(slotList, sid)
 		}
-		fmt.Fprintf(&sb, "当前为章节精修模式，可修改的非锁定槽位列表: %v。请输出合法 JSON: {\"slots\": {\"<slot_id>\": {\"markdown\": \"更新后的完整章节正文\", \"cited_anchors\": [{\"file_path\": \"...\", \"line_start\": 1, \"line_end\": 20}]}}}。\n", slotList)
+		fmt.Fprintf(&sb, "当前为章节精修模式，可修改的非锁定槽位列表: %v。请输出合法 JSON: {\"reply\": \"简洁说明本次修订要点\", \"slots\": {\"<slot_id>\": {\"markdown\": \"更新后的完整章节正文\", \"cited_anchors\": [{\"file_path\": \"...\", \"line_start\": 1, \"line_end\": 20}]}}}。\n", slotList)
 	}
 	sb.WriteString("\n用户指令：\n")
 	sb.WriteString(strings.TrimSpace(prep.UserPrompt))
 	return sb.String()
 }
 
-func extractProposedSlots(answerText string, allowed map[string]agent.SlotPromptSpec, targetSlotID string) map[string]agent.SlotOutput {
-	if len(allowed) > 0 {
-		if parsed, err := agent.ParseSlotBatchOutput(answerText, allowed); err == nil && len(parsed) > 0 {
-			return parsed
+func extractProposedSlotsWithReply(answerText string, allowed map[string]agent.SlotPromptSpec, targetSlotID string) (string, map[string]agent.SlotOutput) {
+	trimmed := strings.TrimSpace(answerText)
+	replyText := ""
+	hasSlotsEnvelope := false
+
+	// 尝试从 JSON 外壳提取可选 reply / summary 字段
+	var envelope struct {
+		Reply   string          `json:"reply"`
+		Summary string          `json:"summary"`
+		Slots   json.RawMessage `json:"slots"`
+	}
+	jsonCandidate := extractJSONBlock(trimmed)
+	if jsonCandidate != "" && json.Unmarshal([]byte(jsonCandidate), &envelope) == nil {
+		if strings.TrimSpace(envelope.Reply) != "" {
+			replyText = strings.TrimSpace(envelope.Reply)
+		} else if strings.TrimSpace(envelope.Summary) != "" {
+			replyText = strings.TrimSpace(envelope.Summary)
+		}
+		if len(envelope.Slots) > 0 {
+			hasSlotsEnvelope = true
 		}
 	}
+
+	if len(allowed) > 0 {
+		if parsed, err := agent.ParseSlotBatchOutput(trimmed, allowed); err == nil && len(parsed) > 0 {
+			return replyText, parsed
+		}
+	}
+	// 若明确返回了 JSON {"slots": {}}（例如全锁定章建议），不再将其包装为正文提案
+	if hasSlotsEnvelope {
+		return replyText, nil
+	}
 	if targetSlotID != "" && targetSlotID != globalChatSlotID {
-		if _, ok := allowed[targetSlotID]; ok && strings.TrimSpace(answerText) != "" {
-			return map[string]agent.SlotOutput{
-				targetSlotID: {SlotID: targetSlotID, Markdown: strings.TrimSpace(answerText)},
+		if _, ok := allowed[targetSlotID]; ok && trimmed != "" {
+			return replyText, map[string]agent.SlotOutput{
+				targetSlotID: {SlotID: targetSlotID, Markdown: trimmed},
 			}
 		}
 	}
-	return nil
+	return replyText, nil
+}
+
+func extractJSONBlock(raw string) string {
+	start := strings.IndexByte(raw, '{')
+	end := strings.LastIndexByte(raw, '}')
+	if start >= 0 && end > start {
+		return raw[start : end+1]
+	}
+	return ""
+}
+
+func filterCommentIDsForSlot(comments []models.ReviewComment, fallbackIDs []uint, slotID string) []uint {
+	if len(comments) == 0 {
+		return append([]uint(nil), fallbackIDs...)
+	}
+	var out []uint
+	for _, c := range comments {
+		if c.SlotID == slotID || c.SlotID == "" || c.SlotID == globalChatSlotID {
+			out = appendUniqueID(out, c.ID)
+		}
+	}
+	return out
 }

@@ -59,9 +59,9 @@ lint-arch:
 		fi; \
 	fi; \
 	pkgs=$$(go list ./... | grep -v '/$(FRONTEND_DIR)/'); \
-	bad_cgo=$$(go list -f '{{.ImportPath}} -> {{.Imports}}' $$pkgs | grep -v '^code-archdoc/pkg/codeir/treesitter ' | grep 'tree-sitter' || true); \
+	bad_cgo=$$(go list -f '{{.ImportPath}} -> {{.Imports}}' $$pkgs | grep 'tree-sitter' || true); \
 	if [ -n "$$bad_cgo" ]; then \
-		echo "❌ [ArchGuard Failed] tree-sitter CGO dependency must be isolated inside pkg/codeir/treesitter:"; \
+		echo "❌ [ArchGuard Failed] ADR-15 forbids tree-sitter CGO dependency anywhere in the module:"; \
 		echo "$$bad_cgo"; exit 1; \
 	fi; \
 	bad_model_imports=$$(go list -f '{{.ImportPath}} -> {{.Imports}}' ./models/... | grep -E 'code-archdoc/(services|handlers)' || true); \
@@ -149,12 +149,11 @@ test:
 run: build
 	./$(BINARY)
 
-# 运行 F-26 Golden Sample 量化回归评测基线（零 LLM C/C++/Proto 分级准确率 + 0 密钥残留 + 5 类样例 Verifier 门禁）
-eval-baseline: check-cgo
+# 运行 F-26 Golden Sample 量化回归评测基线（纯 Go RepoMap / Proto + 5 类样例 Verifier 门禁）
+eval-baseline:
 	@echo "Running F-26 Golden Sample Evaluation Baseline..."
-	CGO_ENABLED=1 go test -v -count=1 ./pkg/codeir -run TestEval
-	CGO_ENABLED=1 go test -v -count=1 ./pkg/verifier -run TestEvalGoldenSamplesVerifierBaseline
-	@echo "✅ [Eval Baseline Passed] All F-04 / F-26 accuracy, security & golden sample assertions passed."
+	CGO_ENABLED=0 go test -v -count=1 ./pkg/repomap ./pkg/verifier -run "TestProto|TestEvalGoldenSamplesVerifierBaseline"
+	@echo "✅ [Eval Baseline Passed] All accuracy, security & golden sample assertions passed."
 
 # 执行架构防腐检查与前端静态代码/类型校验
 lint: lint-arch $(NODE_MODULES)

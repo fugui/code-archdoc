@@ -22,16 +22,14 @@ func sampleDocTypeMeta(slug, displayName string) doctype.Meta {
 		IsBuiltin:      false,
 		PreferredModel: "DeepSeek-V3",
 		TimeoutSeconds: 300,
-		IRFacets:       []string{"tree", "http_routes"},
 		Slots: []doctype.SlotSpec{
 			{
 				SlotID:      "attack_surface",
 				Title:       "1. 外部入口与攻击面",
 				Ownership:   "auto",
 				Required:    true,
-				IRFacets:    []string{"http_routes"},
-				TokenBudget: 8000,
 				MinChars:    40,
+				Instruction: "分析外部入口与攻击面",
 			},
 		},
 	}

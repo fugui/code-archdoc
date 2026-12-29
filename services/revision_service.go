@@ -10,9 +10,9 @@ import (
 	"time"
 
 	"code-archdoc/models"
-	"code-archdoc/pkg/codeir"
 	"code-archdoc/pkg/doctype"
 	"code-archdoc/pkg/drift"
+	"code-archdoc/pkg/repomap"
 	"code-archdoc/pkg/verifier"
 
 	"gorm.io/datatypes"
@@ -220,7 +220,6 @@ type MergeGeneratedInput struct {
 	PriorEvidences map[string][]models.EvidenceAnchor
 	PriorCommitSHA string
 	NewCommitSHA   string
-	NewIR          *codeir.CodeIRBundle
 }
 
 type MergeGeneratedResult struct {
@@ -236,7 +235,7 @@ type RegenerateMergeInput struct {
 	SnapshotID      uint
 	CommitSHA       string
 	DocTypeRevision *models.DocTypeRevision
-	IR              *codeir.CodeIRBundle
+	RepoMap         *repomap.RepoMap
 	Generated       map[string]GeneratedSlotPayload
 	Source          string
 	SourceRefID     *uint
@@ -255,11 +254,6 @@ func MergeGeneratedWithLockedAndOrphans(in MergeGeneratedInput) MergeGeneratedRe
 		priorMap[ps.SlotID] = ps
 	}
 
-	var newIRIdx *verifier.IRIndex
-	if in.NewIR != nil {
-		newIRIdx = verifier.BuildIRIndex(in.NewIR)
-	}
-
 	commitChanged := in.PriorCommitSHA != "" && in.NewCommitSHA != "" && in.PriorCommitSHA != in.NewCommitSHA
 
 	sections := make([]models.DocumentSectionSnapshot, 0, len(in.NewSlots))
@@ -275,7 +269,7 @@ func MergeGeneratedWithLockedAndOrphans(in MergeGeneratedInput) MergeGeneratedRe
 
 		if hasPrior && prior.Ownership == models.OwnershipLocked && strings.TrimSpace(prior.Markdown) != "" {
 			// locked 章节字节级原样保留，绝不覆盖
-			needsReview := prior.NeedsDriftReview || commitChanged || hasEvidenceDrifted(in.PriorEvidences[sl.SlotID], newIRIdx)
+			needsReview := prior.NeedsDriftReview || commitChanged
 			sections = append(sections, models.DocumentSectionSnapshot{
 				SlotID:           sl.SlotID,
 				SectionOrder:     len(sections) + 1,
@@ -332,7 +326,7 @@ func MergeGeneratedWithLockedAndOrphans(in MergeGeneratedInput) MergeGeneratedRe
 			continue
 		}
 		if prior.Ownership == models.OwnershipLocked || prior.ManuallyEdited || prior.IsOrphan {
-			needsReview := prior.NeedsDriftReview || commitChanged || hasEvidenceDrifted(in.PriorEvidences[prior.SlotID], newIRIdx)
+			needsReview := prior.NeedsDriftReview || commitChanged
 			sections = append(sections, models.DocumentSectionSnapshot{
 				SlotID:           prior.SlotID,
 				SectionOrder:     len(sections) + 1,
@@ -359,22 +353,6 @@ func MergeGeneratedWithLockedAndOrphans(in MergeGeneratedInput) MergeGeneratedRe
 		SkippedLocked: skippedLocked,
 		OrphanSlotIDs: orphanSlotIDs,
 	}
-}
-
-func hasEvidenceDrifted(evidences []models.EvidenceAnchor, idx *verifier.IRIndex) bool {
-	if idx == nil || len(evidences) == 0 {
-		return false
-	}
-	for _, ev := range evidences {
-		fp, found := idx.LookupAnchorFingerprint(ev.SymbolKind, ev.FilePath, ev.FQSymbol)
-		if !found {
-			return true
-		}
-		if ev.ContentFingerprint != "" && fp != "" && fp != ev.ContentFingerprint {
-			return true
-		}
-	}
-	return false
 }
 
 // ─── RevisionService ───
@@ -1037,7 +1015,6 @@ func (s *RevisionService) RegenerateWithMerge(ctx context.Context, req Regenerat
 		PriorEvidences: priorEvidences,
 		PriorCommitSHA: priorCommitSHA,
 		NewCommitSHA:   req.CommitSHA,
-		NewIR:          req.IR,
 	})
 
 	source := req.Source
@@ -1051,7 +1028,7 @@ func (s *RevisionService) RegenerateWithMerge(ctx context.Context, req Regenerat
 
 	newRev, newEvs, err := s.verifyAndAppend(
 		ctx, doc, doc.CurrentRevisionNo, req.SnapshotID, req.CommitSHA, req.DocTypeRevision.ID,
-		req.IR, merged.Sections, merged.SectionInputs, priorEvRows, source, req.SourceRefID, summary, req.OperatorID,
+		req.RepoMap, merged.Sections, merged.SectionInputs, priorEvRows, source, req.SourceRefID, summary, req.OperatorID,
 	)
 	if err != nil {
 		return nil, err
@@ -1071,7 +1048,7 @@ func (s *RevisionService) verifyAndAppend(
 	snapshotID uint,
 	commitSHA string,
 	docTypeRevID uint,
-	providedIR *codeir.CodeIRBundle,
+	providedRepoMap *repomap.RepoMap,
 	sectionSnapshots []models.DocumentSectionSnapshot,
 	sectionInputs []verifier.SectionInput,
 	priorEvRows []models.SectionEvidence,
@@ -1089,21 +1066,11 @@ func (s *RevisionService) verifyAndAppend(
 		return nil, nil, err
 	}
 
-	irBundle := providedIR
-	var (
-		modCtx        *codeir.ModuleContextFacet
-		moduleDigests []codeir.ModuleDigestInput
-	)
-	if s.snapSvc != nil && snapshotID > 0 {
-		if snap, loc, loadedIR, lErr := s.snapSvc.LoadIRBundleBySnapshotID(ctx, snapshotID); lErr == nil {
-			if irBundle == nil {
-				irBundle = loadedIR
-			}
-			modCtx = s.snapSvc.LoadModuleContext(ctx, snap, loc)
-			if doc.Subdirectory == "" && s.moduleRepo != nil {
-				glossary, _ := s.snapSvc.ReadCachedGlossary(ctx, snap, loc)
-				moduleDigests, _ = buildModuleDigestsForRepo(ctx, s.moduleRepo, s.masterRepo, s.docRepo, doc.RepoID, doc.RefName, asset, glossary)
-			}
+	var repoRoot, scopeRoot string
+	if s.snapSvc != nil {
+		if rRoot, sRoot, ok := s.snapSvc.ResolveSandboxScope(doc.RepoID, doc.Subdirectory); ok {
+			repoRoot = rRoot
+			scopeRoot = sRoot
 		}
 	}
 
@@ -1121,9 +1088,9 @@ func (s *RevisionService) verifyAndAppend(
 
 	vRes := s.verifier.Verify(verifier.VerifyInput{
 		CommitSHA:         commitSHA,
-		IR:                irBundle,
-		ModuleContext:     modCtx,
-		ModuleDigests:     moduleDigests,
+		RepoMap:           providedRepoMap,
+		ScopeRoot:         scopeRoot,
+		RepoRoot:          repoRoot,
 		ActiveRefDocs:     activeRefSpecs,
 		HistoricalRefDocs: histRefSpecs,
 		Slots:             asset.Meta.Slots,

@@ -13,11 +13,10 @@ import (
 	"code-archdoc/handlers"
 	"code-archdoc/models"
 	agentoc "code-archdoc/pkg/agent/opencode"
-	"code-archdoc/pkg/codeir"
-	"code-archdoc/pkg/codeir/treesitter"
 	"code-archdoc/pkg/doctype"
 	"code-archdoc/pkg/llm"
 	"code-archdoc/pkg/publisher"
+	"code-archdoc/pkg/repomap"
 	"code-archdoc/services"
 	commonAudit "code-common/backend/audit"
 	commonServer "code-common/backend/server"
@@ -66,16 +65,11 @@ func main() {
 	// 3. 初始化异步操作审计引擎
 	commonAudit.Init(models.DB)
 
-	// 4. 初始化纯领域引擎（DocType 目录注册表 + Code IR FacetStore + Tree-Sitter 隔离提取器）
+	// 4. 初始化纯 Go 领域引擎（DocType 目录注册表 + ADR-11 无仓参考文档直连 LLM 客户端）
 	docTypeRegistry, err := doctype.NewRegistry(config.AppConfig.Storage.DocTypesDir())
 	if err != nil {
 		log.Fatalf("[%s] 初始化 DocType 注册表失败: %v", config.ServiceName, err)
 	}
-	facetStore, err := codeir.NewLocalFSFacetStore(config.AppConfig.Storage.IRCacheDir(), 0)
-	if err != nil {
-		log.Fatalf("[%s] 初始化 Code IR FacetStore 失败: %v", config.ServiceName, err)
-	}
-	irAggregator := codeir.NewAggregator(treesitter.DefaultExtractors()...)
 	llmUserAgent := config.AppConfig.LLM.EffectiveUserAgent()
 	llmClient := llm.NewClient().WithUserAgent(llmUserAgent)
 
@@ -152,8 +146,6 @@ func main() {
 
 	snapSvc := services.NewSnapshotService(
 		snapStore,
-		facetStore,
-		irAggregator,
 		services.DefaultGitSyncer{},
 		config.AppConfig.Storage.SandboxDir(),
 		config.AppConfig.Storage.MaxFileBytes,
@@ -170,10 +162,8 @@ func main() {
 		taskStore,
 		docStore,
 		govStore,
-		llmClient,
-		config.AppConfig.Scheduler.MaxLLMConcurrency,
-	).WithGovernance(leaseMgr, taskScheduler).
-		WithBatchBudgetLimit(config.AppConfig.Scheduler.MaxTokensPerBatch)
+		config.AppConfig.OpenCode.EffectiveMaxConcurrency(),
+	).WithGovernance(leaseMgr, taskScheduler)
 	publishSink, err := publisher.NewLocalFSPublishSink(config.AppConfig.Storage.EffectivePublishDir())
 	if err != nil {
 		log.Fatalf("[%s] 初始化发布目录 publish_dir 失败: %v", config.ServiceName, err)
@@ -182,7 +172,7 @@ func main() {
 		WithModuleContext(moduleStore).
 		WithReviewHooks(chatStore, reviewStore).
 		WithRefDocService(refDocSvc)
-	previewSvc := services.NewSourcePreviewService(docStore, masterStore, services.DefaultGitSyncer{}, irAggregator, config.AppConfig.Storage.SandboxDir()).
+	previewSvc := services.NewSourcePreviewService(docStore, masterStore, services.DefaultGitSyncer{}, config.AppConfig.Storage.SandboxDir()).
 		WithLeaseManager(leaseMgr).
 		WithSnapshotService(snapSvc)
 	driftSvc := services.NewDriftOrchestrator(
@@ -193,7 +183,6 @@ func main() {
 		driftStore,
 		rbacSvc,
 		genSvc,
-		irAggregator,
 		leaseMgr,
 		config.AppConfig.Storage.SandboxDir(),
 		config.AppConfig.Drift.PollIntervalMinutes,
@@ -212,9 +201,9 @@ func main() {
 		publishSvc,
 		driftSvc,
 	)
-	snapSvc.WithOnBaseExtracted(func(ctx context.Context, repoID uint, commitSHA string, tree *codeir.TreeFacet) {
-		if syncErr := moduleSvc.SyncModulesFromTree(ctx, repoID, commitSHA, tree); syncErr != nil {
-			log.Printf("[%s] 基础快照抽取后自动同步模块索引失败 (repo_id=%d): %v", config.ServiceName, repoID, syncErr)
+	snapSvc.WithOnBaseExtracted(func(ctx context.Context, repoID uint, commitSHA string, rm *repomap.RepoMap) {
+		if syncErr := moduleSvc.SyncModulesFromRepoMap(ctx, repoID, commitSHA, rm); syncErr != nil {
+			log.Printf("[%s] 基础快照构建后自动同步模块索引失败 (repo_id=%d): %v", config.ServiceName, repoID, syncErr)
 		}
 	})
 	genSvc.WithModuleGovernance(moduleStore, moduleSvc, rbacSvc).
@@ -287,10 +276,8 @@ func main() {
 
 	reaperSvc := services.NewResourceReaper(services.ReaperConfig{
 		SandboxDir:      config.AppConfig.Storage.SandboxDir(),
-		IRCacheDir:      config.AppConfig.Storage.IRCacheDir(),
 		PublishDir:      config.AppConfig.Storage.EffectivePublishDir(),
 		SandboxMaxBytes: config.AppConfig.Storage.SandboxMaxMB * 1024 * 1024,
-		IRCacheMaxBytes: config.AppConfig.Storage.IRCacheMaxMB * 1024 * 1024,
 		ReapInterval:    time.Duration(config.AppConfig.Storage.ReapIntervalMins) * time.Minute,
 	}, snapStore, govStore, leaseMgr, taskScheduler)
 	reaperSvc.Start(bgCtx)

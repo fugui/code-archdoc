@@ -409,7 +409,6 @@ func (s *DocTypeStore) UpsertFromDirectorySync(ctx context.Context, dt *DocType,
 			"is_active":       dt.IsActive,
 			"preferred_model": dt.PreferredModel,
 			"timeout_seconds": dt.TimeoutSeconds,
-			"ir_facets_json":  dt.IRFacetsJSON,
 			"updated_by":      dt.UpdatedBy,
 		}
 
@@ -547,8 +546,8 @@ func (s *SnapshotStore) UpsertSnapshot(ctx context.Context, snap *RepoSnapshot) 
 			{Name: "ir_schema_version"},
 		},
 		DoUpdates: clause.AssignmentColumns([]string{
-			"base_snapshot_id", "status", "effective_files", "skipped_files", "total_loc",
-			"glossary_path", "glossary_model", "stats_json", "last_accessed_at", "updated_at",
+			"status", "effective_files", "skipped_files", "total_loc",
+			"stats_json", "last_accessed_at", "updated_at",
 		}),
 	}).Create(snap).Error
 }
@@ -560,80 +559,6 @@ func (s *SnapshotStore) TouchSnapshotAccessed(ctx context.Context, snapshotID ui
 	return s.db.WithContext(ctx).Model(&RepoSnapshot{}).
 		Where("id = ?", snapshotID).
 		Update("last_accessed_at", accessedAt).Error
-}
-
-func (s *SnapshotStore) UpsertFacet(ctx context.Context, facet *CodeIRFacet) error {
-	return s.db.WithContext(ctx).Clauses(clause.OnConflict{
-		Columns: []clause.Column{
-			{Name: "snapshot_id"},
-			{Name: "facet_name"},
-		},
-		DoUpdates: clause.AssignmentColumns([]string{
-			"storage_path", "content_sha256", "item_count", "size_bytes",
-			"compressed_bytes", "summary_json", "last_accessed_at", "evicted_at", "updated_at",
-		}),
-	}).Create(facet).Error
-}
-
-func (s *SnapshotStore) ListFacetsBySnapshot(ctx context.Context, snapshotID uint) ([]CodeIRFacet, error) {
-	var facets []CodeIRFacet
-	if err := s.db.WithContext(ctx).
-		Where("snapshot_id = ?", snapshotID).
-		Order("facet_name ASC").
-		Find(&facets).Error; err != nil {
-		return nil, err
-	}
-	return facets, nil
-}
-
-func (s *SnapshotStore) TouchFacetAccess(ctx context.Context, facetIDs []uint, accessedAt time.Time) error {
-	if len(facetIDs) == 0 {
-		return nil
-	}
-	return s.db.WithContext(ctx).Model(&CodeIRFacet{}).
-		Where("id IN ?", facetIDs).
-		Update("last_accessed_at", accessedAt).Error
-}
-
-func (s *SnapshotStore) ListEvictableFacets(ctx context.Context, excludeSnapshotIDs []uint, limit int) ([]CodeIRFacet, error) {
-	q := s.db.WithContext(ctx).Model(&CodeIRFacet{}).Where("evicted_at IS NULL")
-	if len(excludeSnapshotIDs) > 0 {
-		q = q.Where("snapshot_id NOT IN ?", excludeSnapshotIDs)
-	}
-	if limit > 0 {
-		q = q.Limit(limit)
-	}
-	var facets []CodeIRFacet
-	if err := q.Order("last_accessed_at ASC").Find(&facets).Error; err != nil {
-		return nil, err
-	}
-	return facets, nil
-}
-
-func (s *SnapshotStore) MarkFacetEvicted(ctx context.Context, facetID uint, evictedAt time.Time) error {
-	return s.db.WithContext(ctx).Model(&CodeIRFacet{}).
-		Where("id = ?", facetID).
-		Update("evicted_at", evictedAt).Error
-}
-
-func (s *SnapshotStore) CountFacetStats(ctx context.Context) (activeCount int64, evictedCount int64, activeBytes int64, err error) {
-	if err = s.db.WithContext(ctx).Model(&CodeIRFacet{}).Where("evicted_at IS NULL").Count(&activeCount).Error; err != nil {
-		return 0, 0, 0, err
-	}
-	if err = s.db.WithContext(ctx).Model(&CodeIRFacet{}).Where("evicted_at IS NOT NULL").Count(&evictedCount).Error; err != nil {
-		return 0, 0, 0, err
-	}
-	type sumRow struct {
-		Total int64
-	}
-	var sr sumRow
-	if err = s.db.WithContext(ctx).Model(&CodeIRFacet{}).
-		Select("COALESCE(SUM(compressed_bytes), 0) AS total").
-		Where("evicted_at IS NULL").
-		Scan(&sr).Error; err != nil {
-		return 0, 0, 0, err
-	}
-	return activeCount, evictedCount, sr.Total, nil
 }
 
 func (s *SnapshotStore) ListPublishedSnapshotIDs(ctx context.Context) (map[uint]bool, error) {
