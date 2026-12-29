@@ -1,10 +1,10 @@
 # 代码设计文档反推 (`code-archdoc`) 工程实施路线图与 TDD 任务拆解总纲 (Roadmap)
 
 - **文档编号**：`01-roadmap.md`
-- **文档版本**：v1.8.0 (ADR-11 演进路线图：接续 M16，新增 M17 架构参考文档精修工作台（一期轻量方案）)
-- **编制日期**：2026-11-24
+- **文档版本**：v2.0.0 (采纳 ADR-15：新增 M19 Agent-First 一次性重构与 Code IR 精简作战卡)
+- **编制日期**：2026-12-29
 - **归属阶段**：阶段三：契约冻结与 TDD 里程碑任务分解 (`04-tasks`)
-- **上游基线**：[`docs/01-features/01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v0.11.0)、[`docs/02-design/01-system-architecture.md`](../02-design/01-system-architecture.md) (v1.3.0) ~ [`04-workbench-and-security.md`](../02-design/04-workbench-and-security.md) (v1.6.0) ~ [`05-database-schema.md`](../02-design/05-database-schema.md) (v1.5.0)、[`docs/03-api/01-http-api-contract.md`](../03-api/01-http-api-contract.md) (v1.8.0)、[`docs/03-api/02-data-model-and-dto-contract.md`](../03-api/02-data-model-and-dto-contract.md) (v1.7.0)、[`ADR-04`](../05-adr/04-module-scope-discovery-and-hierarchical-docs.md) ~ [`ADR-11`](../05-adr/11-ref-doc-refine-studio.md)
+- **上游基线**：[`docs/01-features/01-feature-matrix.md`](../01-features/01-feature-matrix.md) (v0.12.0)、[`docs/02-design/02-extraction-and-generation-engine.md`](../02-design/02-extraction-and-generation-engine.md) (v2.0.0)、[`03-doctype-drift-and-publishing.md`](../02-design/03-doctype-drift-and-publishing.md) (v2.0.0)、[`05-database-schema.md`](../02-design/05-database-schema.md) (v2.0.0)、[`docs/03-api/01-http-api-contract.md`](../03-api/01-http-api-contract.md) (v2.0.0)、[`docs/03-api/02-data-model-and-dto-contract.md`](../03-api/02-data-model-and-dto-contract.md) (v2.0.0)、[`ADR-04`](../05-adr/04-module-scope-discovery-and-hierarchical-docs.md) ~ [`ADR-15`](../05-adr/15-agent-first-generation-and-ir-simplification.md)
 
 ---
 
@@ -67,7 +67,9 @@ flowchart TB
 | **M14** | **ADR-08** | [`15-m14-dual-engine-doc-generation.md`](./15-m14-dual-engine-doc-generation.md) | `F-05`, `F-07`, `F-09`, `F-12`, `F-14`, `F-27`, `F-31`, `F-35` | `SC-02`, `SC-04`, `SC-09`, `SC-13`, `SC-18`, `SC-22` | **M14-A**：Native 超时零重试/0..10上限/三层流式看门狗/单文档 `scope_profile` 预算校准/三级合法 JSON 裁剪、`1 Task = 1 Scope × 1 DocType` 两阶段无竞态拆单与 `executeSingleSlotRetry` 全链路加固；<br>**M14-B**：零增表 3 列扩展+1 列扩容、`pkg/opencode/` 只读双模式桥接+进程组治理+8MB JSONL+`--session` 续跑、`opencodeSem` 编排与 `GET /api/engines`；<br>**M14-C**：前端引擎选择器、多文档拆单增量轮询监控队列、`TaskCenterPage` 筛选与 `opencode_model` 配置（`T-ADR08-01`~`16`） | ✅ 已完成 |
 | **M15** | **ADR-09** | [`16-m15-arch-tree-primary-view.md`](./16-m15-arch-tree-primary-view.md) | `F-01`, `F-26`, `F-36` | `SC-12`, `SC-23` | **M15-A**：`GetArchTree` 非功能模块去挂仓与功能模块三态（`bound`/`unbound`/`repo_inactive` + `ignored`/未扫描目录实时兜底、先剪枝后聚合、`ArchTreeSummaryVO`）及 `GET /api/repos?arch_binding=unbound_repo` 仓库级 MECE 判定（`T-ADR09-01`~`07`）；<br>**M15-B**：`archTreeUtils.ts` 纯函数单测与 `/arch-tree` 单一 4 列树形表格重构（受控展开、`module:${id}` Key、`--tree-depth` Token 样式、噪声裁剪与关键状态保留、`buildArchTreeMicroPills`）（`T-ADR09-08`~`11`）；<br>**M15-C**：`/repos` 收敛为「未关联代码仓」（默认 `unbound_repo` / `arch_binding=all` 写 URL、防筛选陷阱）、导航排序、`/overview` 分区 1 迁徙 `getArchTree`、Studio 安全来源返回与全仓门禁（`T-ADR09-12`） | ✅ 已完成 |
 | **M16** | **ADR-10** | [`17-m16-arch-reference-docs-and-context-injection.md`](./17-m16-arch-reference-docs-and-context-injection.md) | `F-37` | `SC-24` | **M16-A**：22 表（`ReferenceDoc`/`ReferenceDocBinding`）与 3 列扩展、`pkg/refdoc/` 纯领域切片/分级凭据门禁/单源 `EstimateTextTokens`、`CheckArchScopeWritePermission` + 归属单点写权防互锁 + 乐观锁原子落盘、`9` 新接口与 `GetArchTree` O(N) 计数（`T-ADR10-01`~`06`）；<br>**M16-B**：Native L0 KV Cache 前缀/非工具尾部 `<=1500T` 摘录/工具扩展、OpenCode v2 平级 `RefDir`+`EvalSymlinks`+`external_directory` 精确放行与 v1 `8000T` 内联、生成/Chat 注入与单槽位锁版、三重 Verifier 独立 `RefCitationsJSON` 与 `DeclaredTerms` 降级 `warning`（`T-ADR10-07`~`14`）；<br>**M16-C**：`refDocUtils.ts` 纯函数单测、`/arch-tree` 顶部与行内角标 + `RefDocDrawer`、`GenerateTaskModal` 预览与排除、`CanvasStudioPage` 独立引用溯源与全仓门禁（`T-ADR10-15`~`18`） | ✅ 已完成 |
-| **M17** | **ADR-11** | [`18-m17-ref-doc-refine-studio.md`](./18-m17-ref-doc-refine-studio.md) | `F-38` | `SC-25` | **M17-A**：零新表（复用 `archdoc_llm_usage_logs`）、`pkg/refdoc` 导出 `ParseTOC` 与叶包 `refine.go`（`nonce` 栅栏/行区间替换/大文档预算）、`RefDocService` 无状态 `/refine`（草稿动态 TOC + 只读 `ask` 防滥用 + `refresh_summary` 非破坏性提炼 + `ValidateAndParse`/`RunMermaidGate` 独立双检 + 豁免 `RunSymbolGate`）与 `/versions` & `/diff`（复用 `drift.ComputeUnifiedDiff`）（`T-ADR11-01`~`06`）；<br>**M17-B**：`refDocStudioUtils.ts` 纯函数（`__preamble__` 导言节 + 绝对行号映射）单测、独立 `/ref-docs/:docId/studio`（双模 + `StandaloneShell`）三栏精修台、`RefDocSplitEditor`、`RefDocConflictMergeModal`（409 草稿保留合并）、前滚恢复与 `RefDocDrawer` 入口（`T-ADR11-07`~`08`）；<br>**M17-C**：`refDocs.ts` 4 处既有契约对齐核验与全仓门禁收口（`T-ADR11-09`~`10`） | 📋 契约已冻结待实施 |
+| **M17** | **ADR-11** | [`18-m17-ref-doc-refine-studio.md`](./18-m17-ref-doc-refine-studio.md) | `F-38` | `SC-25` | **M17-A**：零新表（复用 `archdoc_llm_usage_logs`）、`pkg/refdoc` 导出 `ParseTOC` 与叶包 `refine.go`、`RefDocService` 无状态 `/refine` 与 `/versions` & `/diff`；<br>**M17-B**：`refDocStudioUtils.ts` 纯函数单测、独立 `/ref-docs/:docId/studio` 三栏精修台、`RefDocSplitEditor`、`RefDocConflictMergeModal` 与前滚恢复；<br>**M17-C**：`refDocs.ts` 契约对齐核验与全仓门禁收口 | ✅ 已完成 |
+| **M18** | **ADR-12** | [`19-m18-scope-doc-repos-and-refdoc-git-sync.md`](./19-m18-scope-doc-repos-and-refdoc-git-sync.md) | `ADR-12` Phase 1 | `ADR-12` 验收 | 多产品四级树作用域文档仓绑定与向上继承、`docs_only` 排除、双轨 CodeArts AES-256-GCM 凭据、`ReferenceDoc` Git 拉取同步与 `submit-mr` 闭环 | ✅ 已完成 |
+| **M19** | **ADR-15** | [`20-m19-agent-first-generation-and-ir-simplification.md`](./20-m19-agent-first-generation-and-ir-simplification.md) | `F-03`~`F-05`, `F-07`, `F-09`, `F-12`, `F-14`, `F-27`, `F-29`~`F-32`, `F-35`, `F-38`, `F-39` | `SC-02`, `SC-04`, `SC-09`, `SC-11`, `SC-15`~`SC-19`, `SC-22`, `SC-25`, `SC-26` | **Wave A (A1~A4)**：`DocType` v2 与 5 套内置模板及 v1→v2 升级、纯 Go `pkg/repomap/` 与强化 `.proto` 指纹、四级证据 `pkg/verifier/`（不可关闭全通道 Gate 4）、无 AST `pkg/drift/`（`git diff -U0` + `snippet_hash` + v2 `Spec Drift`）；<br>**Wave B (B1~B3)**：`pkg/agent/` 防腐层与单常驻 `opencode serve` 客户端（`location.directory`、`/model`、`/event` SSE、`prompt_msg_id` 对账、逐槽位严格去重、`2h`/`20m` 看门狗）、生成/刷新/Canvas Studio 统一收归 OpenCode 并移除全部业务配额、一次性清理 `archdoc_code_ir_facets`/CGO `treesitter`/`slice.go`/废弃 `pkg/llm/`；<br>**Wave C (C1~C2)**：极简前端重构、退役分片订阅指南、解除 `Makefile` 服务端 CGO 限制并全量通过 `CGO_ENABLED=0 make build-all` | 🚧 实施中 |
 
 ---
 
@@ -100,7 +102,8 @@ flowchart TB
 | **`F-35`** (ADR-08 单文档拆单、Native 加固与 OpenCode 双引擎) | ADR-08 | **M14** (`M14-A` + `M14-B` + `M14-C`) | `T-ADR08-01`~`16`（`pkg/llm` 3 项 + `pkg/opencode` Fake CLI 5 项 + 隔离库端到端 5 项 + 前端纯函数/构建 2 项 + 全局架构门禁 1 项）与 `SC-22` |
 | **`F-36`** (ADR-09 架构文档全景单树表与未关联代码仓收敛) | ADR-09 | **M15** (`M15-A` + `M15-B` + `M15-C`) | `T-ADR09-01`~`12`（隔离库后端树聚合/三态兜底/仓库级 MECE 7 项 + `node --test` 前端纯函数 4 项 + 全仓质量门禁 1 项）与 `SC-23` |
 | **`F-37`** (ADR-10 架构参考文档组织与双引擎上下文引用) | ADR-10 | **M16** (`M16-A` + `M16-B` + `M16-C`) | `T-ADR10-01`~`18`（`pkg/refdoc` + `pkg/llm` + `pkg/opencode` + `pkg/verifier` 纯 Go 6 项 + 隔离库 API/集成 8 项 + `node --test` 前端纯函数 1 项 + 全仓质量门禁 3 项）与 `SC-24` |
-| **`F-38`** (ADR-11 架构参考文档精修工作台一期轻量方案) | ADR-11 | **M17** (`M17-A` + `M17-B` + `M17-C`) | `T-ADR11-01`~`10`（`pkg/refdoc` 纯 Go 2 项 + 隔离库 API 4 项 + `node --test` 前端纯函数 2 项 + 契约对齐与全仓门禁 2 项）与 `SC-25` |
+| **`F-38`** (ADR-11 架构参考文档精修工作台一期轻量方案) | ADR-11 | **M17** (`M17-A` + `M17-B` + `M17-C`) | `T-ADR11-01`~`10` 与 `SC-25`（M19 移除 `full` 预算拒单） |
+| **`F-39`** (ADR-15 Agent-First 纯 OpenCode 与 Code IR 精简) | ADR-15 | **M19** (`Wave A` + `Wave B` + `Wave C`) | `AC-A1`~`AC-A4`、`AC-B1`~`AC-B3`、`AC-C1`~`AC-C2`、`SC-26` 与 `CGO_ENABLED=0 make build-all` |
 
 ---
 
@@ -111,7 +114,7 @@ flowchart TB
 1. **架构防腐零违规 (`make lint-arch`)**：
    - `pkg/*` 零导入 `models`/`services`/`handlers`/`gorm`/`gin`；
    - `pkg/` 与 `services/` 零直接访问全局 `models.DB`；
-   - `tree-sitter` CGO 依赖严格封闭于 `pkg/codeir/treesitter/`；
+   - 零 `tree-sitter` CGO 依赖（M19 Wave B3 清理后三入口全量纯 Go）；
    - 自有 GORM 模型全部返回 `archdoc_` 表前缀。
 2. **后端静态检查与物理隔离全量单测**：
    - `make test`（`go fmt` + `go vet` + 全部纯单测）零警告通过；
@@ -120,8 +123,8 @@ flowchart TB
    - `tsc --noEmit` 零错误、零 `any` 滥用；
    - `eslint` 零报错；
    - 样式严格使用 `--color-*` Token 与 `.code-archdoc-*` Flat BEM，亮/暗双主题完整适配，无静态内联 `style` 与硬编码颜色。
-4. **单二进制与端口卫生**：
-   - `make build`（`CGO_ENABLED=1`）成功产出内嵌前端静态资产的单二进制 `code-archdoc-server`；
+4. **纯 Go 静态单二进制与端口卫生**：
+   - `CGO_ENABLED=0 make build-all`（M19 完成后）成功产出 `code-archdoc-server`、`code-archdoc-cli`、`code-archdoc-mcp` 全部 3 个静态二进制；
    - 验证结束后立即清理测试二进制与所有占用 `:8100` / `:5182` 的后台进程。
 5. **W1 Exit Gate（波次硬隔离闸门）**：
    - 必须在 `M1`~`M4` 全部验收清单勾选完成，且端到端验证通过「`cpp_order_service` 夹具仓 → Git 同步 → C/C++/Proto Code IR → 5 类内置 `DocType` 生成 → Verifier 校验 → 手工直编与锁定 → 审批发布至 `publish_dir` → `code-bench` 符号链接浏览与深链回跳」完整纵向闭环后，方可启动 `M5`/`M6`。

@@ -19,16 +19,16 @@ docs/
 │   └── 02-docs-as-code-repo-spec.md       # [Draft/草案] 联邦三层代码仓拓扑、YAML Frontmatter 1.0、资产进仓红黑榜与 AGENTS.md 模板
 ├── 02-design/       # 系统技术架构 (SDD)：v1 五专篇系统架构与 v2 Git-first 演进蓝图
 │   ├── 01-system-architecture.md               # 【总览篇】双模拓扑、运行时五层架构、跨模块协同(D-01~D-04)与包分层防腐
-│   ├── 02-extraction-and-generation-engine.md  # 【核心引擎篇】Git 沙箱降噪、Code IR 多语言 SPI、L2 编排熔断、Verifier 与资源调度
-│   ├── 03-doctype-drift-and-publishing.md      # 【领域治理篇】DocType 目录 SSOT、章节锁定、publish_dir 落盘、双维漂移与质量度量
+│   ├── 02-extraction-and-generation-engine.md  # 【核心引擎篇】Git 沙箱降噪、纯 Go RepoMap、单常驻 OpenCode 引擎、四级证据 Verifier 与资源调度 (v2.0)
+│   ├── 03-doctype-drift-and-publishing.md      # 【领域治理篇】DocType v2 目录 SSOT、章节锁定、publish_dir 落盘、无 AST 双维漂移与质量度量 (v2.0)
 │   ├── 04-workbench-and-security.md            # 【应用与安全篇】Canvas Studio & RefDoc Studio 组件树、双轨/无状态精修协议、三层/归属 RBAC 与审计
-│   ├── 05-database-schema.md                   # 【数据模型篇】共享只读契约、全局 ER 图与 22 张 archdoc_* GORM 建模字典
+│   ├── 05-database-schema.md                   # 【数据模型篇】共享只读契约、全局 ER 图与 ADR-15 精简后的 archdoc_* GORM 建模字典 (v2.0)
 │   └── 06-v2-git-first-evolution-blueprint.md  # [Draft/草案] v2 Git-first 演进研判（复用不重写）、PG 三类职责收敛、多入口改造与分级矩阵
 ├── 03-api/          # 接口与数据契约：RESTful & SSE API 签名、JSONB Schema、仓储接口与 TS 类型字典
-│   ├── 01-http-api-contract.md            # 【API 契约】HTTP/SSE 接口字典（含 ADR-04 ~ ADR-11 增量，82 Endpoints）、RBAC 守卫、错误码与审计规范
-│   └── 02-data-model-and-dto-contract.md  # 【数据契约】22 表索引不变量、JSONB Schema、状态机、仓储接口与 TS 类型
+│   ├── 01-http-api-contract.md            # 【API 契约】HTTP/SSE 接口字典（含 ADR-04 ~ ADR-15 增量）、RBAC 守卫、错误码与审计规范 (v2.0)
+│   └── 02-data-model-and-dto-contract.md  # 【数据契约】物理表索引不变量、JSONB Schema、状态机、仓储接口与 TS 类型 (v2.0)
 ├── 04-tasks/        # TDD 实施规划与验收：Milestone 拆解、W1/W2 任务作战卡与自动化验收测试标准 (AC)
-│   ├── 01-roadmap.md                           # 【工程路线图】W1(M1~M4) + W2(M5~M6) + 交付(M7) + ADR-04(M8~M10) + ADR-05(M11) + ADR-06(M12) + ADR-07(M13) + ADR-08(M14) + ADR-09(M15) + ADR-10(M16) + ADR-11(M17) DAG 与质量门禁
+│   ├── 01-roadmap.md                           # 【工程路线图】W1(M1~M4) + W2(M5~M6) + 交付(M7) + ADR-04~ADR-15 (M8~M19) DAG 与质量门禁
 │   ├── 02-m1-domain-model-and-api.md           # 【M1 作战卡】D-04 gitsync 底座、16 张领域模型、安全沙箱与 RBAC 基础 API
 │   ├── 03-m2-codeir-doctype-and-generation.md  # 【M2 作战卡】Golden Sample、L1 C/C++/Proto IR、DocType 种子与 L2/Verifier 引擎
 │   ├── 04-m3-revision-publish-and-bench-sync.md # 【M3 作战卡】手工直编、锁定/孤立保护、原子发布导出与 code-bench D-01~D-03
@@ -46,7 +46,8 @@ docs/
 │   ├── 16-m15-arch-tree-primary-view.md                    # 【M15 作战卡】架构文档全景主视图树表化重构与未关联代码仓定位收敛 (ADR-09)
 │   ├── 17-m16-arch-reference-docs-and-context-injection.md # 【M16 作战卡】基于架构树层级的 Markdown 参考文档组织与双引擎上下文引用 (ADR-10)
 │   ├── 18-m17-ref-doc-refine-studio.md                     # 【M17 作战卡】架构参考文档精修工作台（一期轻量方案）(ADR-11)
-│   └── 19-m18-scope-doc-repos-and-refdoc-git-sync.md       # 【M18 作战卡】多产品四级树作用域文档仓、双轨 Git 凭据与 RefDoc 提 MR 闭环 (ADR-12)
+│   ├── 19-m18-scope-doc-repos-and-refdoc-git-sync.md       # 【M18 作战卡】多产品四级树作用域文档仓、双轨 Git 凭据与 RefDoc 提 MR 闭环 (ADR-12)
+│   └── 20-m19-agent-first-generation-and-ir-simplification.md # 【M19 作战卡】Agent-First 文档生成、单常驻 OpenCode 托管与 Code IR 精简 (ADR-15 Wave A/B/C)
 ├── 05-adr/          # 架构决策记录 (ADR)：重大技术选型与权衡记录 (Architecture Decision Records)
 │   ├── 01-microfrontend-and-table-prefix-isolation.md # ADR-01：微前端集成、共享库表前缀隔离与 TDD 测试策略
 │   ├── 02-cpp-parser-and-code-ir-storage.md           # ADR-02：C/C++ tree-sitter 容错解析与 Code IR 压缩分片存储选型
