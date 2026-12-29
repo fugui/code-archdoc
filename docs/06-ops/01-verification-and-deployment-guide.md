@@ -10,31 +10,28 @@
 
 ## 1. 构建环境与单二进制编译 (`CGO_ENABLED=0`)
 
-`code-archdoc` 通过官方 Go CGO 绑定静态内嵌 `tree-sitter`（C/C++/Java/Python 语法树解析器），并通过 `//go:embed all:frontend/dist` 将 React 微前端静态资产打包进单一可执行文件 `code-archdoc-server`。
+`code-archdoc` 已按 ADR-15 全面收敛为纯 Go（`CGO_ENABLED=0`，零 `tree-sitter` CGO 依赖），并通过 `//go:embed all:frontend/dist` 将 React 微前端静态资产打包进单一可执行文件 `code-archdoc-server`。
 
 ### 1.1 Linux 构建环境前置依赖
 
 | 依赖项 | 最低版本要求 | 用途说明 |
 | :--- | :--- | :--- |
-| **Go** | `>= 1.23` | 后端与 CGO 编译 |
+| **Go** | `>= 1.23` | 后端与纯 Go 静态编译 |
 | **CGO 依赖** | 无（纯 Go `CGO_ENABLED=0`） | ADR-15 已移除 `tree-sitter` CGO 依赖，三入口全部支持纯 Go 静态构建 |
 | **Node.js / npm** | Node `>= 20` | 构建微前端 `frontend/dist` 与 `remoteEntry.js` |
 | **Git & SSH Client** | Git `>= 2.25` | 运行时只读沙箱克隆与 `git ls-remote` 远端巡检 |
-| **PostgreSQL** | `>= 14` | 与 `code-bench` 共享实例（16 张自有表统一 `archdoc_` 前缀） |
+| **PostgreSQL** | `>= 14` | 与 `code-bench` 共享实例（23 张自有表统一 `archdoc_` 前缀） |
 
 ### 1.2 编译与打包命令
 
 ```bash
-# 1. 校验 CGO 与本机 C 编译器就绪
-make check-cgo
+# 1. 执行架构防腐门禁与全量打包（前端 Vite Federation 构建 + CGO_ENABLED=0 纯 Go 静态构建）
+make lint-arch && make build-all
 
-# 2. 执行完整打包（前端 Vite Federation 构建 + CGO_ENABLED=0 三入口纯 Go 静态构建）
-make build
-
-# 3. 验证单二进制产出（零外部 CLI 依赖，仅依赖运行时 git 与共享 PG）
+# 2. 验证单二进制产出（Server / CLI / MCP 均零 CGO，运行时依赖 git 与共享 PG）
 ./code-archdoc-server -h
 
-# 4. 清理临时构建产物
+# 3. 清理临时构建产物
 make clean
 ```
 
@@ -62,7 +59,6 @@ make clean
 | **`storage`** | `data_dir` | `/var/lib/code-archdoc` | 统一承载 `sandbox_dir/`、`sandbox_views/`、`doc_types/`、`publish_dir/`；建议挂载独立大容量 SSD 分区 |
 | **`storage`** | `publish_dir` | `""`（默认 `<data_dir>/publish_dir`） | 仅落盘已审批定稿 Markdown；`.staging/` 位于其内部以保证同文件系统原子 `rename` |
 | **`storage`** | `sandbox_max_mb` | `20480`（20 GB） | 超出阈值自动触发受活跃租约保护的 LRU 回收，绝不删除运行中任务的工作区 |
-| **`storage`** | `ir_cache_max_mb` | `10240`（10 GB） | 压缩分片 `.json.gz` 缓存上限；已发布文档引用快照享有更高保留优先级 |
 | **`storage`** | `max_file_bytes` | `1048576`（1 MB） | L1 降噪单文件体积上限，自动跳过超大生成文件与二进制 |
 | **`storage`** | `reap_interval_mins` | `10` | 后台配额巡检周期（分钟） |
 | **`scheduler`** | `max_llm_concurrency` | `8` | 全局 LLM 并发信号量上限，按内网推理集群算力调整（推荐 `6~16`） |
@@ -150,20 +146,18 @@ ps -ef | grep -E 'code-archdoc-server|git' | grep -v grep || echo "no orphan pro
 
 | 目录 / 存储 | 路径 | 备份优先级 | 说明与恢复策略 |
 | :--- | :--- | :---: | :--- |
-| **PostgreSQL 数据库** | 共享实例 `archdoc_*` 18 张表 | **P0 每日必备** | 存放文档、不可变修订历史、证据锚点、漂移记录、Chat 精修历史、质量度量与模型池配置 |
+| **PostgreSQL 数据库** | 共享实例 `archdoc_*` 23 张表 | **P0 每日必备** | 存放文档、不可变修订历史、证据锚点、漂移记录、Chat 精修历史、质量度量与模型池配置 |
 | **DocType 唯一事实源** | `<data_dir>/doc_types/` | **P0 每日必备** | 所有自定义与内置 `DocType` 的 `meta.json`/`template.md`/Prompt 文件（数据库仅存索引与快照） |
 | **已发布静态产物** | `<publish_dir>/` | **P2 可选** | 源数据在 PG 中，可对已审批文档重新触发发布重建 |
-| **Code IR 缓存** | `<ir_cache>/` | **无需备份** | 确定性静态抽取缓存，缺失时自动按 `commit_sha` 重抽 |
-| **Git 沙箱工作区** | `<sandbox_dir>/` | **无需备份** | 只读临时克隆目录，受 LRU 配额自动治理，缺失时按需重拉 |
+| **Git 沙箱与只读视图** | `<sandbox_dir>/`、`sandbox_views/` | **无需备份** | 只读临时克隆与子模块无 `.git` 导出视图，受 LRU 配额自动治理，缺失时按需重拉 |
 
 ### 5.2 常见故障排查手册 (Troubleshooting)
 
 | 故障现象 | 常见原因 | 排查与处置步骤 |
 | :--- | :--- | :--- |
-| **`make build` 报 `CGO Check Failed`** | 未开启 `CGO_ENABLED=1` 或缺少 `gcc`/`cc` | 安装 `build-essential` / `gcc`，执行 `CGO_ENABLED=1 make build` |
 | **触发生成或精修提示无可用默认模型** | 模型池为空或默认模型已停用 / 指定模型名称不存在 | 管理员进入「模块治理 → LLM 模型配置」新增或启用模型并手动「设为默认」 |
 | **Git 同步 30 秒内报鉴权失败** | 宿主机运行用户缺少只读 SSH Key 或 `known_hosts` 未信任 | 切换至服务运行用户执行 `ssh -T -o BatchMode=yes git@<host>` 验证免密连通性 |
-| **任务立即失败 `TOKEN_BUDGET_EXCEEDED`** | 仓库有效文件数或预估 Token 超过 `max_tokens_per_task`/`max_files_per_task` | 查看任务详情 `budget_advice` 裁剪建议：添加 `.archdocignore`、拆分 Monorepo 子目录或由管理员调大预算 |
+| **任务超时或无进展中断** | 单任务达到 `opencode.timeout_seconds`（默认 7200s）或 `idle_timeout_seconds`（默认 1200s） | 检查内网模型服务吞吐与任务 SSE 实时日志，已完成槽位已落盘，可直接重试未完成槽位 |
 | **点击发布返回 `422 VERIFIER_BLOCKED`** | 草稿命中 Verifier 明文凭据/高熵密钥阻断规则 | 在 Canvas Studio 顶部 Verifier 告警条定位具体章节，手工直编移除明文凭据后重新保存并发布 |
 | **`code-bench` 文档树看不到 `archdoc` 目录** | 1) 尚无已发布文档（空目录被隐藏）；2) 符号链接损坏或权限不足 | 确认至少有 1 篇 `Approved` 文档已发布；检查 `ls -la <docs.path>/archdoc` 及目录 `0755` 读权限 |
 | **门户加载 `archdoc` 白屏或 `401`** | `JWT_SECRET` 与 `code-bench` 不一致，或 `gateways.archdoc.url` 不可达 | 核对两端 `jwt_secret` 完全一致；执行 `curl http://127.0.0.1:8100/api/health` 确认后端存活 |

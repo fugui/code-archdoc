@@ -88,7 +88,9 @@ export interface ChatRefineThreadPanelProps {
 
 const STAGE_LABELS: Record<ChatRefineStageName, string> = {
   planning: '正在制定跨章节修订计划…',
+  refining: '正在探索源码并精修章节…',
   refining_slot: '正在阅读上下文并推演答复…',
+  answering: '正在探索源码并整理只读答复…',
   drafting_diff: '正在结构化重构修订正文…',
   verifying: '正在执行四重证据校验…',
 };

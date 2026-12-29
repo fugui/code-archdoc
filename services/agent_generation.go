@@ -872,10 +872,25 @@ func (o *GenerationOrchestrator) executeIncrementalRefreshWithAgentRunner(
 
 	if runErr != nil && statusStr == "canceled" {
 		o.markTaskCanceled(dbCtx, taskID, models.TaskStatusGenerating)
+		o.EventHub().Publish(TaskEventVO{TaskID: taskID, Type: "interrupted", Summary: "增量刷新已中断", Timestamp: time.Now()})
+		return
+	}
+	if len(promptSlots) > 0 && (docRes == nil || len(docRes.Slots) == 0) {
+		failCode := errCode
+		failMsg := ""
+		if runErr != nil {
+			failMsg = runErr.Error()
+		} else {
+			failCode = "ALL_SLOTS_FAILED"
+			failMsg = "所有待刷新章节槽位均未生成成功，请重试"
+		}
+		o.markTaskFailed(dbCtx, taskID, models.TaskStatusGenerating, failCode, failMsg)
+		o.EventHub().Publish(TaskEventVO{TaskID: taskID, Type: "failed", Summary: failMsg, Timestamp: time.Now()})
 		return
 	}
 	if runErr != nil && (docRes == nil || len(docRes.Slots) == 0) {
 		o.markTaskFailed(dbCtx, taskID, models.TaskStatusGenerating, errCode, runErr.Error())
+		o.EventHub().Publish(TaskEventVO{TaskID: taskID, Type: "failed", Summary: runErr.Error(), Timestamp: time.Now()})
 		return
 	}
 
@@ -896,11 +911,13 @@ func (o *GenerationOrchestrator) executeIncrementalRefreshWithAgentRunner(
 		models.RevSourceIncrementalRefresh, targetSet, driftedLockedSlots, operatorID,
 	); pErr != nil {
 		o.markTaskFailed(dbCtx, taskID, models.TaskStatusVerifying, "PERSIST_FAILED", pErr.Error())
+		o.EventHub().Publish(TaskEventVO{TaskID: taskID, Type: "failed", Summary: pErr.Error(), Timestamp: time.Now()})
 		return
 	}
 
 	if runErr != nil {
 		o.markTaskFailed(dbCtx, taskID, models.TaskStatusVerifying, errCode, runErr.Error())
+		o.EventHub().Publish(TaskEventVO{TaskID: taskID, Type: "failed", Summary: runErr.Error(), Timestamp: time.Now()})
 		return
 	}
 

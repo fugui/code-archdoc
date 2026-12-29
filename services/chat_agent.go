@@ -158,13 +158,28 @@ func (s *ChatService) executeRefineStreamWithAgentRunner(
 	idleTimeout := time.Duration(config.AppConfig.OpenCode.EffectiveIdleTimeoutSeconds()) * time.Second
 	started := time.Now()
 
-	stageName := "refining"
-	if prep.Mode == models.ChatModeAsk {
-		stageName = "answering"
+	// 初始化 Gate 4 凭据脱敏扫描器（含跨 SSE 分片滑动窗口检测，强制不可关闭）
+	redactor := s.redactor
+	if redactor == nil {
+		redactor = security.NewSecretRedactor()
 	}
-	_ = safeEmit("stage", map[string]any{"stage": stageName})
+	streamScanner := verifier.NewStreamSecretScanner(redactor)
+	var (
+		streamBlocked  bool
+		streamFindings []verifier.SecretFinding
+		toolRound      int
+		emittedDelta   bool
+	)
 
-	emittedDelta := false
+	stagePayload := map[string]any{"stage": "refining_slot"}
+	if prep.TargetSlot.SlotID != "" {
+		stagePayload["slot_id"] = prep.TargetSlot.SlotID
+	}
+	if prep.Mode == models.ChatModeAsk {
+		stagePayload["stage"] = "answering"
+	}
+	_ = safeEmit("stage", stagePayload)
+
 	turnRes, turnErr := s.agentRunner.SendChatTurn(ctx, agent.ChatTurnRequest{
 		SessionID:               reuseID,
 		InstanceGen:             reuseGen,
@@ -179,18 +194,53 @@ func (s *ChatService) executeRefineStreamWithAgentRunner(
 	}, func(ev agent.AgentEvent) {
 		switch ev.Type {
 		case "delta":
-			// Ask 只读模式实时透传自然语言增量；Revise 写模式在解析 JSON 后仅输出人类可读 reply，避免向聊天气泡泄露 JSON
-			if prep.Mode == models.ChatModeAsk && ev.DeltaText != "" {
+			// Ask 只读模式实时透传自然语言增量；经 StreamSecretScanner 跨分片扫描，命中即中断并禁止外泄
+			if prep.Mode == models.ChatModeAsk && ev.DeltaText != "" && !streamBlocked {
+				if findings := streamScanner.Feed(ev.DeltaText); len(findings) > 0 {
+					streamBlocked = true
+					streamFindings = append(streamFindings, findings...)
+					if ev.SessionID != "" {
+						_ = s.agentRunner.Interrupt(ctx, ev.SessionID)
+					}
+					return
+				}
 				emittedDelta = true
 				_ = safeEmit("delta", map[string]any{"text": ev.DeltaText})
 			}
 		case "tool":
-			_ = safeEmit("tool_call", map[string]any{"tool": ev.ToolName, "summary": ev.Summary})
+			toolRound++
+			_ = safeEmit("tool_call", map[string]any{
+				"round":       toolRound,
+				"tool_name":   ev.ToolName,
+				"summary":     ev.Summary,
+				"is_error":    false,
+				"duration_ms": 0,
+			})
 		}
 	})
 
+	if prep.Mode == models.ChatModeAsk && !streamBlocked {
+		if findings := streamScanner.Flush(); len(findings) > 0 {
+			streamBlocked = true
+			streamFindings = append(streamFindings, findings...)
+		}
+	}
+
 	latencyMs := time.Since(started).Milliseconds()
+	if streamBlocked && turnErr == nil {
+		turnErr = agent.ErrSecretBlocked
+	}
 	s.recordChatAgentUsage(ctx, prep, runAttemptID, modelRef.Label, turnRes, latencyMs, turnErr)
+
+	if streamBlocked {
+		s.cleanupAbortedRefine(prep, "VERIFIER_BLOCKED")
+		_ = safeEmit("error", map[string]any{
+			"code":     "VERIFIER_BLOCKED",
+			"message":  "流式输出命中 Gate 4 明文凭据硬阻断，已拦截展示与落库",
+			"findings": streamFindings,
+		})
+		return
+	}
 
 	if turnErr != nil {
 		code := "AGENT_RUN_FAILED"
@@ -200,7 +250,7 @@ func (s *ChatService) executeRefineStreamWithAgentRunner(
 			code = "CLIENT_DISCONNECTED"
 		}
 		s.cleanupAbortedRefine(prep, code)
-		_ = safeEmit("error", map[string]any{"code": code, "error": turnErr.Error()})
+		_ = safeEmit("error", map[string]any{"code": code, "message": turnErr.Error()})
 		return
 	}
 
@@ -213,15 +263,11 @@ func (s *ChatService) executeRefineStreamWithAgentRunner(
 	})
 
 	// Gate 4 全通道硬扫描（Ask 回答与未采纳提案均强制不可关闭）
-	redactor := s.redactor
-	if redactor == nil {
-		redactor = security.NewSecretRedactor()
-	}
 	if findings := verifier.ScanChannelText(redactor, "chat_answer", turnRes.AnswerText); len(findings) > 0 {
 		s.cleanupAbortedRefine(prep, "VERIFIER_BLOCKED")
 		_ = safeEmit("error", map[string]any{
 			"code":     "VERIFIER_BLOCKED",
-			"error":    "助手输出命中 Gate 4 明文凭据硬阻断，已拦截落库与展示",
+			"message":  "助手输出命中 Gate 4 明文凭据硬阻断，已拦截落库与展示",
 			"findings": findings,
 		})
 		return
@@ -238,11 +284,15 @@ func (s *ChatService) executeRefineStreamWithAgentRunner(
 		prep.AssistantMsg.ProposalStatus = models.ProposalStatusNone
 		_ = s.chatRepo.UpdateMessage(ctx, prep.AssistantMsg)
 		_ = safeEmit("done", map[string]any{
-			"message_id":       prep.AssistantMsg.ID,
-			"agent_session_id": turnRes.SessionID,
-			"prompt_msg_id":    turnRes.PromptMsgID,
-			"reused_session":   decision.ReuseSession && !turnRes.RebuiltSession,
-			"rebuilt_session":  turnRes.RebuiltSession || !decision.ReuseSession,
+			"message_id":           prep.AssistantMsg.ID,
+			"prompt_tokens":        turnRes.Usage.PromptTokens,
+			"cached_prompt_tokens": turnRes.Usage.CachedPromptTokens,
+			"completion_tokens":    turnRes.Usage.CompletionTokens,
+			"latency_ms":           latencyMs,
+			"agent_session_id":     turnRes.SessionID,
+			"prompt_msg_id":        turnRes.PromptMsgID,
+			"reused_session":       decision.ReuseSession && !turnRes.RebuiltSession,
+			"rebuilt_session":      turnRes.RebuiltSession || !decision.ReuseSession,
 		})
 		return
 	}
@@ -256,9 +306,10 @@ func (s *ChatService) executeRefineStreamWithAgentRunner(
 		}
 		if prep.ScopeType == models.ChatScopeReviewBatch || prep.ScopeType == models.ChatScopeGlobal {
 			_ = safeEmit("plan", map[string]any{
-				"intent":  "advisory_locked_only",
-				"summary": advisory,
-				"slots":   []any{},
+				"intent":               "advisory_locked_only",
+				"summary":              advisory,
+				"target_slots":         []any{},
+				"skipped_locked_slots": []any{},
 			})
 		}
 		if advisory != "" {
@@ -457,9 +508,10 @@ func (s *ChatService) executeRefineStreamWithAgentRunner(
 		}
 		if prep.ScopeType == models.ChatScopeReviewBatch || prep.ScopeType == models.ChatScopeGlobal {
 			_ = safeEmit("plan", map[string]any{
-				"intent":  "advisory_locked_only",
-				"summary": advisory,
-				"slots":   []any{},
+				"intent":               "advisory_locked_only",
+				"summary":              advisory,
+				"target_slots":         []any{},
+				"skipped_locked_slots": []any{},
 			})
 		}
 		_ = safeEmit("delta", map[string]any{"text": advisory})
@@ -469,12 +521,16 @@ func (s *ChatService) executeRefineStreamWithAgentRunner(
 	}
 
 	_ = safeEmit("done", map[string]any{
-		"message_id":       prep.AssistantMsg.ID,
-		"agent_session_id": turnRes.SessionID,
-		"prompt_msg_id":    turnRes.PromptMsgID,
-		"reused_session":   decision.ReuseSession && !turnRes.RebuiltSession,
-		"rebuilt_session":  turnRes.RebuiltSession || !decision.ReuseSession,
-		"proposal_items":   createdItems,
+		"message_id":           prep.AssistantMsg.ID,
+		"prompt_tokens":        turnRes.Usage.PromptTokens,
+		"cached_prompt_tokens": turnRes.Usage.CachedPromptTokens,
+		"completion_tokens":    turnRes.Usage.CompletionTokens,
+		"latency_ms":           latencyMs,
+		"agent_session_id":     turnRes.SessionID,
+		"prompt_msg_id":        turnRes.PromptMsgID,
+		"reused_session":       decision.ReuseSession && !turnRes.RebuiltSession,
+		"rebuilt_session":      turnRes.RebuiltSession || !decision.ReuseSession,
+		"proposal_items":       createdItems,
 	})
 }
 

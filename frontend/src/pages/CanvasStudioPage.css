@@ -699,6 +699,31 @@
   color: var(--color-primary);
 }
 
+/* ── 章节底部审阅验收清单（ADR-15 D-4） ── */
+.code-archdoc-acceptance-bar {
+  padding: 0.65rem 1.15rem;
+  border-top: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.code-archdoc-acceptance-bar--compact {
+  padding: 0.45rem 0.65rem;
+  margin-bottom: 0.5rem;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.code-archdoc-acceptance-list {
+  margin: 0;
+  padding-left: 1.2rem;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+}
+
 /* ── 章节底部源码证据标签栏 ── */
 .code-archdoc-evidence-bar {
   padding: 0.7rem 1.15rem;

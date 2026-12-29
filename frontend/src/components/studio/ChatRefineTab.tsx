@@ -208,14 +208,15 @@ export const ChatRefineTab: React.FC<ChatRefineTabProps> = ({
                   stageIndex: ev.data.index,
                   stageTotal: ev.data.total,
                 };
-              case 'tool_call':
+              case 'tool_call': {
+                const toolName = ev.data.tool_name || 'read';
+                const roundPrefix = ev.data.round ? `R${ev.data.round} · ` : '';
+                const summaryPart = ev.data.summary ? ` (${ev.data.summary})` : '';
                 return {
                   ...prev,
-                  toolSteps: [
-                    ...prev.toolSteps,
-                    `R${ev.data.round} · ${ev.data.tool_name} (${ev.data.summary})`,
-                  ],
+                  toolSteps: [...prev.toolSteps, `${roundPrefix}${toolName}${summaryPart}`],
                 };
+              }
               case 'delta':
                 return {
                   ...prev,
@@ -242,12 +243,17 @@ export const ChatRefineTab: React.FC<ChatRefineTabProps> = ({
                   ...prev,
                   verifierPreview: ev.data,
                 };
-              case 'done':
+              case 'done': {
                 setActiveSessionId(prev.sessionId);
+                const pt = typeof ev.data.prompt_tokens === 'number' ? ev.data.prompt_tokens : 0;
+                const ct =
+                  typeof ev.data.completion_tokens === 'number' ? ev.data.completion_tokens : 0;
+                const ms = typeof ev.data.latency_ms === 'number' ? ev.data.latency_ms : 0;
                 return {
                   ...prev,
-                  usageSummary: `输入 ${ev.data.prompt_tokens} · 输出 ${ev.data.completion_tokens} tokens · ${ev.data.latency_ms}ms`,
+                  usageSummary: `输入 ${pt} · 输出 ${ct} tokens · ${ms}ms`,
                 };
+              }
               case 'error':
                 showToast(ev.data.message || '请求执行失败', 'error');
                 return prev;

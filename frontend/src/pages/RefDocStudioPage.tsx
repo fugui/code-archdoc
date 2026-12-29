@@ -491,11 +491,7 @@ export const RefDocStudioPage: React.FC = () => {
       }
     } catch (err: unknown) {
       const f = formatApiError(err, 'AI 精修请求失败');
-      if (f.code === 'TOKEN_BUDGET_EXCEEDED') {
-        setRefineBudgetHint(f.message);
-      } else {
-        setRefineError(`${f.title}：${f.message}`);
-      }
+      setRefineError(`${f.title}：${f.message}`);
     } finally {
       setRefining(false);
     }

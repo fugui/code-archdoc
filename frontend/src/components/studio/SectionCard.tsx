@@ -319,6 +319,21 @@ export const SectionCard: React.FC<SectionCardProps> = ({
         )}
       </div>
 
+      {/* 审阅验收清单（ADR-15 D-4：自由文本核对项，由人工审阅确认，不伪造自动通过） */}
+      {section.acceptance_criteria && section.acceptance_criteria.length > 0 && (
+        <div className="code-archdoc-acceptance-bar">
+          <span className="code-archdoc-evidence-bar-label">
+            <Check size={13} />
+            <span>审阅核对清单 ({section.acceptance_criteria.length})</span>
+          </span>
+          <ul className="code-archdoc-acceptance-list">
+            {section.acceptance_criteria.map((item, idx) => (
+              <li key={idx}>{item}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {/* 章节证据锚点标签栏（ADR-15 四级证据分级展示） */}
       {section.evidences && section.evidences.length > 0 && (
         <div className="code-archdoc-evidence-bar">

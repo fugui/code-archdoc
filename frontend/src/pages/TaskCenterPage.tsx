@@ -556,17 +556,6 @@ export const TaskCenterPage: React.FC = () => {
             <option value="batch">批量分层编排</option>
           </select>
 
-          <select
-            className="code-select code-archdoc-task-select"
-            value={filterState.engine}
-            onChange={(e) => updateFilter({ engine: e.target.value as TaskEngineFilter })}
-            aria-label="按生成引擎筛选"
-          >
-            <option value="">全部引擎</option>
-            <option value="native">Native 内置引擎</option>
-            <option value="opencode">OpenCode 深度探索</option>
-          </select>
-
           <label className="code-archdoc-task-toggle">
             <input
               type="checkbox"
@@ -666,12 +655,8 @@ export const TaskCenterPage: React.FC = () => {
                               <span className="code-badge code-badge--muted">
                                 {taskKindLabel(task.task_kind)}
                               </span>
-                              <span
-                                className={`code-archdoc-engine-badge code-archdoc-engine-badge--${
-                                  task.engine === 'opencode' ? 'opencode' : 'native'
-                                }`}
-                              >
-                                {formatEngineLabel(task.engine)}
+                              <span className="code-archdoc-engine-badge code-archdoc-engine-badge--opencode">
+                                {formatEngineLabel(task.engine || 'opencode')}
                               </span>
                             </div>
                             {task.parent_task_id && (

@@ -173,13 +173,18 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
   const [liveEvents, setLiveEvents] = useState<TaskEventVO[]>([]);
 
   const monitoringTaskId = taskDetail?.id ?? null;
-  const monitoringIsActive = Boolean(taskDetail && !TERMINAL_STATUSES.has(taskDetail.status));
+  const subscribedTaskIdRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!open || !monitoringTaskId) {
+      subscribedTaskIdRef.current = null;
       setLiveEvents([]);
       return;
     }
+    if (subscribedTaskIdRef.current === monitoringTaskId) {
+      return;
+    }
+    subscribedTaskIdRef.current = monitoringTaskId;
     const ctrl = new AbortController();
     setLiveEvents([]);
     void streamTaskEvents({
@@ -201,8 +206,9 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
     });
     return () => {
       ctrl.abort();
+      subscribedTaskIdRef.current = null;
     };
-  }, [open, monitoringTaskId, monitoringIsActive]);
+  }, [open, monitoringTaskId]);
 
   // 单仓活动分支状态（允许在配置态内直接切换，切换后立即更新后续提交入参）
   const [activeBranch, setActiveBranch] = useState<string>(scope?.branch || 'master');
@@ -1091,12 +1097,8 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
             <div className="code-archdoc-progress-block">
               <div className="code-archdoc-progress-header">
                 <div className="flex-center gap-sm">
-                  <span
-                    className={`code-archdoc-engine-badge code-archdoc-engine-badge--${
-                      splitTasks[0]?.engine === 'opencode' ? 'opencode' : 'native'
-                    }`}
-                  >
-                    {formatEngineLabel(splitTasks[0]?.engine)}
+                  <span className="code-archdoc-engine-badge code-archdoc-engine-badge--opencode">
+                    {formatEngineLabel(splitTasks[0]?.engine || 'opencode')}
                   </span>
                   <span className="text-secondary">
                     已完成 {splitSummary.readyCount}/{splitSummary.total} 篇
@@ -1249,11 +1251,11 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
             </div>
 
             {liveEvents.length > 0 && (
-              <div className="code-archdoc-refdoc-snapshot-bar" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '4px' }}>
+              <div className="code-archdoc-sse-panel">
                 <span className="text-secondary">实时执行流（OpenCode SSE，最近 {liveEvents.length} 条）：</span>
-                <div style={{ maxHeight: '140px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                <div className="code-archdoc-sse-list">
                   {liveEvents.map((ev, i) => (
-                    <div key={`${ev.timestamp}-${i}`} className="code-archdoc-mono" style={{ fontSize: '12px' }}>
+                    <div key={`${ev.timestamp}-${i}`} className="code-archdoc-mono code-archdoc-sse-row">
                       <span className="code-badge code-badge--muted">{ev.type}</span>{' '}
                       {ev.tool_name ? `[${ev.tool_name}] ` : ''}
                       {ev.slot_id ? `(${ev.slot_id}) ` : ''}
@@ -1338,12 +1340,8 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
                           <td>
                             <div className="code-archdoc-split-row-title">
                               <code className="code-archdoc-mono">#{child.id}</code>
-                              <span
-                                className={`code-archdoc-engine-badge code-archdoc-engine-badge--${
-                                  child.engine === 'opencode' ? 'opencode' : 'native'
-                                }`}
-                              >
-                                {formatEngineLabel(child.engine)}
+                              <span className="code-archdoc-engine-badge code-archdoc-engine-badge--opencode">
+                                {formatEngineLabel(child.engine || 'opencode')}
                               </span>
                             </div>
                           </td>

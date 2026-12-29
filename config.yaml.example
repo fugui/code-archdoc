@@ -22,7 +22,7 @@ database:
   port: 5432
   user: "postgres"
   password: "YOUR_POSTGRES_PASSWORD"    # 生产环境建议使用最小权限专用账户并通过受控配置/密钥中心注入
-  dbname: "code_shield"                 # 与平台共享的核心数据库名（自有 18 张表统一加 archdoc_ 前缀防冲突）
+  dbname: "code_shield"                 # 与平台共享的核心数据库名（自有 23 张表统一加 archdoc_ 前缀防冲突）
   sslmode: "disable"                    # 生产环境建议开启 require / verify-full
   timezone: "Asia/Shanghai"
   max_open_conns: 30                    # 生产推荐 30~50（控制总连接数保护共享 PG）
@@ -52,10 +52,9 @@ auth:
 
 # ── 本地受控存储与磁盘配额治理配置 ──
 storage:
-  data_dir: "./data"                    # 统一根数据目录（生产推荐 /var/lib/code-archdoc，自动划分 sandbox_dir/ ir_cache/ doc_types/ publish_dir/）
+  data_dir: "./data"                    # 统一根数据目录（生产推荐 /var/lib/code-archdoc，自动划分 sandbox_dir/ sandbox_views/ doc_types/ publish_dir/）
   publish_dir: ""                       # 可选覆盖已审批定稿 Markdown 发布目录（留空默认 <data_dir>/publish_dir；需与 code-bench 同机或共享挂载并保证目录 0755 可读）
   sandbox_max_mb: 20480                 # Git 沙箱磁盘上限（生产推荐 20480 MB = 20 GB，超出触发受活跃租约保护的 LRU 回收）
-  ir_cache_max_mb: 10240                # Code IR 压缩分片缓存上限（生产推荐 10240 MB = 10 GB）
   max_file_bytes: 1048576               # 代码静态分析单文件体积上限（默认 1 MB，过滤超大单文件与二进制）
   ref_doc_max_bytes: 524288             # 架构参考 Markdown 文档单篇体积上限（默认 512 KB）
   reap_interval_mins: 10                # 后台磁盘配额巡检周期（分钟，生产推荐 10~15）

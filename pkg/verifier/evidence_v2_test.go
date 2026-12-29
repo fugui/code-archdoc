@@ -289,3 +289,65 @@ func TestSafeJoinPreventsSymlinkEscapeInEvidenceCheck(t *testing.T) {
 		t.Fatal("沙箱外符号链接或目录穿越证据必须阻断 CanApprove")
 	}
 }
+
+func TestInlinePathSymlinkEscapeAndExplicitRangeWordBoundary(t *testing.T) {
+	outside := t.TempDir()
+	outsideFile := filepath.Join(outside, "secret.go")
+	if err := os.WriteFile(outsideFile, []byte("package outside\n"), 0640); err != nil {
+		t.Fatal(err)
+	}
+	modRoot := t.TempDir()
+	if err := os.Symlink(outsideFile, filepath.Join(modRoot, "pkg/leak.go")); err != nil {
+		// 先建子目录
+		if mkErr := os.MkdirAll(filepath.Join(modRoot, "pkg"), 0750); mkErr != nil {
+			t.Fatal(mkErr)
+		}
+		if err := os.Symlink(outsideFile, filepath.Join(modRoot, "pkg/leak.go")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	orderFile := filepath.Join(modRoot, "src/order.cpp")
+	if err := os.MkdirAll(filepath.Dir(orderFile), 0750); err != nil {
+		t.Fatal(err)
+	}
+	content := strings.Join([]string{
+		"namespace order {",
+		"void PaymentFailed() {}",
+		"void Pay() {}",
+		"}",
+	}, "\n")
+	if err := os.WriteFile(orderFile, []byte(content), 0640); err != nil {
+		t.Fatal(err)
+	}
+
+	rm := &repomap.RepoMap{
+		Files: []repomap.FileSummary{{RelPath: "src/order.cpp", Language: "cpp", LOC: 4}},
+	}
+	res := verifier.New().Verify(verifier.VerifyInput{
+		CommitSHA: "abc123",
+		RepoMap:   rm,
+		ScopeRoot: modRoot,
+		Slots:     []doctype.SlotSpec{{SlotID: "s1", Title: "1", Ownership: "auto", Required: true, MinChars: 5}},
+		Sections: []verifier.SectionInput{{
+			SlotID:   "s1",
+			Markdown: "正文中引用了越界符号链接 `pkg/leak.go`。",
+			CitedAnchors: []verifier.CitedAnchorCandidate{{
+				FilePath:  "src/order.cpp",
+				FQSymbol:  "order::OrderService::Pay",
+				LineStart: 2,
+				LineEnd:   2, // 该行只有 PaymentFailed()，不得被 Pay 子串误命中
+			}},
+		}},
+	})
+	if res.Report.CanApprove {
+		t.Fatalf("内联路径符号链接逃逸必须阻断审批: report=%+v", res.Report)
+	}
+	for _, ev := range res.SectionEvidences["s1"] {
+		if ev.FilePath == "pkg/leak.go" {
+			t.Fatalf("内联越界符号链接不得记为已验证证据: %+v", ev)
+		}
+		if ev.FQSymbol == "order::OrderService::Pay" {
+			t.Fatalf("显式行区间仅含 PaymentFailed 时不得被 Pay 误命中: %+v", ev)
+		}
+	}
+}

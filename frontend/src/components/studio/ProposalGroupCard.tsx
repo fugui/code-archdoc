@@ -276,6 +276,24 @@ export const ProposalGroupCard: React.FC<ProposalGroupCardProps> = ({
                 </div>
               )}
 
+              {(() => {
+                const criteria = sectionsBySlot.get(it.slot_id)?.acceptance_criteria;
+                if (!criteria || criteria.length === 0) return null;
+                return (
+                  <div className="code-archdoc-acceptance-bar code-archdoc-acceptance-bar--compact">
+                    <span className="code-archdoc-evidence-bar-label">
+                      <Check size={12} />
+                      <span>审阅核对项 ({criteria.length})</span>
+                    </span>
+                    <ul className="code-archdoc-acceptance-list">
+                      {criteria.map((ac, idx) => (
+                        <li key={idx}>{ac}</li>
+                      ))}
+                    </ul>
+                  </div>
+                );
+              })()}
+
               {isEditing ? (
                 <div className="code-archdoc-review-override-wrap">
                   <SectionInlineEditor

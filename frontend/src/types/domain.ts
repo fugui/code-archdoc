@@ -240,6 +240,7 @@ export interface SectionVO {
   markdown: string;
   evidences: EvidenceAnchor[];
   ref_citations?: RefDocCitationVO[];
+  acceptance_criteria?: string[];
 }
 
 export interface AffectedSlotDrift {

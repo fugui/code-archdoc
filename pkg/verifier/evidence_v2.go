@@ -273,16 +273,12 @@ func verifySectionWithRepoMap(
 		var fileLines []string
 		fileReadable := false
 		if strings.TrimSpace(baseRoot) != "" {
-			safeAbs, joinErr := sandbox.SafeJoin(baseRoot, cleanPath)
-			if joinErr != nil {
+			realFile, exists, escaped := safeResolveRegularFileInRoot(baseRoot, cleanPath)
+			if escaped {
 				addIssue("file_path", cleanPath, "error")
 				continue
 			}
-			// 额外对文件本身执行 EvalSymlinks 防目标符号链接指向沙箱外
-			realRoot, rootErr := filepath.EvalSymlinks(baseRoot)
-			realFile, fileErr := filepath.EvalSymlinks(safeAbs)
-			if rootErr != nil || fileErr != nil {
-				// 文件不存在
+			if !exists {
 				val := nonEmpty(fqSym, cleanPath)
 				kind := "file_path"
 				if fqSym != "" {
@@ -293,16 +289,6 @@ func verifySectionWithRepoMap(
 					sev = "error"
 				}
 				addIssue(kind, val, sev)
-				continue
-			}
-			relCheck, relErr := filepath.Rel(realRoot, realFile)
-			if relErr != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) || filepath.IsAbs(relCheck) {
-				addIssue("file_path", cleanPath, "error")
-				continue
-			}
-			st, stErr := os.Stat(realFile)
-			if stErr != nil || st.IsDir() {
-				addIssue("file_path", cleanPath, defaultSev)
 				continue
 			}
 			rawBytes, readErr := os.ReadFile(realFile)
@@ -432,17 +418,18 @@ func verifySectionWithRepoMap(
 					Confidence:    "exact",
 				})
 			} else if strings.TrimSpace(input.ScopeRoot) != "" {
-				if safeAbs, err := sandbox.SafeJoin(input.ScopeRoot, normPath); err == nil {
-					if st, stErr := os.Stat(safeAbs); stErr == nil && !st.IsDir() {
-						addAnchor(EvidenceAnchor{
-							FilePath:      normPath,
-							SymbolKind:    "file",
-							EvidenceLevel: EvidenceLevelFileExists,
-							CommitSHA:     input.CommitSHA,
-							Confidence:    "exact",
-						})
-						continue
-					}
+				if _, exists, escaped := safeResolveRegularFileInRoot(input.ScopeRoot, normPath); escaped {
+					addIssue("file_path", normPath, "error")
+					continue
+				} else if exists {
+					addAnchor(EvidenceAnchor{
+						FilePath:      normPath,
+						SymbolKind:    "file",
+						EvidenceLevel: EvidenceLevelFileExists,
+						CommitSHA:     input.CommitSHA,
+						Confidence:    "exact",
+					})
+					continue
 				}
 				addIssue("file_path", normPath, defaultSev)
 			} else {
@@ -480,7 +467,6 @@ func matchTextEvidenceInLines(lines []string, fqSym string, lineStart, lineEnd i
 	if len(lines) == 0 {
 		return 0, 0, "", "empty_file"
 	}
-	shortSym := extractShortSymbolName(fqSym)
 
 	if lineStart > 0 {
 		if lineEnd <= 0 {
@@ -490,8 +476,10 @@ func matchTextEvidenceInLines(lines []string, fqSym string, lineStart, lineEnd i
 			return 0, 0, "", "line_range_out_of_bounds"
 		}
 		snippet := strings.Join(lines[lineStart-1:lineEnd], "\n")
-		if strings.Contains(snippet, fqSym) || (shortSym != "" && strings.Contains(snippet, shortSym)) {
-			return lineStart, lineEnd, snippet, ""
+		for _, cand := range buildSymbolMatchCandidates(fqSym) {
+			if containsIdentifierToken(snippet, cand) {
+				return lineStart, lineEnd, snippet, ""
+			}
 		}
 		return 0, 0, "", "text_not_found_in_range"
 	}
@@ -612,4 +600,26 @@ func nonEmpty(a, b string) string {
 		return a
 	}
 	return b
+}
+
+// safeResolveRegularFileInRoot 在 baseRoot 内经 SafeJoin + EvalSymlinks 核验普通文件，阻断目录穿越与符号链接逃逸。
+func safeResolveRegularFileInRoot(baseRoot, cleanPath string) (realFile string, exists bool, escaped bool) {
+	safeAbs, joinErr := sandbox.SafeJoin(baseRoot, cleanPath)
+	if joinErr != nil {
+		return "", false, true
+	}
+	realRoot, rootErr := filepath.EvalSymlinks(baseRoot)
+	realTarget, fileErr := filepath.EvalSymlinks(safeAbs)
+	if rootErr != nil || fileErr != nil {
+		return "", false, false
+	}
+	relCheck, relErr := filepath.Rel(realRoot, realTarget)
+	if relErr != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) || filepath.IsAbs(relCheck) {
+		return "", false, true
+	}
+	st, stErr := os.Stat(realTarget)
+	if stErr != nil || st.IsDir() {
+		return "", false, false
+	}
+	return realTarget, true, false
 }

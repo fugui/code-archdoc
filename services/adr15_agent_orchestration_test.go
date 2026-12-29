@@ -711,3 +711,237 @@ func TestADR15_IncrementalRefresh_PreservesUntouchedAndLockedSlots(t *testing.T)
 		t.Fatalf("目标章节应已刷新，got=%+v", byID[targetID])
 	}
 }
+
+func TestADR15_ChatStreamCrossChunkSecretBlockedAndSSEContract(t *testing.T) {
+	db := testdb.SetupIsolatedDB(t, config.ModuleKey)
+	if err := models.SetupTestDB(t, db); err != nil {
+		t.Fatalf("SetupTestDB failed: %v", err)
+	}
+	admin := commonModels.User{Username: "chat_sse_admin", Name: "管理员", IsAdmin: true}
+	if err := db.Create(&admin).Error; err != nil {
+		t.Fatal(err)
+	}
+	repoDir, sha := createTempGitRepoWithModules(t)
+	repo := commonModels.Repository{Name: "chat-sse-repo", URL: "file://" + repoDir, Branch: "master", IsActive: true}
+	if err := db.Create(&repo).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	masterStore := models.NewSharedMasterStore(db)
+	docTypeStore := models.NewDocTypeStore(db)
+	docStore := models.NewDocumentStore(db)
+	chatStore := models.NewChatStore(db)
+	govStore := models.NewGovernanceStore(db)
+	snapStore := models.NewSnapshotStore(db)
+	driftStore := models.NewDriftStore(db)
+	_ = govStore.CreateLLMConfig(context.Background(), &models.LLMConfig{
+		Name: "m1", BaseURL: "http://127.0.0.1:18080/v1", ModelName: "qwen3", IsActive: true, IsDefault: true,
+	})
+
+	registry, err := doctype.NewRegistry(filepath.Join(t.TempDir(), "dt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	docTypeSvc := NewDocTypeService(registry, docTypeStore)
+	if _, err := docTypeSvc.SeedAndSyncAll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	snapSvc := NewSnapshotService(snapStore, stubGitSyncer{repoPath: repoDir, commitSHA: sha}, filepath.Join(t.TempDir(), "sb"), 1024*1024)
+
+	_, dtRev, err := docTypeStore.GetBySlug(context.Background(), "system-architecture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta doctype.Meta
+	if err := json.Unmarshal(dtRev.MetaJSON, &meta); err != nil {
+		t.Fatal(err)
+	}
+	slotID := meta.Slots[0].SlotID
+	doc, err := docStore.GetOrCreateDocument(context.Background(), &models.Document{
+		RepoID: repo.ID, Subdirectory: "modules/order", RefName: "master", DocTypeSlug: "system-architecture",
+		DocTypeRevisionID: dtRev.ID, Title: "Chat SSE 契约测试", Status: models.DocStatusDraft,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initMD := "初始内容"
+	sum := sha256.Sum256([]byte(initMD))
+	secJSON, _ := json.Marshal([]models.DocumentSectionSnapshot{{
+		SlotID: slotID, SectionOrder: 1, Title: meta.Slots[0].Title, Ownership: models.OwnershipAuto,
+		Markdown: initMD, ContentSHA256: hex.EncodeToString(sum[:]),
+	}})
+	if err := docStore.AppendRevisionWithOptimisticLock(context.Background(), doc, 0, &models.DocumentRevision{
+		DocumentID: doc.ID, SnapshotID: 0, CommitSHA: sha, DocTypeRevisionID: dtRev.ID,
+		Source: models.RevSourceAIGenerate, SectionsJSON: datatypes.JSON(secJSON), CreatedBy: admin.ID,
+	}, []models.SectionEvidence{{
+		DocumentID: doc.ID, SlotID: slotID, SectionOrder: 1, Title: meta.Slots[0].Title,
+		Ownership: models.OwnershipAuto, ContentSHA256: hex.EncodeToString(sum[:]),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	revSvc := NewRevisionService(docStore, docTypeStore, masterStore, driftStore, snapSvc)
+	runner := &fakeAgentRunner{
+		health: agent.HealthStatus{Available: true, Version: "2.6.7", InstanceGen: 1},
+		chatTurnFn: func(_ context.Context, _ agent.ChatTurnRequest, onEvent agent.EventHandler) (*agent.ChatTurnResult, error) {
+			onEvent(agent.AgentEvent{Type: "tool", ToolName: "read", Summary: "读取 main.go"})
+			onEvent(agent.AgentEvent{Type: "delta", SessionID: "ses-sse-1", DeltaText: "说明：token=\"ghp_1234567890"})
+			onEvent(agent.AgentEvent{Type: "delta", SessionID: "ses-sse-1", DeltaText: "abcdef1234567890abcdef123456\""})
+			return &agent.ChatTurnResult{
+				SessionID:   "ses-sse-1",
+				InstanceGen: 1,
+				PromptMsgID: "msg-sse-1",
+				AnswerText:  "正常收尾（若流式未拦截就会泄漏）",
+				Usage:       agent.UsageSummary{PromptTokens: 100, CachedPromptTokens: 20, CompletionTokens: 30},
+			}, nil
+		},
+	}
+
+	chatSvc := NewChatService(chatStore, docStore, docTypeStore, docTypeSvc, govStore, revSvc, snapSvc, nil, nil).
+		WithModuleContext(nil, masterStore).
+		WithAgentRunner(runner)
+
+	prep, err := chatSvc.PrepareRefine(context.Background(), doc.ID, ChatRefineRequest{
+		Mode: models.ChatModeAsk, ScopeType: models.ChatScopeGlobal, BaseRevisionNo: doc.CurrentRevisionNo, Prompt: "检查凭据流式阻断",
+	}, admin.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		gotToolRound bool
+		gotToolName  bool
+		gotErrMsg    bool
+		gotBlocked   bool
+		emittedText  strings.Builder
+	)
+	chatSvc.ExecuteRefineStream(context.Background(), prep, func(event string, payload any) error {
+		m, _ := payload.(map[string]any)
+		switch event {
+		case "tool_call":
+			if r, ok := m["round"].(int); ok && r == 1 {
+				gotToolRound = true
+			}
+			if tn, _ := m["tool_name"].(string); tn == "read" {
+				gotToolName = true
+			}
+		case "delta":
+			if txt, _ := m["text"].(string); txt != "" {
+				emittedText.WriteString(txt)
+			}
+		case "error":
+			if m["code"] == "VERIFIER_BLOCKED" {
+				gotBlocked = true
+			}
+			if msg, _ := m["message"].(string); msg != "" {
+				gotErrMsg = true
+			}
+		}
+		return nil
+	})
+	if !gotToolRound || !gotToolName {
+		t.Fatalf("tool_call SSE 事件必须含 round 与 tool_name: round=%v tool_name=%v", gotToolRound, gotToolName)
+	}
+	if !gotBlocked || !gotErrMsg {
+		t.Fatalf("跨分片明文凭据必须在流式通道拦截并返回 message: blocked=%v msg=%v", gotBlocked, gotErrMsg)
+	}
+	if strings.Contains(emittedText.String(), "ghp_1234567890abcdef1234567890abcdef123456") {
+		t.Fatalf("流式 delta 不得泄漏完整凭据: %q", emittedText.String())
+	}
+}
+
+func TestADR15_IncrementalRefreshAllSlotsEmptyFails(t *testing.T) {
+	db := testdb.SetupIsolatedDB(t, config.ModuleKey)
+	if err := models.SetupTestDB(t, db); err != nil {
+		t.Fatalf("SetupTestDB failed: %v", err)
+	}
+	admin := commonModels.User{Username: "inc_fail_admin", Name: "管理员", IsAdmin: true}
+	if err := db.Create(&admin).Error; err != nil {
+		t.Fatal(err)
+	}
+	repoDir, sha := createTempGitRepoWithModules(t)
+	repo := commonModels.Repository{Name: "inc-fail-repo", URL: "file://" + repoDir, Branch: "master", IsActive: true}
+	if err := db.Create(&repo).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	masterStore := models.NewSharedMasterStore(db)
+	docTypeStore := models.NewDocTypeStore(db)
+	docStore := models.NewDocumentStore(db)
+	snapStore := models.NewSnapshotStore(db)
+	taskStore := models.NewTaskStore(db)
+	govStore := models.NewGovernanceStore(db)
+	_ = govStore.CreateLLMConfig(context.Background(), &models.LLMConfig{
+		Name: "m1", BaseURL: "http://127.0.0.1:18080/v1", ModelName: "qwen3", IsActive: true, IsDefault: true,
+	})
+
+	registry, err := doctype.NewRegistry(filepath.Join(t.TempDir(), "dt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	docTypeSvc := NewDocTypeService(registry, docTypeStore)
+	if _, err := docTypeSvc.SeedAndSyncAll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	snapSvc := NewSnapshotService(snapStore, stubGitSyncer{repoPath: repoDir, commitSHA: sha}, filepath.Join(t.TempDir(), "sb"), 1024*1024)
+
+	runner := &fakeAgentRunner{
+		health: agent.HealthStatus{Available: true, Version: "2.6.7", InstanceGen: 1},
+		runDocFn: func(_ context.Context, _ agent.DocGenRequest, _ agent.EventHandler) (*agent.DocGenResult, error) {
+			return &agent.DocGenResult{SessionID: "ses-empty", InstanceGen: 1, Slots: map[string]agent.SlotOutput{}}, nil
+		},
+	}
+
+	genSvc := NewGenerationOrchestrator(masterStore, docTypeStore, docTypeSvc, snapSvc, taskStore, docStore, govStore, 4).
+		WithGovernance(NewActiveLeaseManager(), nil).
+		WithAgentRunner(runner, 2)
+
+	_, dtRev, err := docTypeStore.GetBySlug(context.Background(), "system-architecture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta doctype.Meta
+	if err := json.Unmarshal(dtRev.MetaJSON, &meta); err != nil {
+		t.Fatal(err)
+	}
+	targetID := meta.Slots[0].SlotID
+	doc, err := docStore.GetOrCreateDocument(context.Background(), &models.Document{
+		RepoID: repo.ID, Subdirectory: "modules/order", RefName: "master", DocTypeSlug: "system-architecture",
+		DocTypeRevisionID: dtRev.ID, Title: "增量空槽位失败测试", Status: models.DocStatusDraft,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("init"))
+	secJSON, _ := json.Marshal([]models.DocumentSectionSnapshot{{
+		SlotID: targetID, SectionOrder: 1, Title: meta.Slots[0].Title, Ownership: models.OwnershipAuto,
+		Markdown: "init", ContentSHA256: hex.EncodeToString(sum[:]),
+	}})
+	if err := docStore.AppendRevisionWithOptimisticLock(context.Background(), doc, 0, &models.DocumentRevision{
+		DocumentID: doc.ID, SnapshotID: 0, CommitSHA: sha, DocTypeRevisionID: dtRev.ID,
+		Source: models.RevSourceAIGenerate, SectionsJSON: datatypes.JSON(secJSON), CreatedBy: admin.ID,
+	}, []models.SectionEvidence{{
+		DocumentID: doc.ID, SlotID: targetID, SectionOrder: 1, Title: meta.Slots[0].Title,
+		Ownership: models.OwnershipAuto, ContentSHA256: hex.EncodeToString(sum[:]),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	taskVO, err := genSvc.SubmitIncrementalRefreshTask(context.Background(), IncrementalRefreshTaskInput{
+		Document:     doc,
+		TargetSlots:  []string{targetID},
+		NeedSyncCode: true,
+	}, admin.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	genSvc.WaitAll()
+
+	gotDetail, err := genSvc.GetTaskDetail(context.Background(), taskVO.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotDetail.Status != models.TaskStatusFailed || gotDetail.ErrorCode != "ALL_SLOTS_FAILED" {
+		t.Fatalf("增量刷新返回空槽位且无错误时必须收敛为 failed/ALL_SLOTS_FAILED，实际 status=%s code=%s", gotDetail.Status, gotDetail.ErrorCode)
+	}
+}
