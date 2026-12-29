@@ -31,10 +31,10 @@ docs/
 │   ├── 01-roadmap.md                           # 【工程路线图】W1(M1~M4) + W2(M5~M6) + 交付(M7) + ADR-04(M8~M10) + ADR-05(M11) + ADR-06(M12) + ADR-07(M13) + ADR-08(M14) + ADR-09(M15) + ADR-10(M16) + ADR-11(M17) DAG 与质量门禁
 │   ├── 02-m1-domain-model-and-api.md           # 【M1 作战卡】D-04 gitsync 底座、16 张领域模型、安全沙箱与 RBAC 基础 API
 │   ├── 03-m2-codeir-doctype-and-generation.md  # 【M2 作战卡】Golden Sample、L1 C/C++/Proto IR、DocType 种子与 L2/Verifier 引擎
-│   ├── 04-m3-revision-publish-and-bench-sync.md# 【M3 作战卡】手工直编、锁定/孤立保护、原子发布导出与 code-bench D-01~D-03
+│   ├── 04-m3-revision-publish-and-bench-sync.md # 【M3 作战卡】手工直编、锁定/孤立保护、原子发布导出与 code-bench D-01~D-03
 │   ├── 05-m4-w1-frontend-workbench.md          # 【M4 作战卡】W1 微前端核心工作台与 W1 Exit Gate 纵向闭环验收
 │   ├── 06-m5-w2-java-python-doctype-and-chat.md# 【M5 作战卡】Java/Python 解析、DocType Web CRUD 与 SSE Chat 局部精修
-│   ├── 07-m6-w2-drift-metrics-and-governance.md# 【M6 作战卡】F-25 巡检、F-12 双维漂移雷达、F-26 质量看板与 F-27 资源治理
+│   ├── 07-m6-w2-drift-metrics-and-governance.md # 【M6 作战卡】F-25 巡检、F-12 双维漂移雷达、F-26 质量看板与 F-27 资源治理
 │   ├── 08-m7-portal-integration-and-delivery.md# 【M7 作战卡】CodeBench 门户联调、SC-01~SC-13 全量回归与单二进制交付
 │   ├── 09-m8-module-discovery-batch-and-worktree-lock.md # 【M8 作战卡】一层模块自动发现、范围迁移、批量生成与可降级工作区读写锁
 │   ├── 10-m9-base-slice-module-context-and-repo-anchors.md # 【M9 作战卡】整仓基线切片、module_context 分片、仓库级证据锚点与外部契约漂移
@@ -62,7 +62,7 @@ docs/
 │   ├── 12-git-backed-document-versioning-and-branching.md # ADR-12 [Accepted]：多产品四级树作用域文档仓、双轨凭据与 RefDoc 提 MR 闭环（Phase 1/M18 已冻结实施）
 │   ├── 13-index-layer-and-lightweight-graph.md         # ADR-13 [Accepted]：PG 只读索引 7 表、qwen-embedding / pgvector RRF 混合检索、Recursive CTE 图谱与无状态 CLI
 │   ├── 14-mcp-server-and-codearts-mr-gate.md           # ADR-14 [Accepted]：只读 MCP Server (3 核心工具)、CodeArts GitLab v4 适配与三步走 MR 门禁
-│   └── 15-agent-first-generation-and-ir-simplification.md # ADR-15 [Core Decided]：Agent-First 文档生成重构、按仓托管 OpenCode Serve 池、去重型 Code IR 与物理真实层 Verifier
+│   └── 15-agent-first-generation-and-ir-simplification.md # ADR-15 [Proposed] Agent-First 文档生成、内网模型按需使用、轻量仓库地图与分级证据验证
 └── 06-ops/          # 交付、运维与使用指南：双模联调、隔离测试、生产部署与宣讲底稿归档
     ├── 01-verification-and-deployment-guide.md  # 联调验证、自动化回归测试与生产部署操作指南
     ├── 02-code-ir-facets-subscription-guide.md  # Code IR 分片订阅 (ir_facets) 原理解析与配置使用指南

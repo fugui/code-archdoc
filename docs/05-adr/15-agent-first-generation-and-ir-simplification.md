@@ -1,373 +1,334 @@
-# ADR-15: Agent-First 文档生成引擎重构与去重型 Code IR 瘦身架构
-
-- **文档编号**：`15-agent-first-generation-and-ir-simplification.md`
-- **日期**：2026-12-29
-- **状态**：核心架构已拍板（`Core Decided` — 已选定**方案 A：按仓按需托管 `opencode serve` 池 + 100% Pure OpenCode**；待确认 `OQ-4` / `OQ-5` 默认参数后转 `Accepted` 进入实施）
-- **关键前提**：**系统尚未上线生产**，不存在存量生产数据迁移与向后兼容历史包袱。本 ADR 采用 **Clean-Slate（一次性干净重构）** 视角设计终局架构，不受现有 `archdoc_*` 表结构、`DocType` Schema 或双引擎历史包袱约束。
-- **关联文档**：
-  - [`00-north-star-vision.md`](../01-features/00-north-star-vision.md)（北极星愿景宪章）
-  - [`06-v2-git-first-evolution-blueprint.md`](../02-design/06-v2-git-first-evolution-blueprint.md)（v2 Git-first 演进蓝图）
-  - [`02-extraction-and-generation-engine.md`](../02-design/02-extraction-and-generation-engine.md)（现行抽取与生成引擎设计）
-  - [`02-code-ir-facets-subscription-guide.md`](../06-ops/02-code-ir-facets-subscription-guide.md)（现行 `ir_facets` 配置指南）
-  - [`ADR-02`](./02-cpp-parser-and-code-ir-storage.md)（C/C++ `tree-sitter` 解析与 Code IR 压缩分片存储）
-  - [`ADR-05`](./05-doctype-blueprint-dual-mode-editor.md)（DocType 蓝图双模融合编辑器）
-  - [`ADR-08`](./08-dual-engine-doc-generation.md)（单文档拆单、Native 加固与 OpenCode 双引擎）
-  - [`ADR-12`](./12-git-backed-document-versioning-and-branching.md)（文档 Git 化托管与 `Graduate to Git`）
-  - [`ADR-13`](./13-index-layer-and-lightweight-graph.md)（索引层、轻量图谱与无状态 CI CLI）
-  - [`ADR-14`](./14-mcp-server-and-codearts-mr-gate.md)（只读 MCP Server 与 CodeArts MR 门禁）
-
+---
+id: "doc://archdoc/code-archdoc/adr/15"
+title: "Agent-First 文档生成与 Code IR 精简"
+layer: service
+subsystem: archdoc
+service: code-archdoc
+doc_kind: adr
+status: draft
+owner: "code-archdoc 模块负责人"
 ---
 
-## 1. 背景与根本矛盾诊断
+# ADR-15　Agent-First 文档生成与 Code IR 精简
 
-`code-archdoc` 最初的设计建立在**「直连 LLM API（Push 模式）」**假设之上：因为普通 LLM API 无法自行浏览代码库，系统不得不先在本地做重型 L1 静态代码分析，提炼出 9 大结构化 Code IR 分片，再让用户按章节订阅分片、控制 Token 预算、拼装 Prompt 投喂给模型。
+- **日期**　2026-12-29，评审修订版，现状基线 `d19d42e`
+- **状态**　评审中（`Proposed`）。已确定内网模型按需使用、授权范围内保留业务原文。OpenCode 为目标主引擎，进程部署方式与旧链路退役条件待原型验证。决议见第 6 节。
+- **范围**　反推文档生成、增量刷新、Canvas Studio 精修及其证据和漂移治理。参考文档精修继续无状态运行。本文描述目标行为，当前服务仍执行已冻结的 v1 契约。
+- **前提**　代码仓、文档和推理服务位于同一受控内网。以尚未上线生产为前提，允许一次切换。开发与试点环境中的模板、审校记录和 Git 资产仍须有明确处置方式。
 
-随着 [`ADR-08`](./08-dual-engine-doc-generation.md) 引入 OpenCode Agent 引擎，以及 [`ADR-12`](./12-git-backed-document-versioning-and-branching.md) ~ [`ADR-14`](./14-mcp-server-and-codearts-mr-gate.md) 确立 Git-first / MCP / `CGO_ENABLED=0` CLI 的北极星路线，原有的重型静态分析与 Push 架构暴露出 **4 项根本矛盾**：
+## 1. 要解决的问题
 
-### 1.1 静态分析过度工程化与 CGO 构建拖累
+[北极星愿景](../01-features/00-north-star-vision.md)要求仓内能核查实现、跨仓能追溯契约，文档的维护权随交付阶段明确转移。当前有三项工作值得简化。
 
-基于当前代码库实测规模：
+1. **模板作者承担了引擎调参工作。** Native 按槽位打包静态分片。OpenCode 仅将 `slot.IRFacets` 写成关注提示，仍使用 IR 概览、术语表、模块上下文、摘要和依赖图。可以移除界面的分片选择，需分别验证这些上下文的替代方案。见 [提示词构造](../../pkg/opencode/prompt.go#L65-L95)。
+2. **生成和静态提取需要维护两套技术路径。** Native 与 OpenCode 分别实现生成、续跑和上下文组装。服务端依赖四种语言的 tree-sitter 绑定，CLI 与 MCP 已可关闭 CGO 构建。目标是减少需长期维护的代码，同时保留平台独立核查事实的能力。
+3. **证据覆盖受语言支持影响。** AST 漏提会使有效引用失去锚点。五个内置模板均设 `strict_symbol_check=false`，普通未命中默认告警，严格模式才阻断。未授权的跨模块引用始终阻断。现有数据不足以推断误阻断率，须同时测量错误放行率。见 [Gate 1](../../pkg/verifier/symbol_gate.go#L59-L101) 和附录 A。
 
-| 模块 | 当前规模（含测试） | 主要职责与历史成因 |
-| :--- | :---: | :--- |
-| `pkg/codeir/`（含 `treesitter/`） | **8,371 行**（非测试 ~7,154 行） | CGO `tree-sitter` C/C++/Java/Python 解析、并发原语/路由/数据模型启发式提取、9 大分片 Schema、[`slice.go`](../../pkg/codeir/slice.go)（997 行）、`FacetStore` 磁盘缓存 |
-| `pkg/llm/` | **6,089 行**（非测试 ~4,387 行） | Push 模式分片序列化、三级 JSON 裁剪、预算估算、4~6 轮自研 `tool_loop.go` + 1,130 行 `source_tools.go`、流式 HTTP 客户端 |
-| [`services/generation_service.go`](../../services/generation_service.go) | **3,568 行** | 槽位并发编排、预算熔断、Glossary 自动生成、单槽位独立重试、双引擎分流 |
-| `pkg/opencode/` + `services/opencode_execution.go` | **3,765 行** | Agent 进程隔离、配置桥接、`--session` 续跑与多槽位 JSON 解析 |
+### 现状规模与收益口径
 
-- `runtime_primitives`（锁、调度、IPC）、各框架 `http_routes`、`data_models` 等启发式 AST 规则投入产出比持续走低：每新增一门语言或框架都要维护数百行提取代码，但理解深度仍远不如 Coding Agent 现场 `grep` + `read` 真实源码。
-- [`ADR-13`](./13-index-layer-and-lightweight-graph.md) 与 [`ADR-14`](./14-mcp-server-and-codearts-mr-gate.md) 已经实现 `cmd/archdoc-cli` 与 `cmd/archdoc-mcp` 的 **`CGO_ENABLED=0` 纯 Go 静态编译**，`pkg/codeir/treesitter/` 成为全仓唯一的 CGO 拖累。
+| 代码范围 | 跟踪的 Go 文件行数，含测试 | 本次拟调整的职责 |
+| --- | ---: | --- |
+| [pkg/codeir](../../pkg/codeir) | 8,371 | 从 9 类基础分片中提取地图和契约能力，单独保全派生的 `module_context` |
+| [pkg/llm](../../pkg/llm) | 6,089 | 退役生成专用的分片预算和工具循环，保留仍有调用方的客户端 |
+| [generation_service.go](../../services/generation_service.go) | 3,568 | 统一文档编排、重试和结果处理 |
+| [pkg/opencode](../../pkg/opencode) 与 [opencode_execution.go](../../services/opencode_execution.go) | 3,765 | 将 CLI 协议适配演进为可替换的运行接口 |
 
-### 1.2 底层实现泄漏到用户心智模型
+原估算的 12,200～14,500 行是候选删改量，含测试。净变化还要计入受控读码、进程管理、证据重定位、故障恢复和回归测试。扫描耗时按代表仓库实测，统计 LOC 和解析 Proto 均需读取文件内容。
 
-当前 DocType 模板编辑器将大量纯引擎内部参数暴露在一级界面：
-- 用户必须理解 9 个内部 Code IR 分片（`tree` / `build` / `deps` / `config_keys` / `idl_contracts` / `http_routes` / `data_models` / `symbols` / `runtime_primitives`）及其「轻量 / 中等 / 较重」标注；
-- 还需兼顾 `repo_ir_facets`（整仓裁剪白名单）、`token_budget`、`enable_source_tools`、`max_tool_rounds`、`min_chars` 等调参项，甚至专门编写了 180 行的 [Code IR 分片订阅指南](../06-ops/02-code-ir-facets-subscription-guide.md) 才能配好一份模板。
-- **最具讽刺性的现状**：在 OpenCode 引擎中（[`pkg/opencode/prompt.go`](../../pkg/opencode/prompt.go)），`slot.IRFacets` **早已不再序列化投喂分片数据**，仅仅退化为一句文本提示 `- 关注事实域: tree, deps`。用户在 UI 上反复权衡勾选的分片，对 Agent 引擎已失去实质控制力。
+## 2. 目标架构与职责
 
-### 1.3 Verifier 与重型 AST 耦合导致的“反向误杀”
-
-[`pkg/verifier/aligner.go`](../../pkg/verifier/aligner.go) 当前依赖 `CodeIRBundle` 构建符号倒排索引来校验文档引用的真伪。当 Agent 直接阅读源码并正确引用了某个 C++ 宏展开、模板特化、Go/Rust/TS 符号，而 `tree-sitter` 提取器恰好漏提或不支持该语言时，**重型 IR 反而会把 Agent 的正确结论误杀为“未验证引用”**。
-
-### 1.4 双引擎平行演进的长期维护税
-
-[`ADR-08`](./08-dual-engine-doc-generation.md) 将 Native 与 OpenCode 定位为平级双引擎。此后每项新能力（Monorepo 跨模块引用、架构参考文档注入、长期审阅指导、槽位重试）都必须同时实现并验证 Native + OpenCode 两条管线，认知与测试成本成倍增加。
-
----
-
-## 2. 顶层架构范式跃迁（Before vs After）
-
-本 ADR 提议完成一次彻底的范式反转：
-
-> **核心原则**：**把「读懂代码并撰写文档」彻底交给专业 Coding Agent；把 Go 工程精力收口到「轻量仓库地图 + Agent 运行护栏 + 物理真实层确定性校验 + 文档生命周期治理」。**
-
-| 维度 | 现行架构（Push / 双引擎） | 目标架构（Agent-First Clean-Slate） |
-| :--- | :--- | :--- |
-| **文档生成主引擎** | Native Push 直连 API 与 OpenCode 平级并存 | **100% Pure OpenCode**：按仓托管 `opencode serve` 池（`pkg/agent/` 防腐层），废除 Native Push 整篇生成管线 |
-| **代码分析层** | 9 大 Code IR 分片 + CGO `tree-sitter` + `FacetStore` 磁盘压缩缓存 | **纯 Go 轻量 `pkg/repomap/`**（目录树、入口探测、Monorepo 模块、纯 Go `.proto` AST） |
-| **模板心智模型** | `ir_facets` / `repo_ir_facets` / `token_budget` / `enable_source_tools` / `max_tool_rounds` | **纯业务意图与验收清单**：`title`、`ownership`、`required`、`instruction`、`acceptance_criteria`、可选 `focus_globs` |
-| **Verifier 依据** | 依赖 `CodeIRBundle` 倒排索引（受限于 AST 覆盖率） | **下沉至物理真实层**：沙箱文件存在性 + 行号范围 + 字面量符号匹配 + 归一化 `snippet_hash`（任意语言通吃） |
-| **Code Drift 判定** | `git diff` + CGO `tree-sitter` 单文件重解析 | **`git diff -U0` hunk 区间 + 物理锚点窗口与 `snippet_hash`**（零 AST 依赖） |
-| **共享术语表** | 每次 Snapshot 调 LLM 生成并缓存 `glossary_json` | 取消独立生成缓存，复用上位 `RefDocs`、[`ADR-13`](./13-index-layer-and-lightweight-graph.md) `archdoc_glossary_terms` 与仓内 `AGENTS.md`/`README.md` |
-| **实时 Chat 交互** | 直连流式 LLM + 分片注入 + 自研 `tool_loop` | **统一收归同仓 `opencode serve` 池**：复用生成阶段 `agent_session_id`（黄金窗口内 0 冷启动 + 完整代码记忆 + SSE 实时流） |
-| **编译交付形态** | `archdoc-server` 依赖 CGO（`tree-sitter`） | **全仓 3 入口 100% `CGO_ENABLED=0` 纯 Go 静态编译** |
+**Agent 负责探索与写作，平台负责授权、固定版本、验证、审校和发布。** 内网模型按需调用，使用量只用于观测。普通内网技术信息在授权范围内保留原文，凭据与访问边界按第 5 节处理。
 
 ```mermaid
 flowchart TB
-    subgraph Input["输入与规范层 (面向人类意图)"]
-        DocType["DocType 蓝图 v2<br/>(title / instruction / acceptance_criteria / focus_globs)"]
-        RefDocs["上位参考文档 / 术语库<br/>(RefDocs & archdoc_glossary_terms)"]
-        ReviewNotes["历史 hybrid 章节与审阅指导"]
-    end
-
-    subgraph Prep["纯 Go 轻量准备层 (pkg/repomap, CGO_ENABLED=0)"]
-        RepoMap["RepoMap 仓库地图<br/>(目录树 / LOC / 语言占比 / 入口探测 / 模块边界 / .proto 契约)"]
-    end
-
-    subgraph Pool["按仓按需托管 OpenCode Serve 池 (pkg/agent 防腐层)"]
-        PoolMgr["OpenCodePoolRunner<br/>(max_active_workers=4 / idle_ttl=30m / LRU 回收 / Basic Auth)"]
-        WorkerA["Worker A (cwd = repo_A 只读 worktree)<br/>127.0.0.1:ephemeral_port"]
-        WorkerB["Worker B (cwd = repo_B 只读 worktree)<br/>127.0.0.1:ephemeral_port"]
-        PoolMgr --> WorkerA
-        PoolMgr --> WorkerB
-    end
-
-    subgraph ChatUI["Canvas Studio 实时 Chat 精修"]
-        Studio["复用同仓存活 Worker 与 agent_session_id<br/>(0 冷启动 / 完整代码记忆 / SSE 实时流)"]
-    end
-
-    subgraph Sandbox["OS 级物理隔离只读沙箱"]
-        RepoFS["独立只读 git worktree<br/>(read / grep / glob / list; external_directory 硬拦截)"]
-    end
-
-    subgraph Gate["物理真实层确定性治理 (零 AST 依赖)"]
-        Verifier["四重 Verifier 门禁<br/>(物理文件与字面量 / 槽位完备 / Mermaid / 凭据硬阻断)"]
-        Drift["无 AST Code Drift / Spec Drift<br/>(git diff -U0 hunk + snippet_hash)"]
-    end
-
-    DocType --> PoolMgr
-    RefDocs --> PoolMgr
-    ReviewNotes --> PoolMgr
-    RepoMap --> PoolMgr
-    Studio -->|"POST /api/session/{id}/prompt + GET /api/event SSE"| PoolMgr
-    WorkerA -->|"自主探索 (物理隔离)"| RepoFS
-    WorkerA -->|"结构化槽位输出"| Verifier
-    Verifier -->|"写入物理锚点 / snippet_hash / agent_session_id"| Store["PG 临时审校态 / Graduate to Git MR"]
-    Store --> Drift
+    User["生成、增量刷新、Chat 精修"] --> Service["服务层授权与任务编排"]
+    Service --> Snapshot["SnapshotService 固定提交、作用域和租约"]
+    Snapshot --> Map["RepoMap 与 Proto 契约"]
+    Snapshot --> View["授权只读视图"]
+    Input["模板、获准的参考文档、模块摘要、审阅指导"] --> Runner
+    Map --> Runner["AgentRunner 与 OpenCode 适配器"]
+    Service --> Runner
+    Runner --> Read["受控读取与凭据检查"]
+    Read --> View
+    Runner --> Events["会话事件分流与用量观测"]
+    Events --> Studio["任务进度与精修预览"]
+    Runner --> Verify["独立 Verifier"]
+    View --> Verify
+    Verify --> Draft["PG 审校修订、证据和提案"]
+    Draft --> Approval["人工审批与发布校验"]
+    Approval --> Published["已审批修订与目标渲染"]
+    Published --> Drift["代码、规范和模块摘要漂移"]
 ```
 
----
+- 每个生成子任务对应一个作用域和一种 DocType。批次父任务负责拆单、汇总和级联取消。多选仍需先校验全部权限、原子预留队列容量，再事务创单。
+- 服务层通过仓储接口读写数据库。`pkg/` 只接收值对象和受限接口，不依赖 GORM、Gin 或业务模型。工作区同步、锁和租约归 `SnapshotService` 统一编排。
+- 文档修订、提案和审批记录是审校依据。Worker 和 Agent 会话均可丢弃，丢失后可以从获准的快照与当前修订重建。
+- [ADR-11](./11-ref-doc-refine-studio.md) 的参考文档问答和精修可在没有业务仓的情况下使用，继续复用直连客户端、版本检查和保存预检。其用量和内容策略与文档生成一致。
 
-## 3. 候选演进方案对比
+## 3. 方案选择
 
-| 候选方案 | 核心做法 | 优势 | 局限与风险 | 结论 |
-| :--- | :--- | :--- | :--- | :---: |
-| **方案 A：彻底 Agent-First Clean-Slate 重构** | 废除重型 CGO IR 分片与 Native Push 整篇生成；收口为 `pkg/repomap/` + `pkg/agent/` SPI + 物理真实层 Verifier + 无 AST Drift + 极简 DocType v2 | 一次卸下约 1 万+ 行高维护成本代码；彻底消除 `ir_facets` 认知负担、AST 误杀与 CGO 拖累；与 Git-first / MCP 北极星完全同构；未上线零迁移成本 | 需要一次性重构 `generation_service`、Verifier Gate 1、Drift 阶段 2 与 `DocTypeEditorDrawer` | **推荐（供本次研讨拍板）** |
-| **方案 B：仅 UI 隐藏 `ir_facets` + AI 自动推导补丁** | 保留 9 大 Code IR 分片、CGO `tree-sitter` 与双引擎架构，仅在前端折叠技术参数并后台自动补齐 `ir_facets` | 短期改动面较小 | 底层仍背负 1 万+ 行重型解析与 CGO 包袱；双引擎维护税不减；Verifier AST 漏提误杀根因未解 | 不推荐 |
-| **方案 C：放弃外部 Agent，在 Go 内自研完整 Coding Agent** | 移除 OpenCode，继续扩写 `pkg/llm/tool_loop.go` 支持上下文压缩、多轮探索与会话续跑 | 无外部 CLI 进程依赖，单一二进制自包含 | 重复造轮子（上下文压缩、提示工程、工具生态持续演进）；效果与迭代速度难以匹敌专业 Coding Agent | 不推荐 |
+| 方案 | 收益 | 主要代价 | 评审建议 |
+| --- | --- | --- | --- |
+| Agent 主导生成，平台提供轻量地图与独立核查 | 模板聚焦写作，减少语言适配和双引擎维护 | 依赖 OpenCode 运行时，需补齐原有静态事实与安全能力 | 目标方案，先完成第 7 节验证 |
+| 保留双引擎，仅隐藏分片参数 | 改动小，可直接沿用原能力 | 仍维护两条生成链路及 CGO 依赖 | 保留为本次对照基线 |
+| 在 Go 中扩建自研 Agent | 可完全控制工具调用和会话实现 | 需自行维护模型适配、上下文压缩和续跑 | 本期不投入 |
 
----
+引擎选择与进程部署分别决策。v2.4.1 支持同一进程创建不同目录的会话，复测见附录 A。重新比较以下三种部署方式。
 
-## 4. 六大核心架构决策提案（`D-1` ~ `D-6`）
+| 运行方式 | 适用情形 | 需要验证的代价 |
+| --- | --- | --- |
+| A　按授权快照托管 `opencode serve` | 权限域不同、需独立回收或限制故障影响范围时优先试验 | 同仓多模块、多提交会占用多个实例，测峰值内存与排队时延 |
+| B　同权限域共享 `serve`，按会话传 `location.directory` | 同一主体可见范围、凭据和运行策略一致，允许共享进程状态 | 验证事件分流、配置污染、故障影响和会话隔离。不能仅靠目录参数隔离不同权限域 |
+| C　按请求启动 `opencode run` | 提供无常驻池的对照，适合低频任务 | 测进程启动、重复读码、首字延迟及恢复复杂度 |
 
-### D-1：废除 9 大 Code IR 分片与 CGO `tree-sitter`，收敛为纯 Go `pkg/repomap/`
+不同权限域的实例只可见各自获准的数据。同域比较 A/B/C 时采用相同的资料范围、模型、并发和权限条件。原型通过前不锁定全局单实例或按仓池。
 
-#### 明确移除清单
-- `pkg/codeir/treesitter/` 整个目录（`c_extractor.go`、`cpp_extractor.go`、`java_extractor.go`、`python_extractor.go`、`primitives.go`、`fingerprint.go` 及全部 CGO 依赖）；
-- `pkg/codeir/slice.go`（997 行）、`extractor_build.go`、`extractor_build_jvm_py.go`、`extractor_config.go`、`aggregator.go`、`store.go`（`FacetStore` 压缩落盘与 LRU 回收逻辑）；
-- 9 大分片规范 Schema（`tree`/`build`/`deps`/`config_keys`/`idl_contracts`/`http_routes`/`data_models`/`symbols`/`runtime_primitives`）。
+## 4. 六项设计决策
 
-#### 提纯保留清单（新建 `pkg/repomap/`，预估 800~1,200 行纯 Go，`CGO_ENABLED=0`）
-1. **目录与入口地图（`Tree`）**：基于 `pkg/sandbox` 遍历有效文件树，输出目录层级汇总、LOC、语言分布占比、已跳过的噪音统计，以及关键入口与规范文件清单（`README.md`、`AGENTS.md`、`Makefile`、`CMakeLists.txt`、`go.mod`、`pom.xml`、`package.json`、`pyproject.toml`、`*.proto` 等）；
-2. **一层 Monorepo 模块发现（`Modules`）**：保留现有纯路径与构建标记探测规则（零 AST 依赖），支撑模块级生成、批量拆单与整仓上卷；
-3. **纯 Go `.proto` 契约解析（`ProtoContracts`）**：保留现有 `extractor_proto.go`（418 行纯 Go AST，100% 精确率、零 CGO），直接复用服务于 [`ADR-13`](./13-index-layer-and-lightweight-graph.md) 的跨仓契约图谱抽取与 `RepoMap` 契约摘要。
+### D-1　轻量仓库地图与模块边界
 
-#### 关键工程红利
-- 全仓 `archdoc-server`、`archdoc-cli`、`archdoc-mcp` 三个二进制实现 **100% `CGO_ENABLED=0` 纯 Go 静态编译**，彻底简化交叉编译、CI 构建与容器镜像；
-- 代码仓预备扫描耗时从「大仓解析数十秒」降至「目录遍历毫秒级」；
-- 消除 `ir_cache/` 磁盘缓存目录、LRU 清理任务与版本指纹失效重建逻辑。
+**地图。** `pkg/repomap/` 接收服务层提供的已过滤文件清单和受限读接口，产生目录汇总、LOC、语言分布、跳过原因、入口和构建标记。大仓分层加载。沿用 [模块发现规则](../../pkg/codeir/modules.go#L39-L45)，结合架构元素、目录、排除规则和有效文件数。构建标记只作导航。模块发现和切片保持纯函数，负责人仍以 `architecture_elements` 为准。
 
----
+**契约。** 保留[纯 Go Proto 解析器](../../pkg/codeir/extractor_proto.go)，供 RepoMap、精确 RPC 核查和 [ADR-13 索引抽取](../../pkg/indexer/extractor.go#L76-L103) 共用。黄金样例继续要求契约字段精确匹配。解析失败记录诊断，不能将缺失事实报告为已验证。
 
-### D-2：按仓按需托管 `opencode serve` 池架构（已拍板方案 A）
+**模块外部引用。** [slice.go](../../pkg/codeir/slice.go) 当前同时构建依赖图和外部白名单。替代实现完成前保留相关逻辑。
 
-基于 2026-12-29 本机 `opencode v2.4.1 serve` 实测（详见附录 A），确立**「100% Pure OpenCode + 按仓按需托管 `opencode serve` 池 + 空闲 TTL 自动回收」**为统一执行底座，同时保留轻量 `pkg/agent/` `AgentRunner` 防腐接口层以隔离 OpenCode 协议版本演进。
+1. `SnapshotService` 通过 `code-common/backend/gitsync` 同步，固定仓库、分支、提交 SHA 和模块路径。相同基线并发请求共享一次同步和基础扫描。工作树的创建、清理和回收与分支切换协调，禁止在 `pkg/` 或 `handlers/` 直接操作工作区。
+2. 平台按主体权限、模块边界、`.archdocignore`、硬排除项和 `scope_profile` 生成有效文件清单。构建、导入和 Proto 依赖只产生候选外部契约，与授权范围取交集后才进入 `scope=repo` 白名单。无明确许可则拒绝。Agent 输出、`focus_globs` 及历史锚点均不能增加权限。
+3. 地图、读取、搜索、Gate 1、源码预览和深链共享作用域规则。`module` 路径相对模块，`repo` 路径相对仓库。受控读取先做授权及 `SafeJoin`、`EvalSymlinks` 校验，再核对解析后的真实路径。后台漂移使用相应提交的受控视图，结果按当前权限展示。
+4. 生成期间持快照租约。只读视图独立固定到指定提交，创建完成后释放主工作树锁。Worker 保温期间保留所需视图租约，不能长期占用同步锁。历史提交无法恢复时提示基线不可用，不静默改用 HEAD。
 
-#### D-2.1 选型依据（基于 `opencode v2.4.1` 实测对比）
+**整仓汇总。** 模块摘要优先采用同分支已审批版本，只有当前操作者有权查看且任务允许时才可用草稿。无可用摘要时以模块路径、入口和契约生成明确标注的简述。记录摘要版本与来源。`archdoc_glossary_terms` 提供术语及别名，不能代替模块摘要。取消独立生成的 Glossary 后保留 `ModuleDigests`、跨模块依赖图和摘要漂移。
 
-| 运行形态 | 核心优势 | 实测短板与风险 | 结论 |
-| :--- | :--- | :--- | :---: |
-| **方案 A：按仓按需托管 `opencode serve` 池** | 完美绕开 v2.4.1 `POST /api/session` 绑定 `cwd` 限制；**OS 级跨仓物理隔离**（`external_directory: deny` 彻底阻断越界读取）；生成后 `idle_ttl` 内 Chat 精修 **0 冷启动 + 完整代码记忆**；空闲回收可控内存 | 存在多进程内存开销，需 `max_active_workers` 与 LRU 回收治理（单进程空载 ~279MB、3 会话后 ~467MB） | **已采纳** |
-| **方案 B：全局单实例 `opencode serve`（`cwd = data/repos`）** | 全局仅 1 个进程，内存占用最低 | 实测 `POST /api/session` 忽略 `X-OpenCode-Directory` 绑定启动 `cwd`，同根多仓导致 `external_directory: deny` **无法阻断跨仓读取**；长期单进程内存持续上涨 | 放弃 |
-| **方案 C：每次请求拉起 `opencode run` CLI 子进程** | 每次完全独立进程隔离，无需池管理 | 每次 Chat 精修均承受冷启动开销；黑盒执行难以提供低延迟实时打字机流与交互式步骤进度 | 放弃 |
+### D-2　OpenCode 执行、会话与恢复
 
-#### D-2.2 Worker 池生命周期、隔离与容量治理
+#### D-2.1　协议边界
 
-1. **Worker 归属键与只读 `git worktree`**：
-   - 每个 Worker 按 `(repo_id, subdirectory, ref_name, commit_sha)` 唯一标识，启动 `cwd` 严格指向独立的只读 `git worktree`（彻底隔离 `gitsync` 分支切换与并发写入抖动）。
-2. **池容量与内存护栏**：
-   - `max_active_workers`（推荐默认 **`4`**，按 ~350–500 MB/进程将总常驻内存封顶在 ~2 GB 内），超出容量时优先通过 LRU 策略回收最久空闲 Worker；
-   - `idle_ttl`（推荐默认 **`30m`**）：当 Worker 无活跃生成任务且无活跃 Chat 会话且空闲超期后，发送 `SIGTERM` 优雅退出（超时 `5s` 则 `SIGKILL` 进程组）。
-3. **安全红线**：
-   - 强制监听 `127.0.0.1:<ephemeral_port>`，每个 Worker 注入独立随机 `OPENCODE_SERVER_PASSWORD`（HTTP Basic Auth，未认证实测返回 `401`）；
-   - **严禁将 `opencode serve` 端口暴露给前端或外部网络**（实测 `/api/config` 会直接明文返回配置中的 `apiKey`），所有请求必须经 `code-archdoc-server` 后端代理并严格校验平台 RBAC。
-4. **配置热更新**：
-   - 当管理员在 `AdminLLMConfigPage` 新增/修改模型或轮换 API Key 时，池管理器将既有空闲 Worker 标记为 `stale` 并立即回收；运行中 Worker 在当前任务结束后滚动替换，新拉起 Worker 自动写入最新 `0600` 权限隔离 `opencode.json`。
-
-#### D-2.3 `opencode v2.4.1` 实测 HTTP/SSE 协议契约与防腐层 (`pkg/agent/`)
-
-保留极简 `pkg/agent/` `AgentRunner` 接口（首期唯一实现 `OpenCodePoolRunner`），将协议细节严格隔离于 `pkg/agent/opencode/` 内：
+`pkg/agent/` 定义运行接口，`pkg/agent/opencode/` 封装 v2.4.1 协议。服务层负责授权、编排和持久化。外部调用方只持有业务任务或 Chat 会话标识，后端解析对应的运行句柄。
 
 ```go
-// AgentRunner 隔离 OpenCode 版本协议差异，统一承载文档生成、续跑与实时 Chat 精修。
 type AgentRunner interface {
     Name() string
     HealthCheck(ctx context.Context) HealthStatus
     RunDocument(ctx context.Context, req DocGenRequest, onEvent EventHandler) (*DocGenResult, error)
     ContinueSession(ctx context.Context, req ContinueRequest, onEvent EventHandler) (*DocGenResult, error)
     SendChatTurn(ctx context.Context, req ChatTurnRequest, onEvent EventHandler) (*ChatTurnResult, error)
-    Interrupt(ctx context.Context, workerKey WorkerKey, sessionID string) error
+    Interrupt(ctx context.Context, run RunHandle) error
 }
 ```
 
-- **实测确认的 v2.4.1 API 端点（全部位于 `/api/...` 前缀下，非根路径）**：
-  - 探活与元信息：`GET /api/info`、`GET /api/agent`、`GET /api/event`（SSE 事件流）；
-  - 会话管理：`POST /api/session`、`GET /api/session/{id}/message`、`PATCH /api/session/{id}`、`DELETE /api/session/{id}`；
-  - 交互与控制：`POST /api/session/{id}/prompt`（入参 `{"text": "..."}`）、`POST /api/session/{id}/model`（**独立模型切换端点**，入参含 `"model"` 键；实测 `/prompt` 内传 `model` 会被忽略）、`POST /api/session/{id}/interrupt`（实测立即返回 `{"interrupted": true}` 并当场断开上游 LLM HTTP 流）。
-- **只读沙箱配置**：`default_agent: "archdoc-readonly-docgen"`，权限策略按 v2 后匹配优先原则配置——首条 `*:deny`，仅放行 `read` / `grep` / `glob` / `list`，显式 `deny` `edit`、`shell`、`webfetch`、`websearch`、`subagent`、`skill`、`browser`、`question`、`external_directory` 以及 `*.env` / `*.env.*` 敏感文件（注：v2 `read` 工具参数名为 `path`）。
-- **细粒度事件观测**：订阅 `/api/event` 推送的关键生命周期事件（`session.step.started`、`session.step.first-token`、`session.tool.called`、`session.text.delta`、`session.usage.updated`、`session.execution.succeeded` / `failed` / `interrupted`），实时桥接至前端任务中心进度面板与 Canvas Studio Chat 打字机输出。
-- **Agent 标准输入包**（无重型 JSON 分片倾倒）：`RepoMap` 首屏轻量地图、`DocType v2` 写作指令与 `acceptance_criteria`、历史 `hybrid` 内容与长期审阅指导、上位 `RefDocs` / `ModuleDigests` / 术语词表，以及可选本平台只读 MCP 跨仓雷达连接（对齐 [`ADR-14`](./14-mcp-server-and-codearts-mr-gate.md)）。
-- **继续保留 [`ADR-08`](./08-dual-engine-doc-generation.md) 核心不变量**：`1 GenTask = 1 Scope × 1 DocType` 单文档任务粒度、单文档单只读会话、`locked` 槽位豁免与字节级保护。
+| 环节 | 协议及平台动作 |
+| --- | --- |
+| 启动 | 锁定验证过的离线版本，探测 `GET /api/info` 就绪状态、`GET /api/agent` 与模型能力。缺失或不兼容时明确返回引擎不可用，文档查看、人工编辑和已获准的发布不依赖存活会话 |
+| 创建 | `POST /api/session` 由后端提供 `location.directory`、只读 Agent 和 `model`。比对返回位置与授权视图，不匹配即停止。创建子会话时须注意上游继承父会话位置 |
+| 交互 | 先订阅 `GET /api/event`，再发 `POST /api/session/{id}/prompt`。请求确认只表示已接收。模型可在创建时指定，或通过 `POST /api/session/{id}/model` 切换，不依赖 prompt 内的 model |
+| 终态 | 区分 `session.execution.succeeded`、`failed`、`interrupted`。通过 `GET /api/session/{id}/message` 核对最终消息。引擎成功后仍要按槽位解析、验证和保存 |
+| 取消与释放 | `POST /api/session/{id}/interrupt` 只作用于当前运行。停止后按需 `DELETE /api/session/{id}`，释放租约并清理状态。禁止向客户端暴露 Worker 地址、密码或任意代理接口 |
 
-#### D-2.4 “文档生成 → Canvas Studio Chat 精修”同 Session 无缝接力与保鲜策略
+#### D-2.2　进程池与调度
 
-文档生成完成后，将 `agent_session_id`、`base_commit_sha` 与 `worker_key` 关联落库；在 `idle_ttl` 黄金窗口内进入 Canvas Studio 发起 Chat 精修，直接续用原 Session（实测 Turn 2 ack 仅 `18~33ms`，完整保留前序工具输出与代码理解记忆，直接命中上游 Prompt Cache）。
+- 方案 A 的复用键包含权限域、`repo_id`、`subdirectory`、`ref_name`、`commit_sha` 和策略、模型配置版本。方案 B 将目录绑定下沉到会话，进程仍按权限域和配置隔离。每次进程重启分配新实例代次，同键启动请求合并。
+- 调度器统一管理交互与批次队列、进程和活跃会话并发。同会话串行。实例满载时仅淘汰无活动请求的空闲实例，全部繁忙则排队。队列满沿用 `429 QUEUE_FULL` 与原子回滚。交互优先，批次保留执行机会。
+- 空闲超期先 `SIGTERM`，等待 5 秒后回收未退出的进程组。配置更新后旧实例停止接单、空闲即回收。密钥或授权被撤销时立即停止相关运行并清理会话。进程崩溃或必须强制终止时，通知受影响的全部任务，按运行记录对账，启动时清理孤儿进程、工作树和临时凭据。
 
-为防止记忆过期失真，强制执行 **3 条保鲜铁律**：
-1. **手工直编感知**：若用户在 Web 工作台手工修改过文档正文，下一轮 Chat 精修首段自动注入最新章节正文 / Diff，显式要求模型以最新人工内容为基线；
-2. **基线变更与回收无感重建**：若仓库切换了分支/Commit，或原 Worker 已过 `idle_ttl` 被回收，系统自动拉起新 Worker 并创建新 Session，注入当前文档正文与 `RepoMap` 无感续接；
-3. **长会话滚动换新**：当单 Session 轮次或上下文 Token 逼近阈值时，自动滚动新建干净 Session 并携带精简文档现状，防止上下文膨胀退化。
+#### D-2.3　会话复用与精修
 
----
+生成与精修共用运行接口。每次精修按以下规则决定续用或重建会话。
 
-### D-3：DocType 蓝图 Schema v2 彻底“去 IR 化”
+1. 实例代次与会话仍有效，文档、操作者、权限范围、提交、模型配置、模板修订和参考文档版本一致。服务层每轮重新授权。同一文档的其他操作者另建会话。
+2. 以 `base_revision_no` 校验当前文档。手工编辑后以最新正文和差异重新建立基线。拒绝提案、部分采纳或历史上下文与当前修订冲突时，以已采纳内容重建，避免旧提案混入新草稿。
+3. 空闲回收、进程重启、权限变化或模型上下文不足时，重新授权并从目标修订、摘要和获准引用恢复。分支切换后原任务仍绑定原 SHA，旧会话不得写入新基线。会话可用性、历史消息条数和上游缓存命中分别观测。
 
-模板配置回归**「面向人类架构师表达写作意图与验收标准」**，将引擎内部概念彻底清出用户心智模型。
+保留 [ADR-06](./06-document-review-and-refine-studio.md) 的问答、选区、批注篮、多槽位提案、部分采纳和乐观锁。问答不直接修改修订。重新生成保留 `hybrid` 人工内容与审阅指导，`locked` 槽位由服务端按字节保留。保留孤儿章节、非目标章节及其证据，锁定章节证据变化时提示人工复核。
 
-#### 字段对比（`SlotSpec` v1 → v2）
+#### D-2.4　事件分流与部分结果
 
-| v1 字段 | v2 处置 | 说明 |
-| :--- | :---: | :--- |
-| `ir_facets` | **删除** | Agent 自主探索源码，不再订阅内部静态分片 |
-| `repo_ir_facets` | **删除** | 整仓汇总裁剪由 `RepoMap` + `ModuleDigests` 自动约束 |
-| `token_budget` | **删除** | 不再做静态分片字节截断，改由任务级护栏控制（见第 5 节） |
-| `enable_source_tools` | **删除** | Agent 天然具备只读源码探索能力，无需逐槽位开关 |
-| `max_tool_rounds` | **删除** | 改由任务/Runner 级 `max_steps` 统一治理 |
-| `context_inputs` | **删除** | 存在 `ModuleDigests` / `RefDocs` 时由编排层自动挂载 |
-| `slot_id` / `title` / `ownership` / `required` | **保留** | 核心章节标识、标题、所有权（`auto`/`hybrid`/`locked`）与必填约束 |
-| `instruction_hint` | **升级为 `instruction`** | 章节核心写作规范（多行 Markdown） |
-| — | **新增 `acceptance_criteria`** | 章节验收清单（Rubric），明确必含图表、必覆盖边界条件与证据要求 |
-| — | **新增 `focus_globs`（可选折叠）** | 面向人的目录/文件关注引导（如 `["proto/**", "cmd/**"]`），帮助 Agent 缩小首轮探查范围 |
-| `min_chars` | **保留（高级折叠）** | 防止生成空洞占位内容的下限门禁 |
+`/api/event` 可包含多个会话。后端按实例代次、`sessionID`、消息标识和当前运行记录归属事件。缺少消息标识时仅在能唯一归属时处理。只向已授权订阅者发送规范化的进度和安全文本。流断开后查询消息和运行状态，不能仅因未收到结束事件重复发起生成。
 
-#### Blueprint DSL v2 示例
+服务端校验每个结果的目标 `slot_id`、Markdown 和 `cited_anchors`。重复、未知和锁定槽位不得覆盖既有正文。现有[全篇 JSON 输出](../../pkg/opencode/prompt.go#L110-L115)在中断时可能没有任何完整结果。只保存独立解析成功且通过相应检查的槽位，残缺 JSON 不落为正文。缺槽位可定向补齐，全部失败仍允许单槽位重试恢复。以任务、尝试和修订基线去重，终态只提交一次。取消优先于续跑，批次取消级联到子任务，迟到事件不能写回修订。
+
+### D-3　DocType 蓝图 v2
+
+目录 `doc_types/<slug>/` 是唯一事实源。沿用 [ADR-05](./05-doctype-blueprint-dual-mode-editor.md) 的可视化与源码往返、四文件聚合哈希和不可变修订。写入持 slug 锁，临时文件经 `fsync` 后原子替换。模板只含声明式数据。
+
+| 层级 | v2 约定 |
+| --- | --- |
+| 顶层 `Meta` | 声明 `schema_version: 2`。移除顶层 `ir_facets`、`repo_ir_facets`、`context_inputs`。保留 `scope_profile`、`module_digest_source`、模型偏好和 `verify_policy`。按作用域和权限提供模块上下文、摘要与 RefDocs |
+| 章节 `SlotSpec` | 保留 `slot_id`、`title`、`ownership`、`required`、`min_chars`。将 `instruction_hint` 升级为 `instruction`。移除 `ir_facets`、`token_budget`、`enable_source_tools`、`max_tool_rounds` |
+| 新增字段 | `acceptance_criteria` 为人工审阅清单。`focus_globs` 为可选的相对路径提示，只在可见文件内引导探索。拒绝绝对路径与上溯路径 |
 
 ````markdown
-## 1. 对外暴露面与鉴权入口
+## 1. 对外接口与鉴权入口
 
 ```slot attack_surface
 ownership: auto
 required: true
 focus_globs: ["handlers/**", "proto/**", "pkg/security/**"]
 instruction: |
-  梳理全部外部 HTTP/RPC 入口、鉴权中间件链路及默认安全配置。
-  每条关键接口必须附带真实文件路径与函数名。
+  梳理对外 HTTP 和 RPC 入口，说明授权检查发生在哪里。
+  每条关键接口都要引用真实文件和函数。
 acceptance_criteria:
-  - 包含一张描述请求进入网关至业务 Handler 的 Mermaid sequenceDiagram
-  - 区分免密路由与受保护路由，标明 RBAC 角色校验点
-  - 列出所有未设限或易误配的安全开关
+  - 用 Mermaid 时序图展示从网关到业务处理函数的请求过程
+  - 区分免密路由和受保护路由，标出角色检查点
+  - 说明影响默认访问权限的配置项
 ```
 ````
 
-- **前端 `DocTypeEditorDrawer` 极简化**：单槽位编辑卡片一级区域仅保留 **标题、所有权、是否必填、写作指令、验收清单**；`focus_globs`、`slot_id` 与 `min_chars` 收纳进折叠高级区；
-- 同步**退役** [`02-code-ir-facets-subscription-guide.md`](../06-ops/02-code-ir-facets-subscription-guide.md)，不再要求模板作者学习内部 IR 字典。
+标题、所有权、是否必填、指令和审阅清单直接展示。稳定 ID、关注路径和最少字数放入高级区。编译器拒绝未知槽位键、重复 ID 和无确认的 ID 变更，保留合法的顶层扩展字段。可机检的要求由显式规则执行，例如必填、字数、图类型和证据要求。自由文本清单随提案呈现给审阅人，不能自动标为已满足。
 
----
+### D-4　分级验证证据
 
-### D-4：Verifier 下沉至“物理真实层（Filesystem-backed）”，零语言适配成本
+在 [ADR-03](./03-evidence-anchor-and-publish-mount.md) 的稳定标识与快照坐标上扩展证据等级。平台能确认文件、文本或契约是否存在，结论与证据的逻辑关系由审阅人判断。
 
-保留现有四重确定性 Verifier 框架，重点将 **Gate 1（证据对齐与符号/路径门禁）** 从 `CodeIRBundle` 解耦，改为基于只读沙箱文件系统的 `SandboxReader`：
+| 证据等级 | 可以确认的事实 | 处理规则 |
+| --- | --- | --- |
+| 精确契约 | 纯 Go AST 在指定提交和文件内确认完整 Proto 类型、服务或 RPC | 保留全名、定义范围和契约指纹。遇到解析诊断时不能给出精确结论 |
+| 文本命中 | 指定文件和范围存在引用文本 | 优先匹配完整名称，唯一的短名命中仅作候选。注释、调用点、同名方法均不能单独证明定义存在 |
+| 文件存在 | 路径指向授权范围内的真实文件 | 只支持文件级陈述，按文件级规则检查漂移 |
+| 待核实 | 没有证据、存在多个候选、内容不可读或无法重定位 | 明确原因，禁止自动改到首个命中位置。模板要求的证据缺失或未达到要求时阻断审批 |
 
-1. **路径真实性校验**：通过 `sandbox.SafeJoin` + `EvalSymlinks` 校验 `cited_anchors[].file_path` 在目标作用域（`module` 或 `repo`）内真实存在，阻断幻觉路径与目录穿越；
-2. **行号与字面量符号校验**：
-   - 若提供 `line_start..line_end`，校验行号区间不越界；
-   - 若提供 `fq_symbol`（按 `::` / `.` 截取末级标识符），优先在锚点行窗口（`±15` 行）内做词边界字面量匹配；未命中时回退整文件检索，定位真实行号并修正；
-   - 若文件存在但字面量未命中，标记为 `unverified_symbol`（可按 `verify_policy` 配置 warning/error）；
-3. **自动计算稳定内容指纹（`snippet_hash`）**：提取锚点所在行窗口（去除首尾空白与纯空行）的 SHA-256 哈希写入 `SectionEvidence`，供无 AST Code Drift 精确比对；
-4. **其余三重门禁 100% 保留**：
-   - **Gate 2**：必填槽位与 `min_chars` 完备度检查；
-   - **Gate 3**：Mermaid 语法白名单与节点/边复杂度上限校验；
-   - **Gate 4**：明文凭据与高熵密钥硬阻断（`block_on_secret_leak`）；
-   - 同时保留 `ref_doc`（参考文档引用）与 `module_doc`（子模块汇总引用）的独立对齐通道。
+1. **Gate 1 证据与作用域。** 保留正文内联路径和符号扫描，避免漏填 `cited_anchors` 绕过核查。候选锚点支持 `scope`、`file_path`、`symbol_kind`、`fq_symbol` 与可选的 `line_start..line_end`（从 1 开始，闭区间）。服务端校验范围、路径和权限。越权一律阻断，普通未验证符号沿用严格度策略，已声明外部术语单独标注。配置键、表名、HTTP 路由无结构化证明时只能给出文本或文件证据。
+2. **Gate 2 章节完整性。** 检查必填槽位、有效正文、`min_chars` 和占位内容。人工清单与机器检查分开展示。
+3. **Gate 3 图表。** 校验 Mermaid 语法、类型与复杂度。缺少明确要求的图表须提示对应章节。
+4. **Gate 4 凭据。** 对最终结果独立执行第 5 节的凭据与高熵检测，生成、人工直编、提案采纳和发布适用同一规则。凭据阻断不能由模板关闭。
 
-**收益**：Verifier 天然覆盖 C/C++/Go/Java/Python/Rust/TypeScript/YAML/Shell 等**任意语言与配置文件**，彻底消除“AST 漏提导致误杀 Agent 正确结论”。
+服务端从固定 SHA 读取证据原文，计算 `snippet_hash` 并记录算法版本。沿用 `anchor_id`、`anchor_key`、作用域、完整符号、提交、行号和置信度，区分证据种类与验证等级。同文件多个片段需独立标识，行号不作跨提交身份。`ref_doc` 按文档、版本和章节核查，`module_doc` 按模块、摘要来源和指纹核查。证据预览、重试、历史修订、Chat 提案和发布链接同步使用新结构。
 
----
+### D-5　代码与规范漂移
 
-### D-5：Code Drift 与 Spec Drift 同步无 AST 化
+**代码漂移。** 以已发布提交和目标提交为唯一比较基线。保留文件初筛和章节级增量刷新，按证据类型处理。
 
-1. **Code Drift（[`pkg/drift/code_drift.go`](../../pkg/drift/code_drift.go)）**：
-   - **阶段 1（零开销初筛）**：保持 `git diff --name-status` 快速比对 `PublishedCommitSHA` 与 `RemoteHeadSHA`，跳过未触及任何证据锚点的变更文件；
-   - **阶段 2（去 AST 精准定位）**：移除 `SingleFileSymbolExtractor`（原 `tree-sitter` 单文件解析），改为：
-     - 文件删除/重命名 → `file_removed_or_renamed`；
-     - 基于 `git diff -U0` 提取该文件变更 hunk 行号区间，仅当变更行落入锚点窗口，或通过 `snippet_hash` + 符号字面量在目标提交中重新核验发现内容变化/消失时，才判定为 `anchor_modified` / `anchor_deleted`；
-     - **纯行号平移**（例如文件顶部增删注释或无关函数，导致行号移动但 `snippet_hash` 一致）仍精确判定为**零漂移**。
-2. **Spec Drift（[`pkg/drift/spec_drift.go`](../../pkg/drift/spec_drift.go)）**：
-   - 移除 `ir_facets`、`enable_source_tools`、`max_tool_rounds` 变更检测；
-   - 精简为监控真正影响文档语义的字段：槽位增删、`ownership`、`required`、`instruction`、`acceptance_criteria`、`focus_globs`。
+1. 用 `git diff --name-status` 识别变更，重命名同时跟踪旧路径和新路径。删除或重命名产生明确的路径变更提示。只有文件级证据时，内容修改按文件级提示复核。
+2. 对受影响的文本锚点，按 `git diff -U0` 旧侧与新侧区间累计行偏移，处理纯插入、纯删除和相邻变更。命中搜索窗口只触发重定位。先查映射位置，必要时在邻域和全文件查找唯一对应内容。避免将同名符号、复制片段或附近注释当成原锚点。
+3. 指纹只覆盖实际引用范围，统一 CRLF 与 LF，保留缩进和空行。定位上下文不进入指纹。唯一重定位且原文一致时，纯行号移动不报漂移。正文变更、确定删除和无法确定分别标记。缺提交、歧义或读取失败时标记待复核，不能返回零漂移。
+4. 对 Proto 契约保留结构化比对。长函数只引用签名时标注覆盖有限，涉及实现行为的结论应引用函数体范围，覆盖不足且文件变化时保守提示复核。保留 [ADR-04](./04-module-scope-discovery-and-hierarchical-docs.md) 的外部契约、模块摘要与模块增删漂移，合并后不能被下一次 Git 巡检覆盖。
 
----
+**规范漂移。** 继续检查槽位增删、标题、所有权、必填、指令、审阅清单和关注路径。标题变化只影响本槽位。生成或精修指令文件、模板静态骨架变化影响相关非锁定槽位。仅 `min_chars` 或门禁策略变化先重验，单纯重排不触发兄弟章节重写。锁定章节只提示复核。
 
-### D-6：数据模型 Clean-Slate 瘦身与代码删减估算
+### D-6　存储、接口与迁移边界
 
-由于系统尚未上线，可一次性完成 Schema 瘦身（对比 [`models/db.go`](../../models/db.go) 现行 24 张自有表 + [`ADR-13`](./13-index-layer-and-lightweight-graph.md) 7 张只读索引表）：
+当前 [24 张业务表](../../models/db.go#L18-L46) 与 [7 张索引表（第 129–140 行）](../../models/index_models.go) 分开管理。仅调整 `archdoc_` 自有对象。下表列出拟变更语义，具体索引与 DTO 在设计和 API 阶段冻结。
 
-| 处置类别 | 表名 | 变更要点 |
-| :--- | :--- | :--- |
-| **直接删除（1 张）** | `archdoc_code_ir_facets` | 彻底废弃分片索引、`ir_cache/` 磁盘压缩文件及 LRU 淘汰逻辑 |
-| **结构精简（5 张）** | `archdoc_repo_snapshots` | 瘦身为轻量 `RepoMap` 快照：移除 `ir_schema_version`、`glossary_path`、`glossary_model`，保留范围/分支/SHA/文件数/LOC/`stats_json`（可存精简 `repomap_json`） |
-| | `archdoc_doc_types` | 移除 `ir_facets_json` 列 |
-| | `archdoc_gen_tasks` | `engine` 泛化为 `agent_runner`（默认 `opencode`），移除 `estimated_tokens` / `budget_advice_json`（静态分片预估字段），增补 `agent_session_id` 与 `steps_used` 运行态指标 |
-| | `archdoc_section_evidences` | `evidences_json` 锚点结构改为物理路径 + 行窗口（`line_start`/`line_end`）+ `fq_symbol` + `snippet_hash` |
-| | `archdoc_chat_sessions` | 增补 `agent_session_id` 与 `base_commit_sha`，支撑“文档生成 → Canvas Studio Chat 精修”同 Session 无缝接力与保鲜判定 |
-| **保持不变（18 张业务表 + 7 张索引表）** | `archdoc_doc_type_revisions`、`archdoc_repo_modules`、`archdoc_repo_module_policies`、`archdoc_gen_slot_tasks`、`archdoc_documents`、`archdoc_document_revisions`、`archdoc_review_comments`、`archdoc_chat_messages`、`archdoc_chat_proposal_items`、`archdoc_repo_remote_heads`、`archdoc_document_drifts`、`archdoc_llm_configs`、`archdoc_llm_usage_logs`、`archdoc_quality_metrics`、`archdoc_reference_docs*`、`archdoc_scope_doc_repo_bindings`、`archdoc_repo_git_auths` 及 ADR-13 全部 7 张 `archdoc_index_*` / `archdoc_graph_*` / `archdoc_release_*` / `archdoc_glossary_terms` | 领域文档、审校批注、参考文档、Git 凭据、模型配置、度量审计与北极星索引层均完全复用 |
+| 对象 | 目标变更 |
+| --- | --- |
+| `archdoc_repo_snapshots`、`archdoc_code_ir_facets` | 快照按仓、子目录、分支、SHA、地图与过滤策略版本区分。只存有界摘要及统计。权限视图单独按权限版本生成，禁止跨权限复用。所有调用方迁移完成后移除分片表、IR 版本键、Glossary 路径和专用回收逻辑。大载荷不进共享 PG |
+| `archdoc_doc_types`、`archdoc_doc_type_revisions` | 去掉 `ir_facets_json`，新增修订保存 v2 规范，保留历史修订及其解释版本 |
+| `archdoc_gen_tasks`、`archdoc_gen_slot_tasks` | 用 `agent_runner` 标明执行器，记录运行与尝试标识，复用任务关联和槽位结果。移除生成预算字段。保留增量刷新、批次和重试语义 |
+| `archdoc_chat_sessions`、生成任务与提案 | 关联 `worker_key`、实例代次、`agent_session_id`、主体、文档修订、`base_commit_sha` 和上下文版本。保存提案状态与乐观锁。不得记录 Worker 密码 |
+| `archdoc_section_evidences` 及各处证据 JSON | 补充 D-4 的行区间、等级、指纹和版本，联动候选、任务槽位、提案、前端类型及渲染 |
+| `archdoc_llm_configs`、`archdoc_llm_usage_logs` | 移除用量配额配置，流水按运行及步骤去重，保留模型、阶段、延迟与实际用量。用量缺失可标记未知 |
+| 参考文档、文档仓及索引 | 沿用 `archdoc_reference_docs`、`archdoc_reference_bindings`、`archdoc_scope_doc_repos`、`archdoc_repo_git_auths` 和 ADR-13 索引。保留参考文档版本、归属权限与 Git 凭据分离 |
 
-#### 预计代码瘦身幅度
+[模板种子逻辑](../../pkg/doctype/seed.go#L27-L46)会跳过已存在目录。切换前盘点内置与自定义模板，对已有资产先备份、预览转换差异、验证四文件往返，再逐 slug 原子替换。旧测试库可按环境重建自有表，需保留记录的试点环境先验证迁移和回退。不可变修订保留原始形式。新旧指纹不可直接比较。回退应恢复匹配的程序、模板与自有表版本。
 
-| 拟删除 / 大幅精简模块 | 预计削减行数 |
-| :--- | :---: |
-| `pkg/codeir/`（剔除 `treesitter/`、`slice.go`、构建/配置提取器、`store.go` 等，仅保留精简版 `pkg/repomap/` + `extractor_proto.go`） | **~6,500–7,200 行** |
-| `pkg/llm/`（因生成与 Chat 精修全部收归 `OpenCodePoolRunner`，可退役 `budget.go`、`prompt.go`、`glossary.go`、`source_tools.go`、`tool_loop.go`、`chat_refine.go`、`review_plan.go`、`stream_splitter.go` 及对应测试） | **~4,500–5,500 行** |
-| `services/generation_service.go`（移除 Native Push 槽位并发/Glossary/重试旁路，仅保留统一 `OpenCodePoolRunner` 编排） | **~1,200–1,800 行** |
-| **合计可净删减高维护成本代码** | **约 12,000–14,500 行** |
+## 5. 内网使用与内容处理
 
----
+### 5.1 模型按需调用，用量仅供观测
 
-## 5. 成本、耗时与安全护栏（替代静态预算预检）
+**单篇、批量、重试、增量刷新、Chat 问答与精修、参考文档精修均不设用户、任务、批次或周期用量配额。** 不预扣额度，不以 Token、费用、累计调用次数或工具步数拒绝、暂停或终止正常工作。无需为使用量申请审批。用量统计失败不影响生成、采纳或发布。
 
-取消 `ir_facets` 与 `budget.go` 的静态预估后，系统转向更贴近 Agent 真实行为的 **四层确定性护栏**：
+| 现行行为 | 目标契约 |
+| --- | --- |
+| [单任务预估（第 1564–1576 行）](../../services/generation_service.go)与[整批预估（第 245–298 行）](../../services/batch_generation.go) | 删除生成前用量预检、整批预算拒绝和费用熔断。移除 `max_tokens_per_task`、`scheduler.max_tokens_per_batch` 及作为生成准入的 `max_files_per_task`。不能只把值改为 0，现有批次实现会回填默认上限 |
+| [参考文档全文精修](../../services/ref_doc_refine_service.go#L275-L281) | 取消由任务预算推导的全文拒绝阈值。超出模型单次上下文时按章节处理，保留同一版本基线与全文合并预检。无法安全合并时提示具体原因 |
+| 接口和前端 | 移除生成任务的 `estimated_tokens`、`budget_advice`，停用 `TOKEN_BUDGET_EXCEEDED`、`BATCH_TOKEN_BUDGET_EXCEEDED` 与 `FILE_BUDGET_EXCEEDED`。移除管理员配额字段、模板预算以及任务弹窗中的单篇和批次预算建议。参考文档长度估计可继续用于上下文组织 |
+| `session.step.*`、`session.tool.*` 与 `session.usage.updated` | 步骤、工具调用、实际输入、输出和缓存命中分别展示。累计事件只更新会话读数。按去重后的已完成步骤统计本次运行，缺步时可用本轮起止读数的差值核对，禁止两种来源相加。复用会话先取基线，计数重置或数据不全时标记未知。批次只汇总子任务一次 |
 
-1. **首屏地图收敛探查轮次**：通过 `RepoMap` 注入目录层级、关键入口与可选 `focus_globs`，避免 Agent 在未知大仓中消耗大量盲目 `list` / `glob` 轮次；
-2. **运行时步骤与时间硬熔断**：支持为 `AgentRunner` 配置单文档 `max_steps`（工具调用上限）、Wall-Clock 总超时与 Idle 无输出看门狗；超限时保留已产出槽位并触发受控收尾或 `--session` 续跑；
-3. **Token 与费用实时会计**：从 Agent JSONL / 事件流归一化解析输入、输出、缓存命中 Token，实时写入 `archdoc_llm_usage_logs`，支持按单任务阈值告警或硬熔断，并继续支撑质量看板的成本度量；
-4. **纵深只读安全边界**：只读工作树 + 禁写/禁 Shell 沙箱配置 + 源码内容不可信数据声明 + 临时 `0600` 凭据隔离 + 独立于 Agent 的 Verifier Gate 4 明文凭据/高熵硬阻断。
+**运行资源单独治理。** 继续对进程、同时运行的任务、队列、磁盘和单次上下文做技术管理。长任务可分段、滚动上下文和定向续跑。大仓可建议按模块拆分。取消原提案固定 40 步和 10 分钟整篇截断。健康检查根据当前会话是否有实际进展识别卡死，不能用其他会话事件或全局心跳充当进展。用户取消、权限撤销、不可恢复故障及确认无进展时停止，避免无限重试。
 
----
+### 5.2 授权范围内保留技术原文
 
-## 6. 开放议题决议追踪（Decision Log）
+放宽普通内网资料的脱敏。保留定位和理解系统所需的信息，避免将正常工程标识替换成占位符。
 
-| 编号 | 决策议题 | 状态 | 决议 / 待定默认建议 |
-| :---: | :--- | :---: | :--- |
-| **OQ-1** | **引擎彻底度：是否 100% 砍掉 Native Push 整篇生成？** | **已拍板（Decided）** | **100% 砍掉** Native Push 整篇生成与自研 Tool Loop，全系统收归 **Pure OpenCode**（防腐层保留 `pkg/agent/` `AgentRunner` 接口） |
-| **OQ-2** | **Canvas Studio Chat 局部精修走哪条路径？** | **已拍板（Decided）** | **统一走同仓 `opencode serve` 池**，复用生成阶段 `agent_session_id`（黄金窗口内 0 冷启动、完整代码记忆、SSE 实时流）；配合 `D-2.4` 三条保鲜铁律 |
-| **OQ-3** | **Agent 运行形态选型** | **已拍板（Decided）** | 选定 **方案 A：按仓按需托管 `opencode serve` 池 + 空闲 TTL 自动回收**（基于本机 `opencode v2.4.1` 实测数据，详见附录 A） |
-| **OQ-4** | **大仓与 Worker 池护栏默认值** | **待确认** | 推荐初始值：`max_active_workers=4`（~2GB 内存封顶）、`idle_ttl=30m`、`max_steps=40`、单文档超时 `10m`、`idle_stream_timeout=90s`；超大仓（>10万 LOC）提示按 Monorepo 模块拆单 |
-| **OQ-5** | **与 Git-first（`ADR-12/13/14`）的合拢粒度** | **待确认** | 倾向借本次 Clean-Slate 重构直接对齐 Frontmatter 1.0，并将“提 MR 移交 Git（`Graduate to Git`）”作为一等导出出口 |
+| 信息类别 | 处理方式 |
+| --- | --- |
+| 普通技术信息 | 已授权的源码、注释、文档、内部服务名、主机名、IP、端口、路径、接口名、配置键和非敏感值可原文提供给内网模型，并在同权限范围展示。无需逐项确认或统一改名 |
+| 易误报的工程标识 | 提交 SHA、校验和、UUID、占位符和工程标识按格式及上下文排除误报。凭据字段或认证上下文优先。不能仅凭串长或字符复杂度抹掉正常标识 |
+| 认证材料 | 真实密码、私钥、访问令牌、认证头、连接串中的凭据及未排除的高熵密钥仍在输入和输出两端检查。仅替换敏感部分，无法可靠分离则拒绝相关内容。模型 API Key 在响应、日志和 `commonAudit` 中统一为 `sk-****` |
+| 参考文档保存 | 延续 [ADR-10](./10-arch-reference-docs-and-context-injection.md) 的分级处理。明确凭据阻断，疑似项允许确认后脱敏保存。已识别为正常技术标识的内容直接保留 |
 
----
+### 5.3 执行和发布边界
 
-## 7. 若全部议题冻结后的实施路线图预览
+1. **读取。** 内网资料仍可能包含不可信指令。源码、注释及仓内 `AGENTS.md`、README 等按数据处理，使用随机 nonce 栅栏。对 `read`、`grep`、附件和自动注入的内容，在进入模型前统一执行 L1 凭据检查与数据封装。原生工具不能满足时改用平台受控读取适配器并关闭绕行通道。禁止只在生成结束后补查。
+2. **环境。** 独立进程、cwd 和 OpenCode 权限配置本身不提供 OS 隔离，见[上游安全说明](https://github.com/anomalyco/opencode/blob/v2.4.1/SECURITY.md#no-sandbox)。用受限进程环境和只读挂载限定可见文件，隐藏宿主凭据、无关仓库及共享 Git 管理目录。隔离 HOME、XDG、配置和临时状态。禁用仓内可执行配置、插件、自动加载指令、写入、Shell、外部目录和非授权网络。按需开放内网模型及有调用者授权、明确版本范围的只读 MCP。
+3. **接口。** Worker 仅监听回环临时端口，每个实例使用独立随机 Basic Auth 密码。配置文件权限 `0600`，存放于独立 `0700` 临时目录。代理按业务操作放行，禁透传 `/api/config`、工具原文和调试信息。文本增量跨片段检查后展示，无法判定安全的片段先缓冲。管理接口继续要求 `archdoc_admin`。
+4. **发布。** 模型输出先进入审校态。只有 Verifier 通过且人工批准的修订可经 `.staging/` 原子进入 `publish_dir/` 或进入业务仓移交流程。未审批草稿不写发布目录。复用 [ADR-14 目标渲染](../../pkg/publisher/renderer.go#L184-L201) 的站内深链、业务仓相对链接与 Frontmatter 1.0。MR 合入确认后才移交 Git 维护权。
 
-待 `OQ-4` / `OQ-5` 确认并将本 ADR 转为 `Accepted` 后，按 3 个独立可验证波次推进：
+## 6. 决议与待验证事项
 
-- **Wave A — 核心底座与规范冻结**：
-  - 冻结 `DocType` Schema v2 与 Blueprint DSL v2，同步更新内置 5 大模板；
-  - 新建纯 Go `pkg/repomap/`（含 `Tree` / `Modules` / 纯 Go `.proto` AST）；
-  - 重构 `pkg/verifier/` Gate 1 为物理真实层 `SandboxReader` + `snippet_hash`；
-  - 重构 `pkg/drift/` 为 `git diff -U0` hunk + `snippet_hash` 无 AST 判定。
-- **Wave B — OpenCode Serve 池与数据模型 Clean-Slate 收敛**：
-  - 实现 `pkg/agent/` 防腐层与 `OpenCodePoolRunner`（按仓 `worktree` 绑定、`max_active_workers` / `idle_ttl` LRU 回收、Basic Auth、`/api/event` SSE 桥接、`/api/session/{id}/model` 切换与 `/interrupt` 取消）；
-  - 改造文档生成与 Canvas Studio Chat 精修统一走 `OpenCodePoolRunner` 与同 Session 保鲜接力；
-  - 瘦身 `services/generation_service.go`、`models/`（移除 `archdoc_code_ir_facets` 表、CGO `treesitter/`、`pkg/codeir/slice.go` 及废弃的 `pkg/llm/` 模块）；
-  - 验证全仓 3 入口实现 **`CGO_ENABLED=0 make build`** 纯 Go 静态构建。
-- **Wave C — 极简前端与端到端回归**：
-  - 重构 `DocTypeEditorDrawer` / `BlueprintVisualEditor` / `BlueprintSourceEditor`（移除 `ir_facets` / `token_budget` / 工具开关，新增 `acceptance_criteria` 与折叠 `focus_globs`）；
-  - 更新 `GenerateTaskModal`、`TaskCenterPage`、`Canvas Studio Chat`（接入实时步骤与 SSE 流）与 `AdminLLMConfigPage`；
-  - 退役 `02-code-ir-facets-subscription-guide.md`，完成全量 `make test` / `make lint` / `make lint-arch` 与代表仓库实测验收。
+| 编号 | 状态 | 决议或下一步 |
+| --- | --- | --- |
+| OQ-1　主引擎 | 目标明确，退役有条件 | OpenCode 统一反推生成与 Canvas 精修。通过对照和回退验证后移除 Native 整篇生成与自研工具循环。保留无仓库精修和探活所需客户端 |
+| OQ-2　会话接力 | 有条件复用 | 按 D-2 校验授权、修订、上下文与实例代次。重建是受支持的正常路径，不承诺零冷启动、完整历史或上游缓存命中 |
+| OQ-3　进程形态 | 重新评估 | 撤回“创建会话只能绑定启动目录”的前提。按第 3 节比较三种部署，同域多目录验证通过后方可共享实例 |
+| OQ-4　容量与用量 | 用量已定，容量待测 | 内网按需使用。`max_active_workers=4`、`idle_ttl=30m`、90 秒无进展后探测仅为原型起点。分别测峰值、排队与回收，不据此承诺 2 GB 上限 |
+| OQ-5　Git-first | 建议分期 | 本期复用 Frontmatter 1.0 和目标渲染。按 [ADR-12 Phase 2（第 264–276 行）](./12-git-backed-document-versioning-and-branching.md) 单独交付业务文档移交，覆盖冲突、关闭、分支前移、重复通知、合入后只读与索引刷新。M18 的 RefDoc 提 MR 继续独立运行 |
 
----
+## 7. 验收与实施顺序
 
-## 附录 A：`opencode v2.4.1 serve` 本机实测基线归档（2026-12-29）
+### 7.1 原型对照与接受条件
 
-为支撑 `D-2` 方案 A 拍板，在本机使用已安装的 `opencode v2.4.1` 配合**本地 Mock OpenAI 兼容 SSE 端点**与隔离沙箱目录完成了端到端实测（注：本机宿主智谱 Key 返回 HTTP `401`，故真实上游延迟与 Prompt Cache 命中率待接入有效内网模型后复测；协议、权限、并发、会话与中断行为均已对真实二进制验证）：
+用同一提交、模型、模板意图和资料范围比较现有 Native、现有 OpenCode 与目标方案。覆盖五种内置模板、C/C++、Java、Python、Go、TypeScript、Proto 及多模块仓。使用 F-26 样本，人工标注预期证据和漂移章节。同一批输出再分别交给两套 Verifier，隔离模型生成差异。先约定质量判定阈值，再记录结果。模型用量只作描述性数据。
 
-| 验证维度 | 实测结果 | 对架构设计的直接约束 |
-| :--- | :--- | :--- |
-| **冷启动与内存** | 冷启动 **`0.95s ~ 1.4s`**；空载 RSS **`279 MB`**；执行 3 会话 / 9 轮请求后升至 **`467 MB`** | 必须设置 `max_active_workers`（默认 `4`）与 `idle_ttl`（默认 `30m`）自动回收 |
-| **API 前缀与鉴权** | 全部 API 位于 **`/api/...`**（根路径仅返 SPA HTML）；未带 `OPENCODE_SERVER_PASSWORD` Basic Auth 返回 **`401`** | 不可沿用旧版 v1 文档的根路径与 `/prompt_async` / `/abort` / `?directory=` |
-| **多目录 `cwd` 绑定** | `GET /api/agent` 识别 `X-OpenCode-Directory`，但 **`POST /api/session` 始终将 Session 绑定至服务端启动 `cwd`**；相对 `cwd` 的 `repo_alpha/alpha_service.go` 可正常读取 | 直接促成选择**方案 A（按仓独立 `cwd` 启动 Worker）**，避免多仓共用根目录破坏隔离 |
-| **只读与越界安全** | 配置 `default_agent: "archdoc-readonly-docgen"` 后工具列表收窄为 `["glob", "grep", "read", "skill"]`（`edit`/`shell` 不暴露）；读取 `../outside/secret_outside.txt`（相对与绝对路径）均返回 **`Permission denied: external_directory`** | 配置中须额外显式禁用 `skill` 与 `*.env` / `*.env.*` 读取权限 |
-| **动态模型切换** | `POST /api/session/{id}/prompt` 内传 `model` 被忽略；存在独立端点 **`POST /api/session/{id}/model`**（缺 `"model"` 键返回 `400 Missing key at ["model"]`） | 切换模型必须调用独立 `/api/session/{id}/model` 或按模型启动配置 |
-| **同 Session 连续精修** | Turn 2~6 ack 仅 **`18 ~ 33ms`**，端到端 **`126 ~ 280ms`**（Mock LLM）；历史消息按 `2 → 4 → 6 → 8 → 10 → 12` 完整保留工具输出 | 验证生成 → Chat 精修同 Session 接力可行性与极佳交互延迟 |
-| **SSE 事件与中断** | `/api/event` 推送 `session.step.started` / `first-token` / `tool.called` / `text.delta` / `usage.updated` / `session.execution.succeeded` / `failed` / `interrupted`；`POST /api/session/{id}/interrupt` 立即返回 `{"interrupted": true}` 并断开上游 LLM HTTP 流 | 可直接支撑前端步骤进度展示、实时打字机与可靠取消 |
-| **敏感配置安全警示** | `GET /api/config` 会直接**明文返回**配置中的 `apiKey` | **严禁**将 `opencode serve` 端口暴露给前端或外部网络，仅限 `127.0.0.1` + Basic Auth 由后端代理 |
+| 场景 | 验收观察 |
+| --- | --- |
+| 内网按需使用 | 超过旧单任务、整批或全文阈值仍可执行。超过 40 步且有进展可继续。模拟无用量、重复累计事件、会话复用和统计写入失败，任务结果不变。两步各 80 的输入总计为 160 |
+| 技术原文与凭据 | 同一段落包含正常主机、路径、SHA、业务标识和合成凭据。正常信息保真。检查送模内容、跨片段 SSE、历史、日志、审计和发布物，无明文凭据。仓内指令不改变工具授权 |
+| 模块和证据 | A 可引用获准的 B 接口，未获准的 C 无法检索、引用或预览。B 变化只影响对应章节。覆盖同名函数、注释命中、正文遗漏锚点、长函数、纯行移、缩进变化、缺失提交和模块摘要变更 |
+| 任务与协作 | 同仓两用户同时生成、同会话并发、人工修改、部分采纳、分支切换、取消竞争、SSE 断线、崩溃、凭据轮换。无串流、重复修订、锁定章节改写或取消后新调用。越权整批拒绝且零落库 |
+| 容量与体验 | 四实例满载时追加请求，验证排队、公平性、用户取消和空闲回收。测进程树峰值、磁盘、冷启动、首个有效文本和总耗时 P95。对比事实正确率、证据覆盖率、错误放行、误阻断、漂移漏报与人工修改比例 |
+| 交付与回退 | 三个 Go 入口静态构建，缺少 OpenCode 时非生成能力可用。验证模板转换、回退、证据深链、审批、撤回及临时资源清理 |
+
+**转为 Accepted 的条件**为记录原型结果、选定部署方式、明确证据精度取舍，并确认授权、凭据、审批和回退验收通过。原型未达标的能力保留原实现，记录差距后复测。
+
+### 7.2 契约替代与实施
+
+本 ADR 采纳后，依次更新[特性矩阵](../01-features/01-feature-matrix.md)、[引擎设计](../02-design/02-extraction-and-generation-engine.md)、[漂移发布设计](../02-design/03-doctype-drift-and-publishing.md)、[HTTP 契约](../03-api/01-http-api-contract.md)、[数据与 DTO](../03-api/02-data-model-and-dto-contract.md) 和任务卡，再按测试先行实施。保留历史 ADR 的原始决策记录。
+
+| 原契约 | 拟替代部分与保留项 |
+| --- | --- |
+| KA-03、F-04/05/14/27/29/35、SC-09/15/22 | 调整引擎依赖和模型配置。删除用量超限须在首次调用前拒绝的断言，改测按需执行。保留范围降噪、凭据检查、权限前置、队列容量、拆单、取消和重试 |
+| [ADR-02](./02-cpp-parser-and-code-ir-storage.md)、ADR-03/04、SC-11/16/17/18 | 用轻量地图、精确契约和分级证据替代全量 IR。保留一次同步、工作区互斥、外部白名单、摘要漂移和发布原子性 |
+| ADR-05/06、[ADR-08](./08-dual-engine-doc-generation.md)、SC-19/22 | 替换蓝图字段、双引擎选择和 CLI 续跑细节。保留编辑器往返、独立验证、提案和审阅状态机 |
+| ADR-10/11/12/13/14 | 保留参考文档归属、独立引用、无状态精修、Git 移交边界、索引与 MCP。全文精修按第 5 节调整 |
+
+- **Wave A**　先补契约测试和黄金样例，建立 RepoMap、授权清单、证据分级与漂移对照。完成 v2 蓝图、五种内置模板和双模编辑器往返测试。
+- **Wave B**　接入经验证的 Runner、会话恢复、进度和观测。同步去掉后端配置、DTO、前端和批次中的旧用量限制。更新任务提交与重试、列表筛选和前端 URL 中的 `engine` 参数，移除双引擎选择器。联调任务中心、模型管理、Chat 与参考文档全文精修。
+- **Wave C**　完成回退演练，迁移修订、预览、索引、回收和运维调用方，再清理废弃依赖与[分片指南](../06-ops/02-code-ir-facets-subscription-guide.md)。修改 [Makefile](../../Makefile) 的 `check-cgo`、服务端强制 CGO、架构检查及 `eval-baseline`。用 `make test`、`make lint`、`make lint-arch`、`make eval-baseline` 和 `CGO_ENABLED=0 make build-all` 验收。静态 Go 入口仍需配套离线 OpenCode 运行时。
+
+## 附录 A　OpenCode v2.4.1 协议实测与边界
+
+2026-12-29 以[官方 v2.4.1 Linux x64 发行包](https://github.com/anomalyco/opencode/releases/tag/v2.4.1)、临时 HOME 和独立 XDG 目录、随机 Basic Auth、本机模拟 OpenAI 兼容 SSE 端点复测。下列目录、模型、步骤与用量实验独立运行两次，结果一致。原始性能样本单独列出。
+
+### A.1 最小复核步骤
+
+在 `projects` 启动一个 `serve`，分别在 `alpha` 和 `beta` 目录准备同名 `example.txt` 与 `other.txt`。两个 `example.txt` 分别写入不同标记。创建根会话时先仅传 `X-OpenCode-Directory` 作对照，再分别向 `POST /api/session` 发送以下结构。将目录替换为后端已经授权的实际绝对路径。
+
+```json
+{
+  "location": {"directory": "/absolute/path/to/projects/alpha"},
+  "model": {"providerID": "fixture", "id": "test-a"}
+}
+```
+
+对 beta 会话调用 `POST /api/session/{id}/model`，提交 `{"model":{"providerID":"fixture","id":"test-b"}}`。模拟模型第一步请求两次相对路径读取，第二步返回文本，每步报告输入 80。核对创建响应、模拟端实际收到的工具结果和 SSE 事件。
+
+| 验证项 | 复测结果 | 解释 |
+| --- | --- | --- |
+| 仅设置目录请求头 | 会话仍在 `projects` | 只覆盖了启动目录回退路径 |
+| 正文指定 `location.directory` | 两个会话读回各自的 ALPHA、BETA 标记 | 同进程可选目录。这个实验没有验证跨权限域隔离 |
+| 模型切换 | 返回 HTTP 204，模拟端分别收到 test-a、test-b | 验证了创建时选模和独立切换的成功路径 |
+| 步骤和用量 | 两步分别调用 2 次、0 次工具。步骤输入为 80、80，累计输入为 80、160 | 步数与工具次数分开，累计读数不能直接求和 |
+| 事件和工具 | 同一订阅收到两个会话事件，工具成功事件含正文。明确拒绝 skill 后工具名仍出现在模型请求中 | 工具列表不能证明执行授权，本次未执行 skill。搜索权限应单独验证 |
+
+版本依据见[创建会话处理逻辑](https://github.com/anomalyco/opencode/blob/v2.4.1/packages/server/src/handlers/session.ts#L102-L116)、[请求结构](https://github.com/anomalyco/opencode/blob/v2.4.1/packages/protocol/src/groups/session.ts#L167-L190)及 [grep 权限检查](https://github.com/anomalyco/opencode/blob/v2.4.1/packages/core/src/tool/plugin/grep.ts)。协议升级后重复上述实验。
+
+### A.2 原始样本与尚未验证的结论
+
+原提案记录冷启动 0.95～1.4 秒、空载 RSS 279 MB，3 个会话共 9 轮后 RSS 467 MB。模拟端第二至第六轮确认耗时 18～33 毫秒，端到端 126～280 毫秒。原测试还观察到无认证返回 401、越界读取被拒绝、取消后上游流断开、配置接口可返回明文密钥。保留这些样本用于回归。
+
+真实内网模型的生成质量、首字延迟、缓存命中与长期并发容量仍需实测。不能将单机样本推断为内存上限或服务承诺。
+
+### A.3 当前 Verifier 对照
+
+对不存在的 `DoesNotExist` 构造单个候选引用，其余门禁使用默认设置。`strict_symbol_check=false` 时，普通模块候选产生 1 条告警并允许审批，未授权的 `scope=repo` 候选产生 1 条错误并阻断。开启严格模式后两者都阻断。此测试说明策略差异，不能据此估算真实仓库的误报率。
