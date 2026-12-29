@@ -249,7 +249,7 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
         setCategory(detail.category || '');
         setDescription(detail.description || '');
         setPreferredModel(detail.preferred_model || '');
-        setTimeoutSeconds(detail.timeout_seconds || 300);
+        setTimeoutSeconds(detail.timeout_seconds || 7200);
 
         const meta = detail.meta ?? {};
         const rawMaxOut = meta.max_output_tokens;

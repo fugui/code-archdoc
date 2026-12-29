@@ -164,8 +164,8 @@ export const DocTypePolicyPanel: React.FC<DocTypePolicyPanelProps> = ({
           <label className="code-archdoc-field-label">单任务超时 (秒)</label>
           <IntegerInput
             className="code-archdoc-input"
-            min={30}
-            max={1800}
+            min={60}
+            max={14400}
             value={timeoutSeconds}
             onChange={onTimeoutSecondsChange}
           />

@@ -8,7 +8,10 @@ import {
   decompileToBlueprint,
   detectUnconfirmedMissingSlotIds,
   formatBlueprintTemplatePreview,
+  parseAcceptanceCriteriaInput,
   parseDSLToBlueprint,
+  parseFocusGlobsInput,
+  resolveRawListDraft,
   serializeBlueprintToDSL,
   validateFocusGlob,
   type DocBlueprint,
@@ -181,5 +184,53 @@ describe('DocType 蓝图双模编解码与 DSL v2 纯函数 (ADR-15)', () => {
       new Set(['gamma']),
     );
     assert.deepEqual(missing, ['beta']);
+  });
+
+  it('T-ADR15-05: acceptance_criteria 与 focus_globs 原始编辑草稿保留回车/逗号且在外部变更时同步', () => {
+    // acceptance_criteria 解析保留规范行并过滤空行
+    assert.deepEqual(parseAcceptanceCriteriaInput('第一条\r\n  第二条  \n\n'), ['第一条', '第二条']);
+    assert.deepEqual(parseAcceptanceCriteriaInput('第一条\n'), ['第一条']);
+
+    // focus_globs 解析支持逗号/换行与尾随逗号
+    assert.deepEqual(parseFocusGlobsInput('handlers/**, proto/**, '), ['handlers/**', 'proto/**']);
+    assert.deepEqual(parseFocusGlobsInput('handlers/**\nproto/**,pkg/**'), [
+      'handlers/**',
+      'proto/**',
+      'pkg/**',
+    ]);
+
+    // 编辑态输入末尾回车/逗号与已提交数组一致时，保留原始草稿不吞字符
+    assert.equal(
+      resolveRawListDraft('第一条\n', ['第一条'], parseAcceptanceCriteriaInput, '\n'),
+      '第一条\n',
+    );
+    assert.equal(
+      resolveRawListDraft('第一条\n\n', ['第一条'], parseAcceptanceCriteriaInput, '\n'),
+      '第一条\n\n',
+    );
+    assert.equal(
+      resolveRawListDraft('handlers/**, ', ['handlers/**'], parseFocusGlobsInput, ', '),
+      'handlers/**, ',
+    );
+
+    // 外部 blueprint 更新（解析结果与 committed 不一致）时立即同步为规范文本
+    assert.equal(
+      resolveRawListDraft('第一条\n', ['外部条目 A', '外部条目 B'], parseAcceptanceCriteriaInput, '\n'),
+      '外部条目 A\n外部条目 B',
+    );
+    assert.equal(
+      resolveRawListDraft('handlers/**, ', ['services/**'], parseFocusGlobsInput, ', '),
+      'services/**',
+    );
+
+    // 无本地草稿（初始渲染或失焦清理后）回退为规范拼接文本
+    assert.equal(
+      resolveRawListDraft(undefined, ['handlers/**', 'proto/**'], parseFocusGlobsInput, ', '),
+      'handlers/**, proto/**',
+    );
+    assert.equal(
+      resolveRawListDraft(undefined, undefined, parseAcceptanceCriteriaInput, '\n'),
+      '',
+    );
   });
 });

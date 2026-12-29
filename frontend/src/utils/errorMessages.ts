@@ -168,28 +168,10 @@ export function formatApiError(err: unknown, fallback = '操作失败，请稍�
         };
       case 'ENGINE_UNAVAILABLE':
         return {
-          title: '所选生成引擎不可用',
+          title: 'OpenCode 生成运行时不可用',
           message:
             err.rawMessage ||
-            '所选文档生成引擎当前不可用，请切换至 Native 内置引擎或联系管理员检查 OpenCode 环境。',
-          code: err.code,
-          status: err.status,
-        };
-      case 'TOKEN_BUDGET_EXCEEDED':
-        return {
-          title: '超出单任务 Token 预算上限（已熔断）',
-          message:
-            err.rawMessage ||
-            '预估 Token 消耗超出管理员配置的熔断上限，未发出模型请求。建议按子目录拆分范围或补充 .archdocignore。',
-          code: err.code,
-          status: err.status,
-        };
-      case 'BATCH_TOKEN_BUDGET_EXCEEDED':
-        return {
-          title: '超出批量生成总 Token 预算上限（已熔断）',
-          message:
-            err.rawMessage ||
-            '本次批量任务预估总消耗超出批量熔断上限，未发出任何模型请求。建议分批勾选部分模块或减少文档类型后重试。',
+            'OpenCode 智能体运行时当前不可用，请联系管理员检查 OpenCode 服务环境。文档浏览、人工直编、发布与参考文档精修不受影响。',
           code: err.code,
           status: err.status,
         };
@@ -199,15 +181,6 @@ export function formatApiError(err: unknown, fallback = '操作失败，请稍�
           message:
             err.rawMessage ||
             '目标子目录与源子目录存在同类型文档冲突，请先清理冲突文档或更换目标子目录后重试。',
-          code: err.code,
-          status: err.status,
-        };
-      case 'FILE_BUDGET_EXCEEDED':
-        return {
-          title: '超出单任务文件数上限（已熔断）',
-          message:
-            err.rawMessage ||
-            '有效源码文件数量超出预算上限，请缩小分析子目录或配置 .archdocignore 排除冗余文件。',
           code: err.code,
           status: err.status,
         };

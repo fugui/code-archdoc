@@ -87,11 +87,11 @@ describe('整数解析与表单数值输入校验工具 (numberInput)', () => {
       error: '失败最大重试次数须在 0 ~ 10 之间',
     });
 
-    const budgetOpts = { label: 'Token 预算 (token_budget)', min: 500, max: 64000 };
-    assert.equal(validateIntValue(4096, budgetOpts), null);
-    assert.equal(validateIntValue(8192, budgetOpts), null);
-    assert.equal(validateIntValue(499, budgetOpts), 'Token 预算 (token_budget)须在 500 ~ 64000 之间');
-    assert.equal(validateIntValue(8000.5, budgetOpts), 'Token 预算 (token_budget)必须为整数');
+    const taskTimeoutOpts = { label: '单任务总超时上限 (秒)', min: 60, max: 14400 };
+    assert.equal(validateIntValue(7200, taskTimeoutOpts), null);
+    assert.equal(validateIntValue(14400, taskTimeoutOpts), null);
+    assert.equal(validateIntValue(30, taskTimeoutOpts), '单任务总超时上限 (秒)须在 60 ~ 14400 之间');
+    assert.equal(validateIntValue(7200.5, taskTimeoutOpts), '单任务总超时上限 (秒)必须为整数');
   });
 
   it('validateOptionalInt 支持空串留空并校验非空输入区间', () => {

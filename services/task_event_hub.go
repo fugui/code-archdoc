@@ -21,12 +21,12 @@ type TaskEventVO struct {
 	Timestamp      time.Time `json:"timestamp"`
 }
 
-// TaskEventHub 管理运行中任务的内存 SSE 广播订阅，并强制应用 Gate 4 跨分片滑动窗口凭据过滤（ADR-15 D-4）。
+// TaskEventHub 管理运行中任务的内存 SSE 广播订阅，并强制按 (taskID, eventType) 隔离应用 Gate 4 跨分片滑动窗口凭据过滤（ADR-15 D-4）。
 type TaskEventHub struct {
 	mu       sync.RWMutex
 	subs     map[uint]map[chan TaskEventVO]struct{}
 	recent   map[uint][]TaskEventVO
-	scanners map[uint]*verifier.StreamSecretScanner
+	scanners map[uint]map[string]*verifier.StreamSecretScanner
 	redactor *security.SecretRedactor
 }
 
@@ -34,12 +34,12 @@ func NewTaskEventHub() *TaskEventHub {
 	return &TaskEventHub{
 		subs:     make(map[uint]map[chan TaskEventVO]struct{}),
 		recent:   make(map[uint][]TaskEventVO),
-		scanners: make(map[uint]*verifier.StreamSecretScanner),
+		scanners: make(map[uint]map[string]*verifier.StreamSecretScanner),
 		redactor: security.NewSecretRedactor(),
 	}
 }
 
-// Publish 广播单条任务实时事件；使用每任务 StreamSecretScanner 对连续事件文本执行跨分片 Gate 4 扫描，命中即强制阻断替换。
+// Publish 广播单条任务实时事件；按 (taskID, eventType) 维护独立 StreamSecretScanner 对同类型连续事件执行跨分片 Gate 4 扫描，命中即强制阻断替换。
 func (h *TaskEventHub) Publish(ev TaskEventVO) {
 	if h == nil || ev.TaskID == 0 {
 		return
@@ -50,10 +50,15 @@ func (h *TaskEventHub) Publish(ev TaskEventVO) {
 
 	h.mu.Lock()
 	if ev.Summary != "" {
-		scanner := h.scanners[ev.TaskID]
+		perType := h.scanners[ev.TaskID]
+		if perType == nil {
+			perType = make(map[string]*verifier.StreamSecretScanner)
+			h.scanners[ev.TaskID] = perType
+		}
+		scanner := perType[ev.Type]
 		if scanner == nil {
 			scanner = verifier.NewStreamSecretScanner(h.redactor)
-			h.scanners[ev.TaskID] = scanner
+			perType[ev.Type] = scanner
 		}
 		if findings := scanner.Feed(ev.Summary); len(findings) > 0 {
 			ev.Summary = "[安全拦截] 实时事件片段命中 Gate 4 凭据保护规则已阻断输出"

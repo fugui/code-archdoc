@@ -102,6 +102,51 @@ export function createDefaultBlueprint(displayName: string): DocBlueprint {
   };
 }
 
+export function stringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+/**
+ * 解析审阅验收清单多行文本（按换行切分、去首尾空白并过滤空行）。
+ */
+export function parseAcceptanceCriteriaInput(raw: string): string[] {
+  return raw
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter((s) => s !== '');
+}
+
+/**
+ * 解析首轮关注路径提示文本（按逗号或换行切分、去首尾空白并过滤空项）。
+ */
+export function parseFocusGlobsInput(raw: string): string[] {
+  return raw
+    .split(/[,\n]/)
+    .map((s) => s.trim())
+    .filter((s) => s !== '');
+}
+
+/**
+ * 决定受控列表输入框展示文本：编辑态原始草稿解析结果与外部数组一致时保留原始文本（不吞回车/逗号），
+ * 一旦外部 blueprint 变更导致解析结果失配则立即同步为规范拼接值。
+ */
+export function resolveRawListDraft(
+  draft: string | undefined,
+  committed: readonly string[] | undefined,
+  parser: (raw: string) => string[],
+  separator: string,
+): string {
+  const normalizedCommitted = committed ?? [];
+  if (draft !== undefined && stringArraysEqual(parser(draft), normalizedCommitted)) {
+    return draft;
+  }
+  return normalizedCommitted.join(separator);
+}
+
 /**
  * 校验槽位 focus_globs 相对路径提示（与 Go pkg/doctype.ValidateFocusGlob 严格一致）：
  * 禁止空条目、超长、反斜杠、绝对路径、盘符前缀及 .. 路径穿越。

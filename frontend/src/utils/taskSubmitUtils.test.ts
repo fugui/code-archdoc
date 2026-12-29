@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import type { EngineInfoVO, GenTaskDetailVO, GenerateTaskSubmitResponse } from '../types/domain.ts';
+import type { GenTaskDetailVO, GenerateTaskSubmitResponse } from '../types/domain.ts';
 import { ArchdocApiError, formatApiError } from './errorMessages.ts';
 import {
   formatEngineLabel,
@@ -8,7 +8,6 @@ import {
   getSubmitButtonLabel,
   getTaskRetryActionMeta,
   normalizeSubmittedTasks,
-  resolvePreferredEngine,
   summarizeSplitTasks,
 } from './taskSubmitUtils.ts';
 
@@ -32,25 +31,7 @@ function makeTask(id: number, docType: string, status: GenTaskDetailVO['status']
   };
 }
 
-describe('T-ADR08-14：双引擎偏好记忆与动态提交按钮文案', () => {
-  const bothEngines: EngineInfoVO[] = [
-    { name: 'native', display_name: 'Native 内置引擎', available: true, default: true },
-    { name: 'opencode', display_name: 'OpenCode 深度探索引擎', available: true, default: false, version: '1.18.21' },
-  ];
-
-  const onlyNativeEngines: EngineInfoVO[] = [
-    { name: 'native', display_name: 'Native 内置引擎', available: true, default: true },
-    { name: 'opencode', display_name: 'OpenCode 深度探索引擎', available: false, default: false, reason: 'CLI 未安装' },
-  ];
-
-  it('当 OpenCode 可用且本地记住偏好时优先选中 opencode，不可用时自动安全回退 native', () => {
-    assert.equal(resolvePreferredEngine(bothEngines, 'native', 'opencode'), 'opencode');
-    assert.equal(resolvePreferredEngine(onlyNativeEngines, 'native', 'opencode'), 'native');
-    assert.equal(resolvePreferredEngine(bothEngines, 'opencode', null), 'opencode');
-    assert.equal(resolvePreferredEngine(onlyNativeEngines, 'opencode', ''), 'native');
-    assert.equal(resolvePreferredEngine(bothEngines, 'native', 'invalid'), 'native');
-  });
-
+describe('ADR-15 单运行时提交按钮文案', () => {
   it('按单篇、多篇拆单、批量编排精确生成提交按钮文案', () => {
     assert.equal(getSubmitButtonLabel(false, 1), '开始生成 (1 篇)');
     assert.equal(getSubmitButtonLabel(false, 3), '创建 3 个文档生成任务');
@@ -101,20 +82,31 @@ describe('T-ADR08-15：多文档拆单规范化与增量非终态轮询汇聚', 
   });
 });
 
-describe('T-ADR08-16：ENGINE_UNAVAILABLE 错误映射与引擎标签格式化', () => {
-  it('正确格式化 ENGINE_UNAVAILABLE 中文标题与原因并归一引擎显示名称', () => {
+describe('ADR-15：ENGINE_UNAVAILABLE 错误映射与 OpenCode 运行时标签归一化', () => {
+  it('正确格式化 ENGINE_UNAVAILABLE 中文标题与降级提示且默认回退 OpenCode', () => {
     const err = new ArchdocApiError(400, {
       code: 'ENGINE_UNAVAILABLE',
       error: '未检测到 opencode 二进制',
     });
     const formatted = formatApiError(err);
-    assert.equal(formatted.title, '所选生成引擎不可用');
+    assert.equal(formatted.title, 'OpenCode 生成运行时不可用');
     assert.equal(formatted.message, '未检测到 opencode 二进制');
     assert.equal(formatted.code, 'ENGINE_UNAVAILABLE');
 
+    const fallbackFormatted = formatApiError(
+      new ArchdocApiError(400, {
+        code: 'ENGINE_UNAVAILABLE',
+        error: '',
+      }),
+    );
+    assert.match(fallbackFormatted.message, /OpenCode/);
+    assert.match(fallbackFormatted.message, /浏览/);
+    assert.match(fallbackFormatted.message, /参考文档精修/);
+    assert.doesNotMatch(fallbackFormatted.message, /Native/);
+
     assert.equal(formatEngineLabel('opencode'), 'OpenCode');
-    assert.equal(formatEngineLabel('native'), 'Native');
-    assert.equal(formatEngineLabel(undefined), 'Native');
+    assert.equal(formatEngineLabel(''), 'OpenCode');
+    assert.equal(formatEngineLabel(undefined), 'OpenCode');
   });
 });
 

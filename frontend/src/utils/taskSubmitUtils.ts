@@ -1,13 +1,9 @@
 import type {
-  EngineInfoVO,
-  GenEngine,
   GenTaskDetailVO,
   GenerateTaskSubmitResponse,
   RetryTaskPayload,
   TaskStatus,
 } from '../types';
-
-export const PREFERRED_ENGINE_STORAGE_KEY = 'archdoc.preferred_gen_engine';
 
 const TERMINAL_STATUS_SET = new Set<TaskStatus>(['ready', 'failed', 'canceled']);
 
@@ -29,29 +25,6 @@ export function normalizeSubmittedTasks(res: GenerateTaskSubmitResponse): GenTas
     return res.tasks;
   }
   return [res];
-}
-
-/**
- * 根据本地记忆偏好、服务端可用矩阵与默认推荐引擎解析最终默认选中引擎。
- */
-export function resolvePreferredEngine(
-  engines: EngineInfoVO[],
-  defaultEngine: GenEngine,
-  savedEngine?: string | null,
-): GenEngine {
-  const saved = (savedEngine ?? '').trim().toLowerCase();
-  if (saved === 'native' || saved === 'opencode') {
-    const matched = engines.find((e) => e.name === saved && e.available);
-    if (matched) {
-      return matched.name;
-    }
-  }
-  const matchedDefault = engines.find((e) => e.name === defaultEngine && e.available);
-  if (matchedDefault) {
-    return matchedDefault.name;
-  }
-  const firstAvailable = engines.find((e) => e.available);
-  return firstAvailable ? firstAvailable.name : 'native';
 }
 
 /**
@@ -133,10 +106,14 @@ export function getSubmitButtonLabel(batchMode: boolean, selectedDocTypeCount: n
 }
 
 /**
- * 归一化展示任务或记录所采用的生成引擎标签。
+ * 归一化展示任务或记录所采用的生成运行时标签（ADR-15 统一收敛为 OpenCode）。
  */
-export function formatEngineLabel(engine?: GenEngine | string | null): 'Native' | 'OpenCode' {
-  return (engine ?? '').trim().toLowerCase() === 'opencode' ? 'OpenCode' : 'Native';
+export function formatEngineLabel(engine?: string | null): string {
+  const normalized = (engine ?? '').trim().toLowerCase();
+  if (!normalized || normalized === 'opencode') {
+    return 'OpenCode';
+  }
+  return engine!.trim();
 }
 
 export interface TaskRetryActionMeta {

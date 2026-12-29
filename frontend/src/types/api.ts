@@ -3,7 +3,6 @@ import type {
   ChatIntentMode,
   ChatScopeType,
   DriftFilterType,
-  GenEngine,
   ModuleDigestSourceConfig,
   ModuleDiscoveryStrategy,
   RefDocRefineMode,
@@ -18,7 +17,6 @@ import type {
   ScopeProfileConfig,
   SectionOwnership,
   SlotDefinition,
-  TaskEngineFilter,
   TaskKindFilter,
   TaskStatusFilter,
   VerifyPolicyConfig,
@@ -41,9 +39,6 @@ export type ArchdocErrorCode =
   | 'OPTIMISTIC_LOCK_CONFLICT'
   | 'VERIFIER_BLOCKED'
   | 'QUEUE_FULL'
-  | 'TOKEN_BUDGET_EXCEEDED'
-  | 'BATCH_TOKEN_BUDGET_EXCEEDED'
-  | 'FILE_BUDGET_EXCEEDED'
   | 'REMOTE_BRANCH_FETCH_FAILED'
   | 'HOME_BINDING_PROTECTED'
   | 'VERSION_CONFLICT'
@@ -89,7 +84,6 @@ export interface GenerateTaskPayload {
   doc_type?: string;
   doc_types: string[];
   mode?: 'generate' | 'regenerate';
-  engine?: GenEngine;
   arch_element_id?: number;
   exclude_ref_doc_ids?: number[];
 }
@@ -102,13 +96,11 @@ export interface BatchGenerateTaskPayload {
   include_repo_scope?: boolean;
   doc_types: string[];
   mode?: 'generate' | 'regenerate';
-  engine?: GenEngine;
   exclude_ref_doc_ids?: number[];
 }
 
 export interface RetryTaskPayload {
   mode?: 'generate' | 'regenerate';
-  engine?: GenEngine;
   only_failed?: boolean;
 }
 
@@ -134,7 +126,6 @@ export interface TaskListQuery {
   subdirectory?: string;
   status?: TaskStatusFilter;
   taskKind?: TaskKindFilter;
-  engine?: TaskEngineFilter;
   mine?: boolean;
   topLevelOnly?: boolean;
 }
@@ -309,7 +300,6 @@ export interface DriftListQuery {
 
 export interface IncrementalRefreshPayload {
   slot_ids?: string[];
-  engine?: GenEngine;
   exclude_ref_doc_ids?: number[];
 }
 

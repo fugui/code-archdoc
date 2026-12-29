@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -15,6 +15,10 @@ import { useConfirm } from '@code/common';
 import IntegerInput from '../common/IntegerInput';
 import type { SectionOwnership, SlotDefinition } from '../../types';
 import {
+  parseAcceptanceCriteriaInput,
+  parseFocusGlobsInput,
+  resolveRawListDraft,
+  stringArraysEqual,
   validateFocusGlob,
   type BlueprintBlock,
   type BlueprintHeadingLevel,
@@ -55,6 +59,46 @@ export const BlueprintVisualEditor: React.FC<BlueprintVisualEditorProps> = ({
   const [collapsedKeys, setCollapsedKeys] = useState<Record<string, boolean>>({});
   const [advancedOpenKeys, setAdvancedOpenKeys] = useState<Record<string, boolean>>({});
   const [unlockedKeys, setUnlockedKeys] = useState<Record<string, boolean>>({});
+  const [criteriaDrafts, setCriteriaDrafts] = useState<Record<string, string>>({});
+  const [focusGlobsDrafts, setFocusGlobsDrafts] = useState<Record<string, string>>({});
+
+  // 外部蓝图切换（如 DSL 模式回切或加载其他 DocType）时自动清理已失效或不再匹配的输入草稿
+  useEffect(() => {
+    const slotMap = new Map<string, SlotDefinition>();
+    for (const blk of blueprint.blocks) {
+      if (blk.kind === 'slot') {
+        slotMap.set(blk.key, blk.slot);
+      }
+    }
+
+    setCriteriaDrafts((prev) => {
+      let changed = false;
+      const next: Record<string, string> = {};
+      for (const [key, draft] of Object.entries(prev)) {
+        const slot = slotMap.get(key);
+        if (slot && stringArraysEqual(parseAcceptanceCriteriaInput(draft), slot.acceptance_criteria ?? [])) {
+          next[key] = draft;
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+
+    setFocusGlobsDrafts((prev) => {
+      let changed = false;
+      const next: Record<string, string> = {};
+      for (const [key, draft] of Object.entries(prev)) {
+        const slot = slotMap.get(key);
+        if (slot && stringArraysEqual(parseFocusGlobsInput(draft), slot.focus_globs ?? [])) {
+          next[key] = draft;
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [blueprint]);
 
   const slotCount = blueprint.blocks.filter((b) => b.kind === 'slot').length;
 
@@ -221,8 +265,19 @@ export const BlueprintVisualEditor: React.FC<BlueprintVisualEditorProps> = ({
         const isPersistedUnlocked =
           persistedSlotIds.has(slot.slot_id) && Boolean(unlockedKeys[slotBlk.key]);
         const instrLen = Array.from(slot.instruction ?? '').length;
-        const criteriaText = (slot.acceptance_criteria ?? []).join('\n');
+        const criteriaText = resolveRawListDraft(
+          criteriaDrafts[slotBlk.key],
+          slot.acceptance_criteria,
+          parseAcceptanceCriteriaInput,
+          '\n',
+        );
         const focusGlobs = slot.focus_globs ?? [];
+        const focusGlobsText = resolveRawListDraft(
+          focusGlobsDrafts[slotBlk.key],
+          focusGlobs,
+          parseFocusGlobsInput,
+          ', ',
+        );
         const focusGlobErrors = focusGlobs
           .map((g) => validateFocusGlob(g))
           .filter((msg): msg is string => msg !== null);
@@ -373,11 +428,19 @@ export const BlueprintVisualEditor: React.FC<BlueprintVisualEditorProps> = ({
                     value={criteriaText}
                     placeholder={'用 Mermaid 时序图展示关键请求链路\n区分免密与受保护路由，标出角色检查点'}
                     onChange={(e) => {
-                      const items = e.target.value
-                        .split(/\r?\n/)
-                        .map((s) => s.trim())
-                        .filter((s) => s !== '');
-                      updateSlotField(index, { acceptance_criteria: items });
+                      const raw = e.target.value;
+                      setCriteriaDrafts((prev) => ({ ...prev, [slotBlk.key]: raw }));
+                      updateSlotField(index, {
+                        acceptance_criteria: parseAcceptanceCriteriaInput(raw),
+                      });
+                    }}
+                    onBlur={() => {
+                      setCriteriaDrafts((prev) => {
+                        if (!(slotBlk.key in prev)) return prev;
+                        const next = { ...prev };
+                        delete next[slotBlk.key];
+                        return next;
+                      });
                     }}
                   />
                 </div>
@@ -453,14 +516,22 @@ export const BlueprintVisualEditor: React.FC<BlueprintVisualEditorProps> = ({
                         <input
                           type="text"
                           className="code-archdoc-input code-archdoc-mono-input"
-                          value={focusGlobs.join(', ')}
+                          value={focusGlobsText}
                           placeholder="例如: handlers/**, proto/**, pkg/security/**"
                           onChange={(e) => {
-                            const globs = e.target.value
-                              .split(/[,\n]/)
-                              .map((s) => s.trim())
-                              .filter((s) => s !== '');
-                            updateSlotField(index, { focus_globs: globs });
+                            const raw = e.target.value;
+                            setFocusGlobsDrafts((prev) => ({ ...prev, [slotBlk.key]: raw }));
+                            updateSlotField(index, {
+                              focus_globs: parseFocusGlobsInput(raw),
+                            });
+                          }}
+                          onBlur={() => {
+                            setFocusGlobsDrafts((prev) => {
+                              if (!(slotBlk.key in prev)) return prev;
+                              const next = { ...prev };
+                              delete next[slotBlk.key];
+                              return next;
+                            });
                           }}
                         />
                         {focusGlobErrors.length > 0 && (

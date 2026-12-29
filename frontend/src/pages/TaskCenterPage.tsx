@@ -28,7 +28,6 @@ import type {
   DocTypeSummaryVO,
   GenTaskDetailVO,
   RepoScopeCoverageVO,
-  TaskEngineFilter,
   TaskKind,
   TaskKindFilter,
   TaskStatus,
@@ -188,7 +187,6 @@ export const TaskCenterPage: React.FC = () => {
           repoId: repoIdNum && repoIdNum > 0 ? repoIdNum : undefined,
           status: filterState.status || undefined,
           taskKind: filterState.taskKind || undefined,
-          engine: filterState.engine || undefined,
           mine: filterState.mine,
           topLevelOnly: !filterState.includeChildren,
         });
@@ -213,7 +211,6 @@ export const TaskCenterPage: React.FC = () => {
       filterState.repoId,
       filterState.status,
       filterState.taskKind,
-      filterState.engine,
       filterState.mine,
       filterState.includeChildren,
       showToast,
@@ -287,7 +284,6 @@ export const TaskCenterPage: React.FC = () => {
     repoId?: string;
     status?: TaskStatusFilter;
     taskKind?: TaskKindFilter;
-    engine?: TaskEngineFilter;
     mine?: boolean;
     includeChildren?: boolean;
   }) => {
@@ -302,7 +298,6 @@ export const TaskCenterPage: React.FC = () => {
           repoId: '',
           status: '',
           taskKind: '',
-          engine: '',
           mine: false,
           includeChildren: false,
         },
@@ -419,7 +414,6 @@ export const TaskCenterPage: React.FC = () => {
     filterState.repoId ||
       filterState.status ||
       filterState.taskKind ||
-      filterState.engine ||
       filterState.mine ||
       filterState.includeChildren,
   );

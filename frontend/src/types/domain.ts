@@ -466,23 +466,7 @@ export interface RepoCoverageListResponse extends PaginatedResponse<RepoScopeCov
   subsystems?: ArchSubsystemOptionVO[];
 }
 
-export type GenEngine = 'native' | 'opencode';
-
-export type TaskEngineFilter = 'all' | '' | GenEngine;
-
-export interface EngineInfoVO {
-  name: GenEngine;
-  display_name: string;
-  available: boolean;
-  default: boolean;
-  version?: string;
-  reason?: string;
-}
-
-export interface EnginesResponse {
-  engines: EngineInfoVO[];
-  default_engine: GenEngine;
-}
+export type GenEngine = 'opencode';
 
 export interface GenTaskSummaryVO {
   id: number;
@@ -490,7 +474,7 @@ export interface GenTaskSummaryVO {
   subdirectory: string;
   ref_name: string;
   task_kind: TaskKind;
-  engine?: GenEngine;
+  engine?: string;
   priority: TaskPriority;
   status: TaskStatus;
   progress_percent: number;
@@ -797,7 +781,7 @@ export interface GenTaskDetailVO {
   snapshot_id?: number | null;
   commit_sha?: string;
   task_kind: TaskKind;
-  engine?: GenEngine;
+  engine?: string;
   priority: TaskPriority;
   doc_types: string[];
   target_document_id?: number | null;

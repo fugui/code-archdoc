@@ -204,7 +204,6 @@ describe('URL Search Params 分页与筛选序列化/反序列化 (Verification 
       repoId: '',
       status: '',
       taskKind: '',
-      engine: '',
       mine: false,
       includeChildren: false,
     });
@@ -215,7 +214,6 @@ describe('URL Search Params 分页与筛选序列化/反序列化 (Verification 
       repoId: '18',
       status: 'active',
       taskKind: 'batch',
-      engine: 'opencode',
       mine: true,
       includeChildren: true,
     });
@@ -225,20 +223,18 @@ describe('URL Search Params 分页与筛选序列化/反序列化 (Verification 
       repoId: '18',
       status: 'active',
       taskKind: 'batch',
-      engine: 'opencode',
       mine: true,
       includeChildren: true,
     });
 
     const invalid = parseTaskFilterParams(
-      new URLSearchParams('page=0&pageSize=12&repo_id=xyz&status=bad&task_kind=bad&engine=invalid'),
+      new URLSearchParams('page=0&pageSize=12&repo_id=xyz&status=bad&task_kind=bad'),
     );
     assert.equal(invalid.page, 1);
     assert.equal(invalid.pageSize, 25);
     assert.equal(invalid.repoId, '');
     assert.equal(invalid.status, '');
     assert.equal(invalid.taskKind, '');
-    assert.equal(invalid.engine, '');
   });
 });
 
@@ -339,16 +335,17 @@ describe('API 语义错误码映射与友好提示渲染 (Verification Checklist
     assert.equal(formatted.verifierReport?.blocker_count, 2);
   });
 
-  it('403 PATH_ESCAPE 与 TOKEN_BUDGET_EXCEEDED 输出安全与熔断建议文案', () => {
+  it('403 PATH_ESCAPE 与 ENGINE_UNAVAILABLE 输出安全与运行时不可用提示文案', () => {
     const escapeErr = formatApiError(
       new ArchdocApiError(403, { error: 'path escape', code: 'PATH_ESCAPE' }),
     );
     assert.equal(escapeErr.code, 'PATH_ESCAPE');
     assert.match(escapeErr.message, /沙箱边界/);
 
-    const budgetErr = formatTaskErrorCode('TOKEN_BUDGET_EXCEEDED', '');
-    assert.match(budgetErr.title, /Token 预算上限/);
-    assert.match(budgetErr.message, /\.archdocignore/);
+    const engineErr = formatTaskErrorCode('ENGINE_UNAVAILABLE', '');
+    assert.match(engineErr.title, /OpenCode/);
+    assert.match(engineErr.message, /OpenCode/);
+    assert.doesNotMatch(engineErr.message, /Native/);
   });
 });
 
@@ -534,8 +531,7 @@ describe('DocType 短名分组、方案 A1 覆盖汇总与架构元素类型标�
         is_builtin: true,
         is_active: true,
         preferred_model: 'DeepSeek-V3',
-        timeout_seconds: 300,
-        ir_facets: [],
+        timeout_seconds: 7200,
         slot_count: 5,
         latest_revision_id: 1,
         latest_revision_no: 1,
@@ -553,8 +549,7 @@ describe('DocType 短名分组、方案 A1 覆盖汇总与架构元素类型标�
         is_builtin: true,
         is_active: true,
         preferred_model: '',
-        timeout_seconds: 240,
-        ir_facets: [],
+        timeout_seconds: 7200,
         slot_count: 3,
         latest_revision_id: 2,
         latest_revision_no: 1,
@@ -572,8 +567,7 @@ describe('DocType 短名分组、方案 A1 覆盖汇总与架构元素类型标�
         is_builtin: true,
         is_active: true,
         preferred_model: '',
-        timeout_seconds: 240,
-        ir_facets: [],
+        timeout_seconds: 7200,
         slot_count: 4,
         latest_revision_id: 3,
         latest_revision_no: 1,
