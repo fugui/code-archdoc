@@ -246,11 +246,6 @@
   border: 1px solid var(--color-border-subtle);
 }
 
-.code-archdoc-engine-badge--native {
-  background: var(--color-bg-subtle);
-  color: var(--color-text-secondary);
-}
-
 .code-archdoc-engine-badge--opencode {
   background: var(--color-primary-subtle);
   border-color: var(--color-primary);

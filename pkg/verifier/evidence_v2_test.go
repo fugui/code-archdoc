@@ -351,3 +351,34 @@ func TestInlinePathSymlinkEscapeAndExplicitRangeWordBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamSecretScannerRepeatedAndUTF8Safe(t *testing.T) {
+	scanner := verifier.NewStreamSecretScanner(nil)
+	const secret = "ghp_1234567890abcdef1234567890abcdef123456"
+
+	// 1. 首次出现完整凭据：拦截
+	if got := scanner.Feed("a=" + secret); len(got) == 0 {
+		t.Fatal("首次明文凭据未被拦截")
+	}
+	// 2. 紧随良性文本：不得因尾窗残留误报
+	if got := scanner.Feed(" benign"); len(got) != 0 {
+		t.Fatalf("紧随良性分片不应误报: %+v", got)
+	}
+	// 3. 同一凭据再次完整出现：必须再次拦截
+	if got := scanner.Feed(" b=" + secret); len(got) == 0 {
+		t.Fatal("重复出现的同一明文凭据未被拦截")
+	}
+	// 4. 滑出 256B 尾窗（夹杂多字节中文验证 UTF-8 安全切分）后再次跨分片出现：仍必须拦截
+	if got := scanner.Feed(strings.Repeat("中文填充", 40)); len(got) != 0 {
+		t.Fatalf("中文填充良性分片不应误报: %+v", got)
+	}
+	if got := scanner.Feed(" c=ghp_1234567890"); len(got) != 0 {
+		t.Fatalf("不完整前缀不应误报: %+v", got)
+	}
+	if got := scanner.Feed("abcdef1234567890abcdef123456 end"); len(got) == 0 {
+		t.Fatal("滑出尾窗后再次跨分片出现的明文凭据未被拦截")
+	}
+	if len(scanner.Findings()) != 1 {
+		t.Fatalf("累计 Findings 应保持按指纹去重为 1 项，实际 %d", len(scanner.Findings()))
+	}
+}

@@ -64,6 +64,9 @@ func (h *TaskEventHub) Publish(ev TaskEventVO) {
 			ev.Summary = "[安全拦截] 实时事件片段命中 Gate 4 凭据保护规则已阻断输出"
 		}
 	}
+	if ev.Type == "succeeded" || ev.Type == "failed" || ev.Type == "interrupted" {
+		delete(h.scanners, ev.TaskID)
+	}
 
 	hist := h.recent[ev.TaskID]
 	hist = append(hist, ev)

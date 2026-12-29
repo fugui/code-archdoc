@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
   ChevronDown,
@@ -11,6 +11,11 @@ import type {
   ScopeProfileConfig,
   VerifyPolicyConfig,
 } from '../../types';
+import {
+  parseLineListInput,
+  resolveRawListDraft,
+  stringArraysEqual,
+} from '../../utils/docTypeBlueprint';
 import { DOC_TYPE_CATEGORY_PRESETS } from '../../utils/docTypeUtils';
 import IntegerInput from '../common/IntegerInput';
 
@@ -78,6 +83,37 @@ export const DocTypePolicyPanel: React.FC<DocTypePolicyPanelProps> = ({
   onGoToBlueprint,
 }) => {
   const [advancedOpen, setAdvancedOpen] = useState<boolean>(false);
+  const [includeGlobsDraft, setIncludeGlobsDraft] = useState<string | undefined>(undefined);
+  const [excludeGlobsDraft, setExcludeGlobsDraft] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    setIncludeGlobsDraft((prev) =>
+      prev !== undefined && stringArraysEqual(parseLineListInput(prev), scopeProfile.include_globs ?? [])
+        ? prev
+        : undefined,
+    );
+  }, [scopeProfile.include_globs]);
+
+  useEffect(() => {
+    setExcludeGlobsDraft((prev) =>
+      prev !== undefined && stringArraysEqual(parseLineListInput(prev), scopeProfile.exclude_globs ?? [])
+        ? prev
+        : undefined,
+    );
+  }, [scopeProfile.exclude_globs]);
+
+  const includeGlobsText = resolveRawListDraft(
+    includeGlobsDraft,
+    scopeProfile.include_globs,
+    parseLineListInput,
+    '\n',
+  );
+  const excludeGlobsText = resolveRawListDraft(
+    excludeGlobsDraft,
+    scopeProfile.exclude_globs,
+    parseLineListInput,
+    '\n',
+  );
 
   return (
     <div className="code-archdoc-editor-section">
@@ -416,15 +452,17 @@ export const DocTypePolicyPanel: React.FC<DocTypePolicyPanelProps> = ({
                   <textarea
                     className="code-archdoc-textarea code-archdoc-mono-input"
                     rows={2}
-                    value={(scopeProfile.include_globs ?? []).join('\n')}
+                    value={includeGlobsText}
                     placeholder="例如: src/**"
                     onChange={(e) => {
-                      const globs = e.target.value
-                        .split('\n')
-                        .map((s) => s.trim())
-                        .filter(Boolean);
-                      onScopeProfileChange({ ...scopeProfile, include_globs: globs });
+                      const raw = e.target.value;
+                      setIncludeGlobsDraft(raw);
+                      onScopeProfileChange({
+                        ...scopeProfile,
+                        include_globs: parseLineListInput(raw),
+                      });
                     }}
+                    onBlur={() => setIncludeGlobsDraft(undefined)}
                   />
                 </div>
                 <div className="code-archdoc-form-field">
@@ -432,15 +470,17 @@ export const DocTypePolicyPanel: React.FC<DocTypePolicyPanelProps> = ({
                   <textarea
                     className="code-archdoc-textarea code-archdoc-mono-input"
                     rows={2}
-                    value={(scopeProfile.exclude_globs ?? []).join('\n')}
+                    value={excludeGlobsText}
                     placeholder="例如: third_party/**"
                     onChange={(e) => {
-                      const globs = e.target.value
-                        .split('\n')
-                        .map((s) => s.trim())
-                        .filter(Boolean);
-                      onScopeProfileChange({ ...scopeProfile, exclude_globs: globs });
+                      const raw = e.target.value;
+                      setExcludeGlobsDraft(raw);
+                      onScopeProfileChange({
+                        ...scopeProfile,
+                        exclude_globs: parseLineListInput(raw),
+                      });
                     }}
+                    onBlur={() => setExcludeGlobsDraft(undefined)}
                   />
                 </div>
               </div>

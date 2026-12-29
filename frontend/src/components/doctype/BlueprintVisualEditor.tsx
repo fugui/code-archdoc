@@ -513,9 +513,9 @@ export const BlueprintVisualEditor: React.FC<BlueprintVisualEditorProps> = ({
                         <label className="code-archdoc-field-label">
                           首轮关注路径提示 (focus_globs，逗号或换行分隔相对路径，禁绝对路径与 ..)
                         </label>
-                        <input
-                          type="text"
-                          className="code-archdoc-input code-archdoc-mono-input"
+                        <textarea
+                          rows={2}
+                          className="code-archdoc-textarea code-archdoc-mono-input"
                           value={focusGlobsText}
                           placeholder="例如: handlers/**, proto/**, pkg/security/**"
                           onChange={(e) => {

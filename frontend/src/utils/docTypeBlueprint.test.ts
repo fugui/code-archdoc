@@ -11,6 +11,7 @@ import {
   parseAcceptanceCriteriaInput,
   parseDSLToBlueprint,
   parseFocusGlobsInput,
+  parseLineListInput,
   resolveRawListDraft,
   serializeBlueprintToDSL,
   validateFocusGlob,
@@ -187,7 +188,8 @@ describe('DocType 蓝图双模编解码与 DSL v2 纯函数 (ADR-15)', () => {
   });
 
   it('T-ADR15-05: acceptance_criteria 与 focus_globs 原始编辑草稿保留回车/逗号且在外部变更时同步', () => {
-    // acceptance_criteria 解析保留规范行并过滤空行
+    // acceptance_criteria / include_globs / exclude_globs 按行解析保留规范行并过滤空行
+    assert.deepEqual(parseLineListInput('src/**\r\n  pkg/**  \n\n'), ['src/**', 'pkg/**']);
     assert.deepEqual(parseAcceptanceCriteriaInput('第一条\r\n  第二条  \n\n'), ['第一条', '第二条']);
     assert.deepEqual(parseAcceptanceCriteriaInput('第一条\n'), ['第一条']);
 

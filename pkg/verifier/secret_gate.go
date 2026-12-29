@@ -2,6 +2,7 @@ package verifier
 
 import (
 	"sync"
+	"unicode/utf8"
 
 	"code-archdoc/pkg/security"
 )
@@ -67,7 +68,31 @@ func NewStreamSecretScanner(redactor *security.SecretRedactor) *StreamSecretScan
 	}
 }
 
+func sliceTailBytesUTF8Safe(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	idx := len(s) - maxBytes
+	for idx < len(s) && !utf8.RuneStart(s[idx]) {
+		idx++
+	}
+	return s[idx:]
+}
+
+func countSecretKeys(findings []SecretFinding) map[string]int {
+	if len(findings) == 0 {
+		return nil
+	}
+	counts := make(map[string]int, len(findings))
+	for _, f := range findings {
+		counts[f.RuleID+"::"+f.MatchedMask]++
+	}
+	return counts
+}
+
 // Feed 送入一段实时流文本，结合上一分片尾部滑动窗口执行 Gate 4 扫描，返回本分片新增的阻断项。
+// 通过对比 prevTail 与 window 内同指纹出现次数，既避免紧随良性分片被尾部残留重复误报，
+// 也确保同一凭据在后续分片中再次出现（含再次跨分片拆分）时仍会被可靠阻断。
 func (s *StreamSecretScanner) Feed(chunk string) []SecretFinding {
 	if chunk == "" {
 		return nil
@@ -75,24 +100,28 @@ func (s *StreamSecretScanner) Feed(chunk string) []SecretFinding {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	window := s.tail + chunk
+	prevTail := s.tail
+	window := prevTail + chunk
 	found := RunSecretGate(s.redactor, "sse_stream", window)
 	var newly []SecretFinding
-	for _, f := range found {
-		key := f.RuleID + "::" + f.MatchedMask
-		if !s.seenMask[key] {
-			s.seenMask[key] = true
-			s.blocked = true
-			s.findings = append(s.findings, f)
-			newly = append(newly, f)
+	if len(found) > 0 {
+		tailCounts := countSecretKeys(RunSecretGate(s.redactor, "sse_stream", prevTail))
+		seenInWindow := make(map[string]int, len(found))
+		for _, f := range found {
+			key := f.RuleID + "::" + f.MatchedMask
+			seenInWindow[key]++
+			if seenInWindow[key] > tailCounts[key] {
+				newly = append(newly, f)
+				if !s.seenMask[key] {
+					s.seenMask[key] = true
+					s.blocked = true
+					s.findings = append(s.findings, f)
+				}
+			}
 		}
 	}
 
-	if len(window) > s.overlapBytes {
-		s.tail = window[len(window)-s.overlapBytes:]
-	} else {
-		s.tail = window
-	}
+	s.tail = sliceTailBytesUTF8Safe(window, s.overlapBytes)
 	return newly
 }
 

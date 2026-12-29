@@ -111,13 +111,20 @@ export function stringArraysEqual(a: readonly string[], b: readonly string[]): b
 }
 
 /**
- * 解析审阅验收清单多行文本（按换行切分、去首尾空白并过滤空行）。
+ * 解析按行分隔的列表文本（去首尾空白并过滤空行，供多行文本域保留输入草稿）。
  */
-export function parseAcceptanceCriteriaInput(raw: string): string[] {
+export function parseLineListInput(raw: string): string[] {
   return raw
     .split(/\r?\n/)
     .map((s) => s.trim())
     .filter((s) => s !== '');
+}
+
+/**
+ * 解析审阅验收清单多行文本（按换行切分、去首尾空白并过滤空行）。
+ */
+export function parseAcceptanceCriteriaInput(raw: string): string[] {
+  return parseLineListInput(raw);
 }
 
 /**
