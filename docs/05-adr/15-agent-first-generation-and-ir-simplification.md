@@ -5,7 +5,7 @@ layer: service
 subsystem: archdoc
 service: code-archdoc
 doc_kind: adr
-status: accepted
+status: active
 owner: "code-archdoc 模块负责人"
 ---
 
@@ -81,9 +81,9 @@ flowchart TB
 ### D-1　轻量仓库地图与纯 Go 模块边界（`CGO_ENABLED=0`）
 
 1. **轻量地图（`pkg/repomap/`）**：接收服务层提供的已过滤文件清单与受限读接口，输出目录层级汇总、LOC、语言分布、跳过统计以及入口/构建标记文件。沿用 [模块发现规则](../../pkg/codeir/modules.go#L39-L45) 结合架构元素、目录与构建标记发现一层 Monorepo 模块（保持纯函数，负责人仍以 `architecture_elements` 为准）。
-2. **契约保留**：保留 [纯 Go Proto 解析器](../../pkg/codeir/extractor_proto.go)（零 CGO、100% 精确率），供 `RepoMap`、精确 RPC 核查与 [ADR-13 索引抽取](../../pkg/indexer/extractor.go#L76-L103) 共用。解析失败记录诊断，不得报告为已验证。
+2. **契约保留与指纹补强**：保留 [纯 Go Proto 解析器](../../pkg/codeir/extractor_proto.go)（零 CGO、100% 精确率），供 `RepoMap`、精确 RPC 核查与 [ADR-13 索引抽取](../../pkg/indexer/extractor.go#L76-L103) 共用。**Wave A 须补强契约指纹精度**：Service 指纹须纳入全部有序 RPC 指纹（不再仅拼 `len(rpcs)`，防止 RPC 改名漏检），Message 指纹须纳入 `Repeated` / `Optional` / `Oneof` 属性（防止单值改 `repeated` 漏检），并补齐回归单测。解析失败记录诊断，不得报告为已验证。
 3. **替代 [slice.go](../../pkg/codeir/slice.go) 的轻量跨模块边界**：彻底移除对 CGO `tree-sitter` `FileImports` 的依赖，改用纯 Go 解析构建清单（CMake/go.mod/pom.xml 等）+ `.proto` `import` + 简单路径边界推导候选跨模块依赖，并与仓库授权范围取交集生成 `scope=repo` 白名单；`module` 路径相对子模块，`repo` 路径相对仓根。
-4. **快照与整仓汇总**：`SnapshotService` 通过 `code-common/backend/gitsync` 固定仓库、分支、提交 SHA 与只读快照视图，防止分支切换影响运行中的 OpenCode 会话。取消独立的 LLM Glossary 自动生成缓存，术语统一复用 `archdoc_glossary_terms` 与上位 `RefDocs`；保留 `ModuleDigests`（优先同分支已审批版本，其次授权草稿或入口/契约简述）与整仓汇总能力。
+4. **快照、子模块只读视图隔离与整仓汇总**：`SnapshotService` 通过 `code-common/backend/gitsync` 固定仓库、分支、提交 SHA 与只读快照视图，防止分支切换影响运行中的 OpenCode 会话。**针对 `P0-1`（同 Git 仓兄弟子模块串读与路径漂移）**：整仓模式直接复用主工作树快照；**Monorepo 子模块模式**（或需排除敏感目录时），由 `SnapshotService` 通过 `git archive <sha> -- <subdir>` / 轻量只读导出生成**不含顶层 `.git` 的纯只读子目录**作为 `location.directory`，利用无 `.git` 自然收敛 OpenCode 原生文件访问边界，保留单实例与原生工具（无需重新引入 MCP 或进程池）。取消独立的 LLM Glossary 自动生成缓存，术语统一复用 `archdoc_glossary_terms` 与上位 `RefDocs`；保留 `ModuleDigests`（优先同分支已审批版本，其次授权草稿或入口/契约简述）与整仓汇总能力。
 
 ### D-2　单常驻 `opencode serve` 托管、会话接力与故障恢复
 
@@ -113,25 +113,28 @@ type AgentRunner interface {
 | 就绪探测 | 锁定验证过的离线版本，启动后探测 `GET /api/info` 与 `GET /api/agent`；不可用时明确返回引擎不可用，不影响文档浏览、手工编辑与已审批发布 |
 | 创建会话 | `POST /api/session` 在请求体传入 `location.directory`（目标只读快照绝对路径）、只读 Agent 名与 `model`（见附录 A.1）；比对返回位置与目标路径 |
 | 模型切换 | 复用既有会话且模型变化时调用 **`POST /api/session/{id}/model`**（不依赖 `/prompt` 内传参） |
-| 发起与流式 | 先确保已订阅 `GET /api/event`，再调用 `POST /api/session/{id}/prompt`（入参 `{"text": "..."}`）；ACK 仅表示已接收 |
-| 终态核对 | 识别 `session.execution.succeeded`、`failed`、`interrupted`，并通过 `GET /api/session/{id}/message` 核对最终消息内容 |
+| 发起与流式 | 先确保已订阅 `GET /api/event`，再调用 `POST /api/session/{id}/prompt`（入参 `{"text": "..."}`）；**立即记录返回的用户消息 ID（`prompt_msg_id`）**并绑定 `(run_attempt_id, prompt_msg_id, base_revision_no)`。ACK 仅表示已接收 |
+| 终态核对 | 识别 `session.execution.succeeded`、`failed`、`interrupted`，并通过 `GET /api/session/{id}/message` **严格按当前 `prompt_msg_id` 对账**最终助手回答，严禁盲取会话最后一条成功消息 |
 | 取消与清理 | 调用 `POST /api/session/{id}/interrupt` 立即中断上游流；不再需要或超期的会话调用 `DELETE /api/session/{id}` 释放内存 |
 
 #### D-2.3　生成 → Canvas Studio Chat 同 Session 接力
 
 生成完成后将 `agent_session_id`、`instance_gen` 与 `base_commit_sha` 关联记录；用户在 Canvas Studio 发起 Chat 精修时：
 
-1. **优先复用**：当 `instance_gen` 匹配、会话仍存在，且操作者、文档基线提交（`base_commit_sha`）、模板修订一致时，直接续用原 Session（低延迟、保留已读代码记忆、享受上游 Prompt Cache）。
+1. **优先复用**：当 `instance_gen` 匹配、会话仍存在，且操作者、主体权限、文档基线提交（`base_commit_sha`）、模板修订与**参考文档绑定及版本哈希（`ref_docs_digest`）**均未变化时，直接续用原 Session（低延迟、保留已读代码记忆、享受上游 Prompt Cache）。
 2. **手工编辑基线对齐**：以 `base_revision_no` 校验当前文档；若此前做过手工直编、拒绝提案或部分采纳，在当轮提示中注入最新章节正文或差异，强制模型以最新人工内容为准。
-3. **无感重建**：当 `opencode serve` 重启、会话被清理、切换分支/提交或上下文冲突时，自动创建新 Session 并注入当前修订正文、`RepoMap` 与获准引用恢复对话，对用户透明。
+3. **无感重建**：当 `opencode serve` 重启、会话被清理、切换分支/提交、**参考文档解绑/变更、权限变化**或上下文冲突时，自动创建新 Session 并注入当前修订正文、`RepoMap` 与获准引用恢复对话，对用户透明。
 
 继续保留 [ADR-06](./06-document-review-and-refine-studio.md) 的问答、选区、批注篮、多槽位提案、部分采纳与乐观锁；重新生成保留 `hybrid` 人工内容与长期审阅指导，`locked` 槽位由服务端按字节原样保留。
 
-#### D-2.4　SSE 事件分流与部分结果保护
+#### D-2.4　SSE 事件分流、消息 ID 对账与分批部分结果协议
 
-`/api/event` 为实例级共享事件流。后端按 `instance_gen` + `sessionID` + 消息标识归属事件并分发给对应任务进度或 Chat 订阅者；流断开后通过 `GET /api/session/{id}/message` 对账状态，不盲目重发生成。
-
-服务端严格校验返回结果的 `slot_id`、Markdown 与 `cited_anchors`：仅落库解析完整且通过检查的槽位；重复、未知与 `locked` 槽位禁止覆盖既有正文；缺失槽位支持定向补齐或单槽位重试。终态仅提交一次，取消优先于续跑。
+- **精确对账（解决 `P0-2`）**：`/api/event` 为实例级共享事件流，成功事件本身仅携带 `sessionID`。后端按 `instance_gen` + `sessionID` + **`prompt_msg_id`**（绑定 `run_attempt_id` 与 `base_revision_no`）归属事件与终态；断线重连或取消后通过 `GET /api/session/{id}/message` 对账时，**只接受触发源自当前 `prompt_msg_id`（或晚于该 ID）的助手消息**，严禁直接读取会话最后一条历史成功回答，杜绝第二轮取消后误用第一轮结果。
+- **同会话逐槽位/小批生成协议（解决 `P0-3`）**：**废除“单次全篇大 JSON 输出”**，改为**「同一 `sessionID` 内先探查、再按单槽位（或 1~2 槽位一小批）依次 `/prompt` 生成」**：
+  - 同一会话复用全部代码理解上下文与上游 Prompt Cache，零冷启动；
+  - 每批返回后立即独立解析，采用**严格键重复检测**（使用流式 `json.Decoder` 等逐键解析，**拒绝重复 `slot_id`**，严禁 `map` 静默覆盖）；
+  - 校验通过的槽位立即落盘 `GenSlotTask` 并更新精确章节进度（如 `1/5`、`2/5`…）；超时、截断或中断时保留先前已落盘槽位，续跑直接从缺失槽位继续，取消优先于续跑，终态仅提交一次。
+  - 未知槽位与 `locked` 槽位一律禁止覆盖既有正文。
 
 ### D-3　DocType 蓝图 v2（彻底去 IR 化）
 
@@ -162,6 +165,8 @@ acceptance_criteria:
 
 编辑器一级区域仅展示**标题、所有权、是否必填、写作指令、审阅清单**；`slot_id`、`focus_globs`、`min_chars` 收纳进折叠高级区。同步退役 [Code IR 分片订阅指南](../06-ops/02-code-ir-facets-subscription-guide.md)。
 
+**内置模板 v1 → v2 升级策略**：由于现有 [seed.go](../../pkg/doctype/seed.go#L27-L46) 遇到已存在目录会直接跳过，Wave A 须同步提供显式升级机制——检测到内置模板目录仍为 v1（缺少 `schema_version: 2`）时，先备份原目录再原子替换为 v2 内置资产（或提供显式升级命令），防止已有开发/试点环境静默停留在旧模板。
+
 ### D-4　分级证据验证（物理真实层 + 精确 Proto 契约）
 
 在 [ADR-03](./03-evidence-anchor-and-publish-mount.md) 的稳定标识与快照坐标上建立四级证据模型，平台验证物理事实存在性，逻辑一致性由审阅人把关：
@@ -176,7 +181,7 @@ acceptance_criteria:
 1. **Gate 1 证据与作用域**：保留正文内联路径/符号扫描，候选锚点支持 `scope`、`file_path`、`symbol_kind`、`fq_symbol` 与可选 `line_start..line_end`（1-based 闭区间）。服务端经 `SafeJoin` + `EvalSymlinks` 核验范围；越权引用一律阻断，普通未验证引用沿用 `strict_symbol_check` 策略，已声明外部术语单独标注。
 2. **Gate 2 章节完整性**：检查必填槽位、有效正文、`min_chars` 与占位内容；自由文本 `acceptance_criteria` 随提案展示给审阅人，不伪造自动通过。
 3. **Gate 3 图表**：校验 Mermaid 语法、类型白名单与节点/边复杂度上限。
-4. **Gate 4 凭据防泄漏（不可关闭）**：对最终文档正文独立执行凭据与高熵检测，生成、人工直编、提案采纳与发布统一执行；阻断规则不允许模板关闭。
+4. **Gate 4 凭据防泄漏（强制不可关闭，全通道覆盖）**：**移除或强制忽略模板中的 `block_on_secret_leak: false` 开关**，凭据/高熵硬拦截在任何模板配置下均不可关闭，且必须覆盖 **文档生成、人工直编、Chat 问答、SSE 实时流式片段（跨片段缓冲检测）、未采纳提案、参考文档保存与发布落盘** 全通道。
 
 服务端从固定 SHA 读取证据原文并计算归一化 `snippet_hash`（记录算法版本）；`ref_doc` 按文档/版本/章节核查，`module_doc` 按模块/摘要来源/指纹核查。
 
@@ -187,7 +192,10 @@ acceptance_criteria:
    - 对受影响文本锚点，用 `git diff -U0` 累计旧/新侧行偏移，命中变更窗口时先查映射位置，再在邻域和全文件查找唯一对应内容；
    - `snippet_hash` 仅覆盖实际引用范围（统一 CRLF/LF，保留缩进与空行）；唯一重定位且原文一致时，纯行号移动判为**零漂移**；内容变更、确定删除或无法确定均显式标记，缺提交或读取失败时保守提示待复核；
    - Proto 契约保留结构化比对；保留 [ADR-04](./04-module-scope-discovery-and-hierarchical-docs.md) 的外部契约、模块摘要与模块增删漂移。
-2. **规范漂移**：移除 `ir_facets`、`enable_source_tools`、`max_tool_rounds` 监控，收敛为槽位增删、标题、`ownership`、`required`、`instruction`、`acceptance_criteria` 与 `focus_globs` 变更。锁定章节仅提示复核。
+2. **规范漂移**：移除 `ir_facets`、`enable_source_tools`、`max_tool_rounds` 监控，收敛为：
+   - 槽位增删、标题、`ownership`、`required`、`instruction`、`acceptance_criteria` 与 `focus_globs` 变更；
+   - **保留全局指令与骨架监控**：`generation_prompt.md` / `refine_prompt.md` 与 `template.md` 静态骨架变更影响相关非锁定槽位；
+   - **`min_chars` 变更**：先触发重验，不盲目触发整章重写；锁定章节仅提示复核。
 
 ### D-6　Clean-Slate 存储与代码瘦身
 
@@ -198,8 +206,8 @@ acceptance_criteria:
 | **`archdoc_code_ir_facets`** | **直接删除**，同步移除 `ir_cache/` 磁盘缓存与 LRU 回收逻辑 |
 | `archdoc_repo_snapshots` | 瘦身为轻量 `RepoMap` 快照，移除 `ir_schema_version`、`glossary_path`、`glossary_model`，保留范围/分支/SHA/文件数/LOC/精简摘要 |
 | `archdoc_doc_types`、`archdoc_doc_type_revisions` | 移除 `ir_facets_json`，新修订保存 v2 规范 |
-| `archdoc_gen_tasks`、`archdoc_gen_slot_tasks` | 统一 `agent_runner`，记录运行/尝试标识与 `agent_session_id`；移除 `estimated_tokens`、`budget_advice_json` 等预算字段 |
-| `archdoc_chat_sessions` | 增补 `instance_gen`、`agent_session_id`、`base_commit_sha`，支撑同 Session 接力与保鲜判定（严禁保存 Worker 密码） |
+| `archdoc_gen_tasks`、`archdoc_gen_slot_tasks` | 统一 `agent_runner`，记录 `run_attempt_id`、`agent_session_id`、当前轮 `prompt_msg_id` 与 `base_revision_no`；移除 `estimated_tokens`、`budget_advice_json` 等预算字段 |
+| `archdoc_chat_sessions` | 增补 `instance_gen`、`agent_session_id`、`base_commit_sha`、`ref_docs_digest` 与每轮 `prompt_msg_id`，支撑同 Session 精确对账、接力与权限/参考文档变更重建（严禁保存 Worker 密码） |
 | `archdoc_section_evidences` | 补充 D-4 的行区间、证据等级、`snippet_hash` 与算法版本 |
 | `archdoc_llm_configs`、`archdoc_llm_usage_logs` | 移除配额配置；用量流水按运行与步骤去重记录，仅作观测 |
 | 参考文档、文档仓与 ADR-13 索引表 | 全部保持不变 |
@@ -226,7 +234,7 @@ acceptance_criteria:
 2. **基础权限收口**：在 `opencode.json` 中设定只读 `default_agent`（`archdoc-readonly-docgen`），显式禁用 `edit`、`shell`、`webfetch`、`websearch`、`subagent`、`skill`、`browser`、`question`、`external_directory` 以及 `*.env` / `*.env.*` 敏感文件。
 3. **出口硬阻断与接口隔离**：
    - `opencode serve` 仅绑定 `127.0.0.1` + 随机 Basic Auth，**严禁向前端或外网暴露端口**，严禁代理透传 `/api/config`（实测会明文返回配置中的 `apiKey`）；管理端响应、服务日志与审计中的模型 API Key 统一脱敏为 `sk-****`；
-   - **独立 Verifier Gate 4** 在文档落库审批与发布前统一执行凭据/高熵拦截（参考文档保存延续 [ADR-10](./10-arch-reference-docs-and-context-injection.md) 分级处理），仅 `Approved` 修订可经 `.staging/` 原子写入 `publish_dir/`（复用 [ADR-14 目标渲染](../../pkg/publisher/renderer.go#L184-L201) 的站内深链、业务仓相对路径与 Frontmatter 1.0）。
+   - **独立 Verifier Gate 4** 强制不可关闭（忽略/移除 `block_on_secret_leak: false`），在 **文档生成、人工直编、Chat 问答、SSE 实时流式片段（跨片段缓冲检查）、未采纳提案、参考文档保存**（延续 [ADR-10](./10-arch-reference-docs-and-context-injection.md) 分级处理）与**发布落盘**全通道执行凭据/高熵拦截；仅 `Approved` 修订可经 `.staging/` 原子写入 `publish_dir/`（复用 [ADR-14 目标渲染](../../pkg/publisher/renderer.go#L184-L201) 的站内深链、业务仓相对路径与 Frontmatter 1.0）。
 
 ## 6. 已拍板决议汇总
 
@@ -245,8 +253,8 @@ acceptance_criteria:
 
 按 **Wave A → Wave B → Wave C** 一次性完成 Clean-Slate 重构，不保留过渡期双引擎：
 
-- **Wave A（底座与规范）**：冻结 `DocType` v2 与 5 个内置模板；落地纯 Go `pkg/repomap/`、`extractor_proto.go` 复用与轻量跨模块边界；落地四级证据 `pkg/verifier/`（Gate 1~4）与无 AST `pkg/drift/`。
-- **Wave B（单常驻 OpenCode 与瘦身）**：实现 `pkg/agent/` 与单常驻 `OpenCodeServeClient`（`location.directory`、`/model`、`/event` SSE 分流、`/interrupt`、`2h` 超时与 `20m` 无进展探测、用量去重）；切换生成与 Canvas Studio 精修统一走 OpenCode；移除业务配额熔断；一次性删除 `archdoc_code_ir_facets`、CGO `treesitter/`、`slice.go` 及废弃的 `pkg/llm/` 生成/精修代码。
+- **Wave A（底座与规范）**：冻结 `DocType` v2、5 个内置模板及 v1→v2 备份升级机制；落地纯 Go `pkg/repomap/`、`extractor_proto.go` 指纹补强（Service 含全部有序 RPC 指纹、Message 含 `Repeated`/`Optional`/`Oneof`）与轻量跨模块边界、子模块无 `.git` 只读视图导出；落地四级证据 `pkg/verifier/`（Gate 1~4 含不可关闭全通道凭据阻断）与无 AST `pkg/drift/`（补齐全局 Prompt/静态骨架/`min_chars`）。
+- **Wave B（单常驻 OpenCode 与瘦身）**：实现 `pkg/agent/` 与单常驻 `OpenCodeServeClient`（`location.directory`、`/model`、`/event` SSE 分流、`prompt_msg_id` 精确对账、同会话逐槽位/小批严格去重协议、`/interrupt`、`2h` 超时与 `20m` 无进展探测、用量去重）；切换生成与 Canvas Studio 精修统一走 OpenCode（参考文档解绑/权限变化自动重建会话）；移除业务配额熔断；一次性删除 `archdoc_code_ir_facets`、CGO `treesitter/`、`slice.go` 及废弃的 `pkg/llm/` 生成/精修代码。
 - **Wave C（极简前端、构建与全量验证）**：重构 `DocTypeEditorDrawer`、`GenerateTaskModal`（移除引擎选择器与预算预检提示）、`TaskCenterPage` 与 `Canvas Studio Chat`；退役 [分片订阅指南](../06-ops/02-code-ir-facets-subscription-guide.md)；更新 [Makefile](../../Makefile) 取消服务端强制 CGO 要求。
 
 **核心验收标准**：
@@ -288,7 +296,9 @@ acceptance_criteria:
 | :--- | :--- | :--- |
 | 仅传 `X-OpenCode-Directory` 头 | 会话仍绑定启动目录 `projects` | 不可依赖请求头指定会话工作目录 |
 | 正文传 `location.directory` | `alpha`/`beta` 两个会话分别读回各自目录标记 | **支持单常驻 `opencode serve` 共享服务多仓/多模块** |
+| 同 Git 仓不同子模块边界 | 上游 [`file-access.ts`](https://github.com/anomalyco/opencode/blob/v2.4.1/packages/core/src/file-access.ts#L165-L183) 将同一 Git 仓工作树内兄弟模块视为内部路径 | **子模块模式须由 `SnapshotService` 导出不含顶层 `.git` 的纯只读子目录**作为 `location.directory` |
 | 动态模型切换 | 创建时指定与 `POST /api/session/{id}/model`（HTTP 204）均生效；`/prompt` 内传 `model` 被忽略 | 切模统一走创建参数或 `/model` 端点 |
+| 取消后消息列表与成功事件 | 第二轮取消后消息列表仍保留第一轮成功正文，且成功事件仅携带 `sessionID` | 须记录每轮 `/prompt` 返回的 `prompt_msg_id` 并按消息 ID 精确对账，严禁盲取末条成功消息 |
 | 步骤与用量语义 | 两步分别调用 2 次、0 次工具；单步输入 `80/80`，累计输入 `80/160` | 步数与工具次数分开，禁止对累计读数求和 |
 | 事件与工具授权 | `/api/event` 共享推送多会话事件；拒绝 `skill` 后工具名仍出现在模型请求中 | 须按 `sessionID` 严格分流；工具列表不等于授权结果 |
 
