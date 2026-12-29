@@ -46,7 +46,7 @@ export interface SubmitRefDocMRPayload {
 }
 
 export async function listScopeDocRepos(): Promise<ScopeDocRepoBindingVO[]> {
-  const data = await apiRequest<{ items: ScopeDocRepoBindingVO[] }>('/api/doc-repos');
+  const data = await apiRequest<{ items: ScopeDocRepoBindingVO[] }>('/doc-repos');
   return data.items ?? [];
 }
 
@@ -57,21 +57,21 @@ export async function getEffectiveDocRepo(params: {
   const qs = new URLSearchParams();
   qs.set('scope_level', params.scope_level);
   if (params.arch_element_id) qs.set('arch_element_id', String(params.arch_element_id));
-  return apiRequest<EffectiveDocRepoVO>(`/api/doc-repos/effective?${qs.toString()}`);
+  return apiRequest<EffectiveDocRepoVO>(`/doc-repos/effective?${qs.toString()}`);
 }
 
 export async function listCandidateDocRepos(search?: string): Promise<CandidateDocRepoVO[]> {
   const qs = search?.trim() ? `?search=${encodeURIComponent(search.trim())}` : '';
-  const data = await apiRequest<{ items: CandidateDocRepoVO[] }>(`/api/doc-repos/candidates${qs}`);
+  const data = await apiRequest<{ items: CandidateDocRepoVO[] }>(`/doc-repos/candidates${qs}`);
   return data.items ?? [];
 }
 
 export async function upsertScopeDocRepo(
   payload: UpsertScopeDocRepoPayload,
 ): Promise<ScopeDocRepoBindingVO> {
-  return apiRequest<ScopeDocRepoBindingVO>('/api/doc-repos/binding', {
+  return apiRequest<ScopeDocRepoBindingVO>('/doc-repos/binding', {
     method: 'PUT',
-    body: JSON.stringify(payload),
+    bodyData: payload,
   });
 }
 
@@ -83,7 +83,7 @@ export async function deleteScopeDocRepo(params: {
   qs.set('scope_level', params.scope_level);
   if (params.arch_element_id) qs.set('arch_element_id', String(params.arch_element_id));
   return apiRequest<{ deleted: boolean; scope_key: string }>(
-    `/api/doc-repos/binding?${qs.toString()}`,
+    `/doc-repos/binding?${qs.toString()}`,
     { method: 'DELETE' },
   );
 }
@@ -92,36 +92,36 @@ export async function syncScopeDocRepo(payload: {
   scope_level: RefDocScopeLevel;
   arch_element_id?: number;
 }): Promise<DocRepoSyncResultVO> {
-  return apiRequest<DocRepoSyncResultVO>('/api/doc-repos/sync', {
+  return apiRequest<DocRepoSyncResultVO>('/doc-repos/sync', {
     method: 'POST',
-    body: JSON.stringify(payload),
+    bodyData: payload,
   });
 }
 
 export async function getGitAuthOverview(): Promise<GitAuthOverviewVO> {
-  return apiRequest<GitAuthOverviewVO>('/api/git-auth/repos');
+  return apiRequest<GitAuthOverviewVO>('/git-auth/repos');
 }
 
 export async function upsertRepoGitAuth(
   repoId: number,
   payload: UpsertRepoGitAuthPayload,
 ): Promise<RepoGitAuthVO> {
-  return apiRequest<RepoGitAuthVO>(`/api/git-auth/repos/${repoId}`, {
+  return apiRequest<RepoGitAuthVO>(`/git-auth/repos/${repoId}`, {
     method: 'PUT',
-    body: JSON.stringify(payload),
+    bodyData: payload,
   });
 }
 
 export async function deleteRepoGitAuth(
   repoId: number,
 ): Promise<{ deleted: boolean; repo_id: number }> {
-  return apiRequest<{ deleted: boolean; repo_id: number }>(`/api/git-auth/repos/${repoId}`, {
+  return apiRequest<{ deleted: boolean; repo_id: number }>(`/git-auth/repos/${repoId}`, {
     method: 'DELETE',
   });
 }
 
 export async function testRepoGitAuth(repoId: number): Promise<GitAuthTestResultVO> {
-  return apiRequest<GitAuthTestResultVO>(`/api/git-auth/repos/${repoId}/test`, {
+  return apiRequest<GitAuthTestResultVO>(`/git-auth/repos/${repoId}/test`, {
     method: 'POST',
   });
 }
@@ -130,8 +130,8 @@ export async function submitRefDocMR(
   docId: number,
   payload: SubmitRefDocMRPayload,
 ): Promise<SubmitRefDocMRResultVO> {
-  return apiRequest<SubmitRefDocMRResultVO>(`/api/ref-docs/${docId}/submit-mr`, {
+  return apiRequest<SubmitRefDocMRResultVO>(`/ref-docs/${docId}/submit-mr`, {
     method: 'POST',
-    body: JSON.stringify(payload),
+    bodyData: payload,
   });
 }

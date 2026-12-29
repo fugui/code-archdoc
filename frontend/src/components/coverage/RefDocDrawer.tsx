@@ -181,10 +181,11 @@ export const RefDocDrawer: React.FC<RefDocDrawerProps> = ({
         arch_element_id: scopeMeta.archElementID,
       });
       setEffectiveDocRepo(effRepo);
-    } catch {
+    } catch (err: unknown) {
       setEffectiveDocRepo(null);
+      showToast(formatApiError(err, '加载文档仓配置失败').message, 'error');
     }
-  }, [scopeMeta]);
+  }, [scopeMeta, showToast]);
 
   useEffect(() => {
     if (!open || !target) return;

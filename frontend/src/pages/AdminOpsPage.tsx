@@ -69,10 +69,10 @@ export const AdminOpsPage: React.FC = () => {
       const [ov, repos] = await Promise.all([getGitAuthOverview(), listCandidateDocRepos()]);
       setGitAuthOverview(ov);
       setCandidateRepos(repos);
-    } catch {
-      // 不阻断存储监控面板渲染
+    } catch (err: unknown) {
+      showToast(formatApiError(err, '加载 Git 写授权配置失败').message, 'error');
     }
-  }, []);
+  }, [showToast]);
 
   const loadStats = useCallback(async () => {
     setLoading(true);
