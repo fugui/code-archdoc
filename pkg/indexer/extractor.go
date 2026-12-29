@@ -12,16 +12,16 @@ import (
 	"sort"
 	"strings"
 
-	"code-archdoc/pkg/codeir"
 	"code-archdoc/pkg/frontmatter"
 	"code-archdoc/pkg/refdoc"
+	"code-archdoc/pkg/repomap"
 	"code-archdoc/pkg/sandbox"
 )
 
 const defaultMaxIndexFileBytes int64 = 1024 * 1024 // 1 MB
 
 // ExtractRepo 扫描仓库内的规范 Markdown 文档与 .proto 契约文件，生成可幂等入库的纯内存索引快照。
-// 严格复用 pkg/codeir.NewProtoExtractor（纯 Go AST，零 CGO）、pkg/frontmatter 与 pkg/refdoc.ParseTOC。
+// 严格复用 pkg/repomap.ParseProtoFile（纯 Go AST，零 CGO）、pkg/frontmatter 与 pkg/refdoc.ParseTOC。
 func ExtractRepo(ctx context.Context, rootDir string, opts ExtractOptions) (*RepoIndexSnapshot, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -73,12 +73,11 @@ func ExtractRepo(ctx context.Context, rootDir string, opts ExtractOptions) (*Rep
 		snap.Edges = append(snap.Edges, edges...)
 	}
 
-	// 2. 抽取纯 Go .proto 契约 AST（零 CGO）
+	// 2. 抽取纯 Go .proto 契约 AST（零 CGO，复用 pkg/repomap）
 	protoFiles, err := listProtoFiles(rootDir)
 	if err != nil {
 		return nil, fmt.Errorf("扫描 .proto 文件失败: %w", err)
 	}
-	protoExtractor := codeir.NewProtoExtractor()
 	for _, rel := range protoFiles {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -95,17 +94,15 @@ func ExtractRepo(ctx context.Context, rootDir string, opts ExtractOptions) (*Rep
 		if err != nil {
 			return nil, fmt.Errorf("读取 proto %s 失败: %w", rel, err)
 		}
-		res, err := protoExtractor.ExtractFile(ctx, codeir.FileEntry{RelPath: rel, Language: "proto"}, raw)
-		if err != nil || res == nil || len(res.IDLContracts) == 0 {
+		res, err := repomap.ParseProtoFile(ctx, rel, raw)
+		if err != nil || res == nil || res.Contract == nil {
 			continue
 		}
-		for _, pf := range res.IDLContracts {
-			pDocs, pChunks, pNodes, pEdges := extractProtoFact(repoSlug, commitSHA, opts.DefaultSubsystem, pf)
-			snap.Documents = append(snap.Documents, pDocs...)
-			snap.Chunks = append(snap.Chunks, pChunks...)
-			snap.Nodes = append(snap.Nodes, pNodes...)
-			snap.Edges = append(snap.Edges, pEdges...)
-		}
+		pDocs, pChunks, pNodes, pEdges := extractProtoFact(repoSlug, commitSHA, opts.DefaultSubsystem, *res.Contract)
+		snap.Documents = append(snap.Documents, pDocs...)
+		snap.Chunks = append(snap.Chunks, pChunks...)
+		snap.Nodes = append(snap.Nodes, pNodes...)
+		snap.Edges = append(snap.Edges, pEdges...)
 	}
 
 	return snap, nil
@@ -304,7 +301,7 @@ func chunkMarkdownBody(repoSlug, commitSHA, logicalID, docTitle, body string) []
 	return chunks
 }
 
-func extractProtoFact(repoSlug, commitSHA, defaultSubsys string, pf codeir.ProtoFileFact) ([]IndexedDocument, []IndexedChunk, []GraphNode, []GraphEdge) {
+func extractProtoFact(repoSlug, commitSHA, defaultSubsys string, pf repomap.ProtoFileContract) ([]IndexedDocument, []IndexedChunk, []GraphNode, []GraphEdge) {
 	fileNodeID := fmt.Sprintf("contract://proto/file/%s/%s", repoSlug, pf.FilePath)
 	var docs []IndexedDocument
 	var chunks []IndexedChunk
