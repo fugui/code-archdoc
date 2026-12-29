@@ -12,12 +12,18 @@ var (
 	boundHeadingLineRe = regexp.MustCompile(`^#{2,4}\s+.+$`)
 )
 
-// SpecSlotMeta 描述用于 Spec Drift 比对的槽位规范摘要（零数据库耦合）。
+// SpecSlotMeta 描述用于 Spec Drift 比对的槽位规范摘要（ADR-15 D-5 v2，零数据库耦合）。
 type SpecSlotMeta struct {
-	SlotID            string
-	Title             string
-	Ownership         string
-	Required          bool
+	SlotID             string
+	Title              string
+	Ownership          string
+	Required           bool
+	MinChars           int
+	Instruction        string
+	AcceptanceCriteria []string
+	FocusGlobs         []string
+
+	// Deprecated(ADR-15): 不再纳入 v2 Spec Drift 判定，仅作过渡编译占位并在 Wave B3 移除。
 	IRFacets          []string
 	InstructionHint   string
 	EnableSourceTools bool
@@ -29,8 +35,8 @@ type SpecDriftSlotItem struct {
 	SlotID     string `json:"slot_id"`
 	SlotTitle  string `json:"slot_title"`
 	Ownership  string `json:"ownership"`
-	Reason     string `json:"reason"`      // slot_added | slot_removed | slot_modified | prompt_changed
-	ChangeKind string `json:"change_kind"` // added | modified | removed
+	Reason     string `json:"reason"`      // slot_added | slot_removed | slot_modified | min_chars_reverify | prompt_changed
+	ChangeKind string `json:"change_kind"` // added | modified | removed | reverify
 }
 
 // SpecDriftInput 定义槽位级 Spec Drift 纯计算输入。
@@ -140,6 +146,17 @@ func ComputeSpecDrift(
 			})
 			continue
 		}
+		// ADR-15 D-5：仅 min_chars 变更先触发重验，不盲目触发整章重写
+		if normalizeMinChars(bs.MinChars) != normalizeMinChars(ls.MinChars) {
+			affected = append(affected, SpecDriftSlotItem{
+				SlotID:     ls.SlotID,
+				SlotTitle:  ls.Title,
+				Ownership:  ls.Ownership,
+				Reason:     "min_chars_reverify",
+				ChangeKind: "reverify",
+			})
+			continue
+		}
 		if globalPromptChanged && ls.Ownership != "locked" {
 			affected = append(affected, SpecDriftSlotItem{
 				SlotID:     ls.SlotID,
@@ -230,29 +247,63 @@ func normalizeTemplateStaticSkeleton(templateMD string, slots []SpecSlotMeta) st
 	return strings.TrimSpace(strings.Join(kept, "\n"))
 }
 
-func normalizeMaxToolRounds(enabled bool, rounds int) int {
-	if !enabled {
-		return 0
+func normalizeMinChars(v int) int {
+	if v <= 0 {
+		return 40
 	}
-	if rounds <= 0 {
-		return 4
-	}
-	return rounds
+	return v
 }
 
+func effectiveSpecInstruction(s SpecSlotMeta) string {
+	if t := strings.TrimSpace(s.Instruction); t != "" {
+		return t
+	}
+	return strings.TrimSpace(s.InstructionHint)
+}
+
+func normalizeStringSliceOrderInsensitive(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if t := strings.TrimSpace(s); t != "" {
+			out = append(out, t)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func normalizeStringSliceOrdered(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if t := strings.TrimSpace(s); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// slotSpecChanged 按 ADR-15 D-5 监测 v2 槽位实质规格变更：
+// title / ownership / required / instruction / acceptance_criteria / focus_globs；
+// 不再监测已废弃的 ir_facets / enable_source_tools / max_tool_rounds；
+// min_chars 单独处理为 min_chars_reverify。
 func slotSpecChanged(a, b SpecSlotMeta) bool {
-	if a.Title != b.Title || a.Ownership != b.Ownership || a.Required != b.Required || a.InstructionHint != b.InstructionHint {
+	if a.Title != b.Title || a.Ownership != b.Ownership || a.Required != b.Required {
 		return true
 	}
-	if a.EnableSourceTools != b.EnableSourceTools {
+	if effectiveSpecInstruction(a) != effectiveSpecInstruction(b) {
 		return true
 	}
-	if normalizeMaxToolRounds(a.EnableSourceTools, a.MaxToolRounds) != normalizeMaxToolRounds(b.EnableSourceTools, b.MaxToolRounds) {
+	if !reflect.DeepEqual(normalizeStringSliceOrdered(a.AcceptanceCriteria), normalizeStringSliceOrdered(b.AcceptanceCriteria)) {
 		return true
 	}
-	af := append([]string(nil), a.IRFacets...)
-	bf := append([]string(nil), b.IRFacets...)
-	sort.Strings(af)
-	sort.Strings(bf)
-	return !reflect.DeepEqual(af, bf)
+	if !reflect.DeepEqual(normalizeStringSliceOrderInsensitive(a.FocusGlobs), normalizeStringSliceOrderInsensitive(b.FocusGlobs)) {
+		return true
+	}
+	return false
 }

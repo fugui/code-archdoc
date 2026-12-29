@@ -439,14 +439,13 @@ func TestSpecDriftAddRemoveSlotDoesNotTriggerSiblingPromptChanged(t *testing.T) 
 	}
 }
 
-// TestSpecDriftStaticSkeletonAndSourceToolsChange 验证 T-ADR05-11：
-// ① 修改文首 H1 / 静态导语或 PromptHash 时，非锁定槽位均标为 prompt_changed（locked 豁免）；
-// ② 仅开启槽位 B 的 enable_source_tools 或调整 max_tool_rounds 时，仅槽位 B 标为 slot_modified。
-func TestSpecDriftStaticSkeletonAndSourceToolsChange(t *testing.T) {
+// TestSpecDriftStaticSkeletonAndV2FieldsChange 验证静态骨架与全局 Prompt 变更触发非锁定槽位 prompt_changed（locked 豁免），
+// 并按 ADR-15 D-5 验证废弃的 enable_source_tools/max_tool_rounds 不再触发 Spec Drift。
+func TestSpecDriftStaticSkeletonAndV2FieldsChange(t *testing.T) {
 	slots := []drift.SpecSlotMeta{
-		{SlotID: "slot_a", Title: "1. 概览", Ownership: "auto", Required: true, IRFacets: []string{"tree"}},
-		{SlotID: "slot_b", Title: "2. 并发", Ownership: "hybrid", Required: true, IRFacets: []string{"symbols"}, EnableSourceTools: false, MaxToolRounds: 0},
-		{SlotID: "slot_locked", Title: "3. 锁定说明", Ownership: "locked", Required: false, IRFacets: []string{"deps"}},
+		{SlotID: "slot_a", Title: "1. 概览", Ownership: "auto", Required: true, Instruction: "说明模块边界"},
+		{SlotID: "slot_b", Title: "2. 并发", Ownership: "hybrid", Required: true, Instruction: "说明并发模型"},
+		{SlotID: "slot_locked", Title: "3. 锁定说明", Ownership: "locked", Required: false, Instruction: "保留人工约束"},
 	}
 	tplV1 := "# 架构文档\n\n> 静态导语 V1\n\n## 1. 概览\n<!-- slot:slot_a -->\n\n## 2. 并发\n<!-- slot:slot_b -->\n\n## 3. 锁定说明\n<!-- slot:slot_locked -->\n"
 	tplV2 := "# 架构文档 V2\n\n> 静态导语 V2\n\n## 1. 概览\n<!-- slot:slot_a -->\n\n## 2. 并发\n<!-- slot:slot_b -->\n\n## 3. 锁定说明\n<!-- slot:slot_locked -->\n"
@@ -469,45 +468,5 @@ func TestSpecDriftStaticSkeletonAndSourceToolsChange(t *testing.T) {
 	promptDrift := drift.ComputeSpecDrift(slots, slots, "p1", "p2", tplV1, tplV1)
 	if len(promptDrift) != 2 || promptDrift[0].Reason != "prompt_changed" || promptDrift[1].Reason != "prompt_changed" {
 		t.Fatalf("PromptHash 变更预期触发 2 个非锁定槽位 prompt_changed，实际 %+v", promptDrift)
-	}
-
-	// ② 仅开启槽位 B 的 enable_source_tools=true（默认 4 轮）
-	slotsEnabledB := []drift.SpecSlotMeta{
-		slots[0],
-		{SlotID: "slot_b", Title: "2. 并发", Ownership: "hybrid", Required: true, IRFacets: []string{"symbols"}, EnableSourceTools: true, MaxToolRounds: 4},
-		slots[2],
-	}
-	toolEnableDrift := drift.ComputeSpecDrift(slots, slotsEnabledB, "p1", "p1", tplV1, tplV1)
-	if len(toolEnableDrift) != 1 || toolEnableDrift[0].SlotID != "slot_b" || toolEnableDrift[0].Reason != "slot_modified" {
-		t.Fatalf("开启 slot_b source_tools 预期仅 slot_b 为 slot_modified，实际 %+v", toolEnableDrift)
-	}
-
-	// ②-b 调整已开启源码工具槽位的 max_tool_rounds（4 -> 6）
-	slotsRounds6B := []drift.SpecSlotMeta{
-		slots[0],
-		{SlotID: "slot_b", Title: "2. 并发", Ownership: "hybrid", Required: true, IRFacets: []string{"symbols"}, EnableSourceTools: true, MaxToolRounds: 6},
-		slots[2],
-	}
-	roundsDrift := drift.ComputeSpecDrift(slotsEnabledB, slotsRounds6B, "p1", "p1", tplV1, tplV1)
-	if len(roundsDrift) != 1 || roundsDrift[0].SlotID != "slot_b" || roundsDrift[0].Reason != "slot_modified" {
-		t.Fatalf("修改 max_tool_rounds 预期仅 slot_b 为 slot_modified，实际 %+v", roundsDrift)
-	}
-
-	// ②-c 归一化等价验证：EnableSourceTools=false 时 MaxToolRounds 0 vs 4 不误报；EnableSourceTools=true 时 0 vs 4 不误报
-	slotsFalseWithRounds := []drift.SpecSlotMeta{
-		slots[0],
-		{SlotID: "slot_b", Title: "2. 并发", Ownership: "hybrid", Required: true, IRFacets: []string{"symbols"}, EnableSourceTools: false, MaxToolRounds: 4},
-		slots[2],
-	}
-	if got := drift.ComputeSpecDrift(slots, slotsFalseWithRounds, "p1", "p1", tplV1, tplV1); len(got) != 0 {
-		t.Fatalf("EnableSourceTools=false 时不同 MaxToolRounds 应归一化为 0 且零漂移，实际 %+v", got)
-	}
-	slotsTrueWithZeroRounds := []drift.SpecSlotMeta{
-		slots[0],
-		{SlotID: "slot_b", Title: "2. 并发", Ownership: "hybrid", Required: true, IRFacets: []string{"symbols"}, EnableSourceTools: true, MaxToolRounds: 0},
-		slots[2],
-	}
-	if got := drift.ComputeSpecDrift(slotsEnabledB, slotsTrueWithZeroRounds, "p1", "p1", tplV1, tplV1); len(got) != 0 {
-		t.Fatalf("EnableSourceTools=true 时 MaxToolRounds=0 应归一化为默认 4 且零漂移，实际 %+v", got)
 	}
 }

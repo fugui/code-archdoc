@@ -9,12 +9,15 @@ import (
 	"code-common/backend/gitsync"
 )
 
-// AnchorEvidenceInput 描述章节关联的单个稳定证据锚点（零数据库耦合）。
+// AnchorEvidenceInput 描述章节关联的单个稳定证据锚点（零数据库耦合；支持 ADR-15 四级证据与 snippet_hash）。
 type AnchorEvidenceInput struct {
 	Scope              string // "" (默认 module) | "repo"
 	FilePath           string
 	SymbolKind         string
 	FQSymbol           string
+	EvidenceLevel      string // exact_contract | text_match | file_exists | unverified
+	SnippetHash        string // 归一化原文片段哈希（ADR-15 D-4/D-5）
+	SnippetHashAlgo    string // sha256_lf_v1
 	ContentFingerprint string
 	LineStart          int
 	LineEnd            int
@@ -45,7 +48,7 @@ type FileBlobReader func(ctx context.Context, commitSHA, repoRelPath string) ([]
 // SingleFileSymbolExtractor 对单个变更源码文件运行轻量 L1 抽取，返回 fq_symbol -> content_fingerprint 映射。
 type SingleFileSymbolExtractor func(ctx context.Context, relPath string, content []byte) (map[string]string, error)
 
-// CodeDriftInput 定义两阶段章节级 Code Drift 纯计算引擎入参。
+// CodeDriftInput 定义章节级无 AST Code Drift 纯计算引擎入参。
 type CodeDriftInput struct {
 	PublishedCommitSHA string
 	RemoteHeadSHA      string
@@ -53,7 +56,8 @@ type CodeDriftInput struct {
 	ChangedFiles       []gitsync.ChangedFile
 	Sections           []SectionEvidenceInput
 	ReadBlob           FileBlobReader
-	ExtractSymbols     SingleFileSymbolExtractor
+	ReadDiffU0         DiffU0Reader              // ADR-15 D-5：读取单文件 git diff -U0
+	ExtractSymbols     SingleFileSymbolExtractor // Deprecated(ADR-15): 仅作旧无 snippet_hash 锚点过渡兼容，Wave B3 清理
 }
 
 // CodeDriftResult 输出章节级 Code Drift 检测结果与实际解析文件计数。
@@ -110,13 +114,48 @@ func DetectCodeDrift(ctx context.Context, in CodeDriftInput) CodeDriftResult {
 
 	normSubdir := normalizeRelPath(in.Subdirectory)
 
-	// 按需单文件解析缓存，避免同一文件多个证据锚点重复读取/解析
+	// 按需单文件读取/解析缓存，避免同一文件多个证据锚点重复读取/解析
 	type parsedFileCache struct {
-		symbols map[string]string
-		ok      bool
+		blob        []byte
+		blobOK      bool
+		hunks       []DiffHunk
+		hunksLoaded bool
+		protoSyms   map[string]string
+		protoLoaded bool
+		protoOK     bool
+		symbols     map[string]string
+		symsLoaded  bool
+		symsOK      bool
 	}
-	fileCache := make(map[string]parsedFileCache)
+	fileCache := make(map[string]*parsedFileCache)
 	parsedCount := 0
+
+	getFileCache := func(repoRel string) *parsedFileCache {
+		if c, ok := fileCache[repoRel]; ok {
+			return c
+		}
+		c := &parsedFileCache{}
+		if in.ReadBlob != nil {
+			if blob, err := in.ReadBlob(ctx, headSHA, repoRel); err == nil {
+				c.blob = blob
+				c.blobOK = true
+			}
+		}
+		fileCache[repoRel] = c
+		return c
+	}
+
+	loadHunks := func(c *parsedFileCache, repoRel string) []DiffHunk {
+		if !c.hunksLoaded {
+			c.hunksLoaded = true
+			if in.ReadDiffU0 != nil {
+				if diffText, err := in.ReadDiffU0(ctx, pubSHA, headSHA, repoRel); err == nil {
+					c.hunks = ParseUnifiedDiffU0Hunks(diffText)
+				}
+			}
+		}
+		return c.hunks
+	}
 
 	affected := make([]AffectedSlot, 0)
 
@@ -207,34 +246,99 @@ func DetectCodeDrift(ctx context.Context, in CodeDriftInput) CodeDriftResult {
 				continue
 			}
 
-			// 符号级精准比对：仅解析触及的变更文件
-			cached, seen := fileCache[repoRel]
-			if !seen {
-				if in.ReadBlob == nil || in.ExtractSymbols == nil {
-					cached = parsedFileCache{ok: false}
-				} else {
-					blob, rErr := in.ReadBlob(ctx, headSHA, repoRel)
-					if rErr != nil {
-						cached = parsedFileCache{ok: false}
+			// ADR-15 D-5 无 AST 精确定位：
+			// 1. 精确 Proto 契约 -> 纯 Go repomap.ParseProtoFile 结构化比对（零 CGO）
+			isProtoContract := anchor.EvidenceLevel == "exact_contract" || strings.HasPrefix(anchor.SymbolKind, "proto_")
+			if isProtoContract && strings.HasSuffix(strings.ToLower(anchorRel), ".proto") {
+				targetBlobPath := repoRel
+				if status == "R" && normalizeRelPath(cf.Path) != "" {
+					targetBlobPath = normalizeRelPath(cf.Path)
+				}
+				fc := getFileCache(targetBlobPath)
+				if !fc.blobOK {
+					recordImpact(fileModifiedReason, "modified", anchor.FQSymbol, anchorRel)
+					continue
+				}
+				if !fc.protoLoaded {
+					fc.protoLoaded = true
+					parsedCount++
+					fc.protoSyms, fc.protoOK = extractProtoContractFingerprints(ctx, anchorRel, fc.blob)
+				}
+				if !fc.protoOK {
+					recordImpact("relocation_ambiguous", "modified", anchor.FQSymbol, anchorRel)
+					continue
+				}
+				newFP, exists := lookupSymbolFingerprint(fc.protoSyms, anchor.FQSymbol)
+				if !exists {
+					if isRepoScopeAnchor {
+						recordImpact("external_contract_removed", "removed", anchor.FQSymbol, anchorRel)
 					} else {
-						parsedCount++
-						syms, exErr := in.ExtractSymbols(ctx, anchorRel, blob)
-						if exErr != nil {
-							cached = parsedFileCache{ok: false}
-						} else {
-							cached = parsedFileCache{symbols: syms, ok: true}
-						}
+						recordImpact("proto_contract_changed", "removed", anchor.FQSymbol, anchorRel)
+					}
+					continue
+				}
+				if anchor.ContentFingerprint != "" && newFP != "" && newFP != anchor.ContentFingerprint {
+					if isRepoScopeAnchor {
+						recordImpact("external_contract_modified", "modified", anchor.FQSymbol, anchorRel)
+					} else {
+						recordImpact("proto_contract_changed", "modified", anchor.FQSymbol, anchorRel)
 					}
 				}
-				fileCache[repoRel] = cached
+				continue
 			}
 
-			if !cached.ok {
+			// 2. 无 AST 文本锚点：git diff -U0 行偏移重定位 + snippet_hash 比对
+			if strings.TrimSpace(anchor.SnippetHash) != "" {
+				fc := getFileCache(repoRel)
+				if !fc.blobOK {
+					recordImpact(fileModifiedReason, "modified", anchor.FQSymbol, anchorRel)
+					continue
+				}
+				hunks := loadHunks(fc, repoRel)
+				outcome := RelocateAndCompareSnippet(anchor.LineStart, anchor.LineEnd, anchor.SnippetHash, hunks, fc.blob)
+				switch outcome {
+				case RelocationUnchanged:
+					// 纯行号移动、原文未变 -> 零漂移！
+				case RelocationRemoved:
+					if isRepoScopeAnchor {
+						recordImpact("external_contract_removed", "removed", anchor.FQSymbol, anchorRel)
+					} else {
+						recordImpact("snippet_removed", "removed", anchor.FQSymbol, anchorRel)
+					}
+				case RelocationAmbiguous:
+					if isRepoScopeAnchor {
+						recordImpact("external_contract_modified", "modified", anchor.FQSymbol, anchorRel)
+					} else {
+						recordImpact("relocation_ambiguous", "modified", anchor.FQSymbol, anchorRel)
+					}
+				default:
+					if isRepoScopeAnchor {
+						recordImpact("external_contract_modified", "modified", anchor.FQSymbol, anchorRel)
+					} else {
+						recordImpact("snippet_modified", "modified", anchor.FQSymbol, anchorRel)
+					}
+				}
+				continue
+			}
+
+			// 3. 兼容路径：旧无 snippet_hash 的符号锚点（Wave B3 清理后彻底退场）
+			fc := getFileCache(repoRel)
+			if !fc.symsLoaded {
+				fc.symsLoaded = true
+				if fc.blobOK && in.ExtractSymbols != nil {
+					parsedCount++
+					if syms, exErr := in.ExtractSymbols(ctx, anchorRel, fc.blob); exErr == nil {
+						fc.symbols = syms
+						fc.symsOK = true
+					}
+				}
+			}
+			if !fc.symsOK {
 				recordImpact(fileModifiedReason, "modified", anchor.FQSymbol, anchorRel)
 				continue
 			}
 
-			newFP, exists := lookupSymbolFingerprint(cached.symbols, anchor.FQSymbol)
+			newFP, exists := lookupSymbolFingerprint(fc.symbols, anchor.FQSymbol)
 			if !exists {
 				recordImpact(symRemovedReason, "removed", anchor.FQSymbol, anchorRel)
 				continue
@@ -242,7 +346,6 @@ func DetectCodeDrift(ctx context.Context, in CodeDriftInput) CodeDriftResult {
 			if anchor.ContentFingerprint != "" && newFP != "" && newFP != anchor.ContentFingerprint {
 				recordImpact(symModifiedReason, "modified", anchor.FQSymbol, anchorRel)
 			}
-			// 若指纹完全一致（如仅顶部插入注释导致行号下移），判定无实质漂移，不误报！
 		}
 
 		if slotReason != "" {
@@ -294,11 +397,15 @@ func lookupSymbolFingerprint(symMap map[string]string, fqSymbol string) (string,
 
 func reasonPriority(reason string) int {
 	switch reason {
-	case "file_removed_or_renamed":
+	case "file_removed_or_renamed", "file_removed":
+		return 8
+	case "symbol_removed", "snippet_removed":
+		return 7
+	case "proto_contract_changed":
 		return 6
-	case "symbol_removed":
+	case "symbol_modified", "snippet_modified":
 		return 5
-	case "symbol_modified":
+	case "relocation_ambiguous":
 		return 4
 	case "file_modified":
 		return 3
