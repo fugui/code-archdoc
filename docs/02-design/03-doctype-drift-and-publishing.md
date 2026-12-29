@@ -1,10 +1,10 @@
 # `DocType` 注册表、双维漂移雷达、发布挂载与质量度量设计
 
 - **文档编号**：`03-doctype-drift-and-publishing.md`
-- **文档版本**：v1.2.0 (ADR-05 蓝图双模融合编解码、`SlotSpec` 源码工具契约与 `Spec Drift` 静态骨架归一化)
-- **编制日期**：2026-11-21
+- **文档版本**：v2.0.0 (采纳 ADR-15：`DocType` 蓝图 v2、无 AST 代码/规范漂移与零 CGO 评测基线)
+- **编制日期**：2026-12-29
 - **归属阶段**：阶段二：系统架构、领域引擎与数据模型设计 (`02-design`)
-- **关联基线**：`F-03`, `F-10`, `F-11`, `F-12`, `F-25`, `F-26`, `F-30`, `F-31`, `F-32`, `SC-05`, `SC-07`, `SC-08`, `SC-10`, `SC-11`, `SC-17`, `SC-18`, `SC-19`, `Non-Goal 7`, [`ADR-03`](../05-adr/03-evidence-anchor-and-publish-mount.md), [`ADR-04`](../05-adr/04-module-scope-discovery-and-hierarchical-docs.md), [`ADR-05`](../05-adr/05-doctype-blueprint-dual-mode-editor.md)
+- **关联基线**：`F-03`, `F-10`, `F-11`, `F-12`, `F-25`, `F-26`, `F-30`, `F-31`, `F-32`, `F-39`, `SC-05`, `SC-07`, `SC-08`, `SC-10`, `SC-11`, `SC-17`, `SC-18`, `SC-19`, `SC-26`, `Non-Goal 7`, [`ADR-03`](../05-adr/03-evidence-anchor-and-publish-mount.md), [`ADR-04`](../05-adr/04-module-scope-discovery-and-hierarchical-docs.md), [`ADR-05`](../05-adr/05-doctype-blueprint-dual-mode-editor.md), [`ADR-15`](../05-adr/15-agent-first-generation-and-ir-simplification.md)
 
 ---
 
@@ -25,16 +25,19 @@
 
 - **路径安全校验**：所有 `slug` 入参必须通过正则 `^[a-z0-9][a-z0-9_-]{1,62}$` 校验（并额外通过 `sandbox.SafeJoin(docTypesRoot, slug)` 二次确认）；包含 `../`、`/`、大写字母、空格或非白名单字符的请求直接返回 `400 Bad Request`（满足 `SC-08`）。
 
-### 1.2 `meta.json` 完整 JSON Schema 与未知扩展字段保留策略
+### 1.2 `meta.json` v2 完整 JSON Schema（ADR-15 彻底去 IR 化）
+
+> **ADR-15 D-3 蓝图 v2 冻结约定**：顶层强制声明 `schema_version: 2`，**移除** `ir_facets`、`repo_ir_facets`、`context_inputs`；槽位 `SlotSpec` 将 `instruction_hint` 升级为 `instruction`，**移除** `ir_facets`、`token_budget`、`enable_source_tools`、`max_tool_rounds`，新增 `acceptance_criteria`（面向人工审阅人的验收清单）与 `focus_globs`（可选相对路径提示，严格拒绝绝对路径与 `..`）。`verify_policy` 移除/忽略 `block_on_secret_leak: false`（Gate 4 强制不可关闭）。
 
 ```json
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ArchdocDocTypeMeta",
+  "title": "ArchdocDocTypeMetaV2",
   "type": "object",
-  "required": ["name", "display_name", "is_active", "ir_facets", "slots", "model_tier"],
+  "required": ["schema_version", "name", "display_name", "is_active", "slots"],
   "additionalProperties": true,
   "properties": {
+    "schema_version": { "type": "integer", "const": 2 },
     "name": {
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9_-]{1,62}$",
@@ -44,37 +47,24 @@
     "description": { "type": "string", "maxLength": 1000 },
     "is_active": { "type": "boolean" },
     "is_builtin": { "type": "boolean", "default": false },
-    "model_tier": { "type": "string", "enum": ["fast", "flagship"] },
-    "timeout_seconds": { "type": "integer", "minimum": 30, "maximum": 1800, "default": 300 },
-    "max_output_tokens": {
-      "type": "integer",
-      "minimum": 500,
-      "maximum": 64000,
-      "description": "可选全篇输出 Token 硬上限（例如 agents-context 默认设 4000）"
-    },
+    "preferred_model": { "type": "string", "maxLength": 80, "default": "" },
+    "timeout_seconds": { "type": "integer", "minimum": 60, "maximum": 14400, "default": 7200 },
     "scope_profile": {
       "type": "object",
       "properties": {
         "include_globs": { "type": "array", "items": { "type": "string" } },
         "exclude_globs": { "type": "array", "items": { "type": "string" } },
         "max_depth": { "type": "integer", "minimum": 1, "maximum": 32, "default": 12 },
-        "include_tests": { "type": "boolean", "default": false },
-        "include_legacy_docs": {
-          "type": "boolean",
-          "default": false,
-          "description": "P1 扩展钩子：开启后注入仓内既有 docs/ 或上传历史文档供 legacy-gap-report 消费"
-        }
+        "include_tests": { "type": "boolean", "default": false }
       }
     },
-    "ir_facets": {
-      "type": "array",
-      "minItems": 1,
-      "items": {
-        "type": "string",
-        "enum": [
-          "tree", "build", "deps", "config_keys", "symbols",
-          "idl_contracts", "http_routes", "data_models", "runtime_primitives"
-        ]
+    "module_digest_source": {
+      "type": "object",
+      "properties": {
+        "doc_type_slug": { "type": "string" },
+        "slot_id": { "type": "string" },
+        "max_chars": { "type": "integer", "minimum": 100, "maximum": 4000, "default": 600 },
+        "fallback_order": { "type": "array", "items": { "type": "string" } }
       }
     },
     "slots": {
@@ -82,7 +72,7 @@
       "minItems": 1,
       "items": {
         "type": "object",
-        "required": ["slot_id", "title", "ownership", "required", "ir_facets"],
+        "required": ["slot_id", "title", "ownership", "required"],
         "properties": {
           "slot_id": {
             "type": "string",
@@ -92,12 +82,18 @@
           "title": { "type": "string", "minLength": 1, "maxLength": 120 },
           "ownership": { "type": "string", "enum": ["auto", "hybrid", "locked"] },
           "required": { "type": "boolean" },
-          "ir_facets": { "type": "array", "items": { "type": "string" } },
-          "token_budget": { "type": "integer", "minimum": 500, "maximum": 64000, "default": 8000 },
           "min_chars": { "type": "integer", "minimum": 0, "default": 40 },
-          "instruction_hint": { "type": "string", "maxLength": 1000 },
-          "enable_source_tools": { "type": "boolean", "default": false, "description": "是否为该槽位开放受限只读沙箱源码工具" },
-          "max_tool_rounds": { "type": "integer", "minimum": 0, "maximum": 6, "default": 0, "description": "源码工具最大调用轮次（enable_source_tools=true 且省略时默认 4）" }
+          "instruction": { "type": "string", "maxLength": 4000, "description": "写作指令（升级自 v1 instruction_hint）" },
+          "acceptance_criteria": {
+            "type": "array",
+            "items": { "type": "string", "maxLength": 500 },
+            "description": "面向人工审阅人的验收清单（随提案展示，不伪造自动通过）"
+          },
+          "focus_globs": {
+            "type": "array",
+            "items": { "type": "string", "maxLength": 200 },
+            "description": "可选相对路径关注提示（引导 Agent 首轮关注范围，严禁绝对路径或含 ..）"
+          }
         }
       }
     },
@@ -112,8 +108,7 @@
           "default": ["flowchart", "graph", "sequenceDiagram", "stateDiagram-v2", "classDiagram", "erDiagram"]
         },
         "max_mermaid_nodes": { "type": "integer", "minimum": 5, "maximum": 100, "default": 35 },
-        "max_mermaid_edges": { "type": "integer", "minimum": 5, "maximum": 200, "default": 60 },
-        "block_on_secret_leak": { "type": "boolean", "default": true }
+        "max_mermaid_edges": { "type": "integer", "minimum": 5, "maximum": 200, "default": 60 }
       }
     }
   }
@@ -121,33 +116,35 @@
 ```
 
 **未知扩展字段无损保留机制**：
-- Go 解析 `meta.json` 时采用「强类型结构体 + `ExtraFields map[string]json.RawMessage`」双轨编解码（`UnmarshalJSON` 先解为 `map[string]json.RawMessage`，提取所有已知标准键，将剩余未知键完整留存于 `ExtraFields`；Web 编辑写回磁盘执行 `MarshalJSON` 时先合并 `ExtraFields` 再覆写已知键并按字典序格式化输出），确保未来 P1/P2 或手工在磁盘添加的扩展属性绝不因 Web 保存而丢失。
+- Go 解析 `meta.json` 时采用「强类型结构体 + `ExtraFields map[string]json.RawMessage`」双轨编解码，确保非核心扩展字段无损保留；反序列化 v1 历史资产时自动丢弃已废弃的 `ir_facets`/`repo_ir_facets`/`context_inputs`/`token_budget`/`enable_source_tools`/`max_tool_rounds` 并将 `instruction_hint` 平滑映射至 `instruction`。
 
-### 1.3 内置 5 类 `DocType` 标准槽位规划（直接承接 `F-26` Golden Sample）
+### 1.3 内置 5 类 `DocType` v2 标准槽位规划与 v1→v2 升级策略
 
-服务启动时将编译期 `//go:embed` 内置的 5 类默认 `DocType` 幂等 Seed 至 `<data_dir>/doc_types/`（**仅当目标 `<slug>/` 目录不存在时写出，绝不覆盖管理员已修改的线上资产**）。每个槽位定义稳定 `slot_id`、所有权、必填性、数据源与 Token 预算，直接作为 `F-26` 人工标准样例与回归评测契约：
+服务启动时将编译期 `//go:embed` 内置的 5 类 v2 模板释放至 `<data_dir>/doc_types/`：
+- **新建目录**：目标 `<slug>/` 不存在时直接原子写入 v2 资产；
+- **v1 → v2 内置模板备份升级（ADR-15 D-3）**：检测到内置模板目录已存在但 `meta.json` 缺少 `schema_version: 2`（仍为 v1）时，**先将原目录完整备份至 `<data_dir>/doc_types/.backup_v1/<slug>-<timestamp>/`，再通过临时目录 + `fsync` + 原子 `rename` 升级为 v2 内置资产**，防止已有开发/试点环境静默停留在旧模板（用户已手动升级为 v2 的目录绝不覆盖）。
 
-| `DocType` (`slug` / `model_tier`) | 槽位 `slot_id` | 章节标题 | 默认所有权 | 必填 | 订阅 `ir_facets` | `token_budget` |
-| :--- | :--- | :--- | :---: | :---: | :--- | :---: |
-| **`system-architecture`**<br>系统架构与核心链路<br>(`flagship`) | `overview_boundaries` | 1. 系统定位与模块分层边界 | `auto` | ✅ | `tree`, `deps`, `build` | 8000 |
-| | `runtime_concurrency` | 2. 运行时并发、进程/线程、锁与共享内存模型 | `auto` | ✅ | `runtime_primitives`, `symbols` | 10000 |
-| | `core_request_flows` | 3. 端到端核心业务链路与时序图 | `hybrid` | ✅ | `idl_contracts`, `http_routes`, `symbols`, `deps` | 12000 |
-| | `fault_tolerance_deps` | 4. 外部依赖拓扑、容错机制与故障影响面矩阵 | `auto` | ✅ | `deps`, `idl_contracts`, `runtime_primitives`, `config_keys` | 10000 |
-| | `adr_constraints_debt` | 5. 架构约束、关键 ADR 与已知技术债 | **`locked`** | ❌ | `tree`, `deps` *(仅首次生成提供初稿或占位)* | 4000 |
-| **`data-and-contract`**<br>数据模型与接口契约<br>(`flagship`) | `service_interfaces` | 1. 对外接口契约（RPC / Proto / HTTP 签名） | `auto` | ✅ | `idl_contracts`, `http_routes` | 12000 |
-| | `data_storage_models` | 2. 核心数据实体与存储/消息模型 | `auto` | ✅ | `data_models`, `idl_contracts`, `symbols` | 10000 |
-| | `protocol_error_codes` | 3. 协议边界、版本兼容性与错误码体系 | `auto` | ✅ | `idl_contracts`, `runtime_primitives`, `symbols` | 8000 |
-| | `contract_invariants` | 4. 契约演进约定与人工补充说明 | **`locked`** | ❌ | `idl_contracts` | 3000 |
-| **`ops-and-config`**<br>配置、部署与研发上手<br>(`fast`) | `config_inventory` | 1. 脱敏配置项全量清单与环境变量映射 | `auto` | ✅ | `config_keys`, `tree` | 8000 |
-| | `deploy_topology` | 2. 部署拓扑、运行依赖与端口/资源清单 | `hybrid` | ✅ | `build`, `deps`, `config_keys`, `runtime_primitives` | 8000 |
-| | `local_build_dev` | 3. 本地构建、编译开关、单测与调试指南 | `auto` | ✅ | `build`, `tree` | 8000 |
-| | `troubleshooting_logs` | 4. 关键日志、错误码与高频故障排障手册 | `hybrid` | ✅ | `runtime_primitives`, `config_keys`, `symbols` | 8000 |
-| **`code-walkthrough`**<br>代码导读与改码指南<br>(`fast`) | `directory_map` | 1. 仓库目录职责与核心模块地图 | `auto` | ✅ | `tree`, `deps` | 8000 |
-| | `call_chain_guide` | 2. 核心请求逐跳源码导航 | `auto` | ✅ | `idl_contracts`, `http_routes`, `symbols`, `deps` | 12000 |
-| | `modification_recipes` | 3. 典型二次开发修改清单（新增接口/字段/配置） | `hybrid` | ✅ | `tree`, `idl_contracts`, `http_routes`, `data_models`, `build` | 10000 |
-| **`agents-context`**<br>AI Coding Agent 上下文包<br>(`fast`, 全篇 `max_output_tokens=4000`) | `agent_module_summary` | 1. 模块边界与核心目录速览 | `auto` | ✅ | `tree`, `build` | 4000 |
-| | `agent_hard_constraints` | 2. 不可违背的架构红线与构建测试命令 | **`locked`** | ✅ | `build`, `deps`, `config_keys` | 3000 |
-| | `agent_change_checklist` | 3. 高频改码入口、关键符号与常见坑点 | `auto` | ✅ | `symbols`, `idl_contracts`, `http_routes`, `runtime_primitives` | 5000 |
+| `DocType` (`slug`) | 槽位 `slot_id` | 章节标题 | 默认所有权 | 必填 | 默认 `focus_globs` |
+| :--- | :--- | :--- | :---: | :---: | :--- |
+| **`system-architecture`**<br>系统架构与核心链路 | `overview_boundaries` | 1. 系统定位与模块分层边界 | `auto` | ✅ | `["README*", "CMakeLists.txt", "go.mod", "pom.xml", "src/**"]` |
+| | `runtime_concurrency` | 2. 运行时并发、进程/线程、锁与共享内存模型 | `auto` | ✅ | `["src/**", "internal/**", "pkg/**"]` |
+| | `core_request_flows` | 3. 端到端核心业务链路与时序图 | `hybrid` | ✅ | `["handlers/**", "proto/**", "src/**", "services/**"]` |
+| | `fault_tolerance_deps` | 4. 外部依赖拓扑、容错机制与故障影响面矩阵 | `auto` | ✅ | `["proto/**", "config*", "src/**"]` |
+| | `adr_constraints_debt` | 5. 架构约束、关键 ADR 与已知技术债 | **`locked`** | ❌ | `["docs/**", "README*"]` |
+| **`data-and-contract`**<br>数据模型与接口契约 | `service_interfaces` | 1. 对外接口契约（RPC / Proto / HTTP 签名） | `auto` | ✅ | `["proto/**", "handlers/**", "api/**"]` |
+| | `data_storage_models` | 2. 核心数据实体与存储/消息模型 | `auto` | ✅ | `["models/**", "proto/**", "migrations/**", "sql/**"]` |
+| | `protocol_error_codes` | 3. 协议边界、版本兼容性与错误码体系 | `auto` | ✅ | `["proto/**", "errors/**", "src/**"]` |
+| | `contract_invariants` | 4. 契约演进约定与人工补充说明 | **`locked`** | ❌ | `["proto/**", "docs/**"]` |
+| **`ops-and-config`**<br>配置、部署与研发上手 | `config_inventory` | 1. 脱敏配置项全量清单与环境变量映射 | `auto` | ✅ | `["config/**", "*.yaml", "*.yml", "*.toml", "*.ini"]` |
+| | `deploy_topology` | 2. 部署拓扑、运行依赖与端口/资源清单 | `hybrid` | ✅ | `["Dockerfile*", "deploy/**", "Makefile", "config/**"]` |
+| | `local_build_dev` | 3. 本地构建、编译开关、单测与调试指南 | `auto` | ✅ | `["Makefile", "CMakeLists.txt", "go.mod", "README*"]` |
+| | `troubleshooting_logs` | 4. 关键日志、错误码与高频故障排障手册 | `hybrid` | ✅ | `["src/**", "services/**", "config/**"]` |
+| **`code-walkthrough`**<br>代码导读与改码指南 | `directory_map` | 1. 仓库目录职责与核心模块地图 | `auto` | ✅ | `["README*", "cmd/**", "src/**", "pkg/**"]` |
+| | `call_chain_guide` | 2. 核心请求逐跳源码导航 | `auto` | ✅ | `["handlers/**", "services/**", "src/**", "proto/**"]` |
+| | `modification_recipes` | 3. 典型二次开发修改清单（新增接口/字段/配置） | `hybrid` | ✅ | `["handlers/**", "models/**", "proto/**", "Makefile"]` |
+| **`agents-context`**<br>AI Coding Agent 上下文包 | `agent_module_summary` | 1. 模块边界与核心目录速览 | `auto` | ✅ | `["README*", "Makefile", "CMakeLists.txt", "go.mod"]` |
+| | `agent_hard_constraints` | 2. 不可违背的架构红线与构建测试命令 | **`locked`** | ✅ | `["AGENTS.md", "Makefile", "config/**"]` |
+| | `agent_change_checklist` | 3. 高频改码入口、关键符号与常见坑点 | `auto` | ✅ | `["handlers/**", "services/**", "proto/**", "src/**"]` |
 
 ### 1.4 确定性有序聚合哈希与目录 → DB 同步流水线
 
@@ -239,65 +236,61 @@
 - **轻量 `git ls-remote` 协议**：后台 Ticker 按可配置周期（`drift.poll_interval_minutes`，默认 **15 分钟**）触发一轮巡检，工作池受限于独立有界并发信号量（默认并发 `4`，与交互任务隔离互不影响）。每个仓库仅调用 `gitsync.LsRemoteHead(ctx, repo.URL, repo.Branch)`（超时 20 秒，**零对象克隆**）。
 - **指数退避自愈**：在 `archdoc_repo_remote_heads` 表中维护 `consecutive_failures` 与 `next_retry_at`。某仓库远端不可达或 SSH 超时时，退避间隔按 `15m -> 30m -> 1h -> 2h -> 4h`（上限 6 小时）指数增长，绝不阻塞同批次其他健康仓库巡检（满足 `F-25` 验收指标 2）。
 
-### 4.2 章节级 `Code Drift` 两阶段定位算法（`F-12`、`SC-07`、`SC-11`）
+### 4.2 章节级无 AST `Code Drift` 重定位算法（`F-12`、`SC-07`、`SC-11`、`ADR-15` D-5）
 
-当 `F-25` 发现某仓库 `remote_head_sha != last_checked_sha` 且与某篇已发布文档的 `published_commit_sha` 不一致时，触发轻量两阶段漂移定位（不执行完整代码克隆或 LLM 调用）：
+当 `F-25` 发现某仓库 `remote_head_sha != last_checked_sha` 且与某篇已发布文档的 `published_commit_sha` 不一致时，触发**零 CGO、无 AST 依赖**的章节级代码漂移定位：
 
 ```text
 Algorithm DetectCodeDrift(doc, publishedCommitSHA, remoteHeadSHA):
   1. 快速路径：若 publishedCommitSHA == remoteHeadSHA -> 返回 无 Code Drift。
-  2. 获取变更文件集（零工作区签出）：
-     - 若本地沙箱 .git 存在：执行 gitsync.FetchCommitMetadata(localPath, repoURL, remoteHeadSHA)
-       后运行 gitsync.DiffNameStatus(localPath, publishedCommitSHA, remoteHeadSHA) 得 ChangedFiles[]。
-     - 若本地沙箱已被 LRU 回收：尝试极简裸元数据拉取 (--bare --filter=blob:none)；
-       若远端不支持 partial clone，则记录 doc 级 drift_precision="repo_level"，待用户点击详情/刷新时同步。
-  3. 构建文件变更索引：changedMap[file_path] = ChangedFile{Status, OldPath}。
-  4. 按需符号级精确定位（仅解析与证据锚点交集的变更文件，数量通常为 1~10 个文件）：
-     affectedSlots = map[slot_id][]DriftEvidenceDetail
+  2. 文件变更初筛：
+     - 使用 git diff --name-status -M 识别新增(A)、修改(M)、删除(D)与重命名(R，同时追踪 old_path 与 new_path)；
+     - 缺提交或读取失败时，保守标记 drift_precision="repo_level" 待人工复核。
+  3. 逐章节逐锚点精确判定：
      for each section in doc.PublishedSections:
        for each anchor in section.Evidences:
          cf, touched = changedMap[anchor.FilePath]
          if !touched:
            continue   // 未触及该证据文件 -> 零开销跳过
-         if cf.Status == "D" || cf.Status == "R":
-           affectedSlots[section.SlotID].append(anchor, reason="file_removed_or_renamed")
-         else if anchor.SymbolKind == "file":
-           affectedSlots[section.SlotID].append(anchor, reason="file_modified")
-         else:
-           // 仅对当前这 1 个文件读取 remoteHeadSHA 下的 blob，复用 L1 解析器抽取该文件符号
-           blob = gitsync.ShowFileAtCommit(localPath, remoteHeadSHA, anchor.FilePath)
-           newSymbols = extractSingleFileSymbols(anchor.FilePath, blob)
-           sym, exists = newSymbols[anchor.FQSymbol]
-           if !exists:
-             affectedSlots[section.SlotID].append(anchor, reason="symbol_removed")
-           else if sym.ContentFingerprint != anchor.ContentFingerprint:
-             affectedSlots[section.SlotID].append(anchor, reason="symbol_modified")
-           // 若 fingerprint 完全一致（仅行号上下平移）-> 判定无实质漂移，不误报！
+         if cf.Status == "D":
+           mark(section, anchor, reason="file_removed")
+         else if anchor.EvidenceLevel == "exact_contract" (Proto 契约):
+           // 纯 Go Proto AST 结构化比对（含 Service 有序 RPC 指纹与 Message 字段属性指纹）
+           compareProtoContract(oldCommit, newCommit, cf.NewPath, anchor)
+         else if anchor.EvidenceLevel == "file_exists" || anchor.LineStart == 0:
+           // 仅有文件级证据时按文件级提示复核
+           mark(section, anchor, reason="file_modified")
+         else (文本锚点，含 LineStart..LineEnd 与归一化 snippet_hash):
+           // 1) 解析 git diff -U0 <old> <new> -- <path> 累计旧/新侧行号偏移 (Hunk Offset)
+           // 2) 计算锚点映射后的新行区间 [mappedStart..mappedEnd]
+           // 3) 优先检查映射位置原文 snippet_hash（统一 CRLF->LF，保留缩进与空行）：
+           //    - 完全一致 -> 判为「纯行号移动、零漂移」！
+           // 4) 若映射位置未命中或落入变更窗口，在邻域(±20行)及全文件查找唯一匹配原文：
+           //    - 唯一命中且 snippet_hash 一致 -> 判为零漂移；
+           //    - 内容变更 -> 标 reason="snippet_modified"；
+           //    - 确定删除 -> 标 reason="snippet_removed"；
+           //    - 多处歧义或读取失败 -> 标 reason="relocation_ambiguous" 保守提示待复核。
+  4. 合并外部契约漂移（scope="repo"）与模块摘要/范围漂移（module_digest_changed / module_scope_changed）。
   5. 落库 archdoc_document_drifts (drift_type="code", affected_slots_json, remote_head_sha)。
 ```
 
-> **精准满足 `SC-11`**：当新提交仅修改 `OrderService::Pay` 函数实现时，只有锚定 `order::OrderService::Pay` 的第 3 章因 `content_fingerprint` 变化而被标记 `Code Drift`，同文件内其他未修改函数引用的章节不会误报。
+> **精准满足 `SC-11` 与 `SC-26`**：在目标证据上方插入空行或无关函数时，经 `git diff -U0` 行偏移映射与 `snippet_hash` 核对后，原文未变则判为**零漂移**；仅当引用范围内容实质变更、删除或无法唯一重定位时才标记 `Code Drift`。
 
-### 4.3 槽位级 `Spec Drift` 定位算法与模板静态骨架归一化（`F-12`、`F-32`、`SC-08`、`SC-19`、[`ADR-05` D-4](../05-adr/05-doctype-blueprint-dual-mode-editor.md)）
+### 4.3 槽位级 `Spec Drift` 定位算法（`F-12`、`F-32`、`SC-08`、`SC-19`、`ADR-15` D-5）
 
 每轮巡检周期（及管理员更新 `DocType` 完成目录同步后立即异步触发），对所有绑定该 `doc_type_slug` 的已发布文档执行零网络开销的 `Spec Drift` 比对：
 
 1. 比对 `PublishedRevision.DocTypeRevisionID` 与 `docType.LatestRevisionID`：相等则 `Spec Drift = 0`。
-2. 不等时，加载两份不可变 `DocTypeRevision` 的 `slots_snapshot_json`（含 `enable_source_tools` 与 `max_tool_rounds`）、`prompt_hash`（由 `generation_prompt.md` + `refine_prompt.md` 计算）与 `template_md`：
-   - **模板静态骨架归一化 (`normalizeTemplateStaticSkeleton(templateMD, slots)`)**：
-     由于 `pkg/llm/prompt.go` (`BuildSlotMessages`) 并不向大模型注入 `template.md`（`template.md` 仅在全篇组装 `assembleFullMarkdown` 时使用），若直接比对 `boundTemplateMD != latestTemplateMD`，则在融合编辑器中仅修改单个槽位标题（同步修改了 `template.md` 绑定的 `## 标题`）或增删一个槽位时，会误将所有未修改的兄弟非锁定槽位全部标为 `prompt_changed`。因此 `pkg/drift/spec_drift.go` 先执行确定性纯函数归一化：
-     1. 将 `\r\n` 统一为 `\n` 后按行扫描；
-     2. 凡匹配独立槽位标记行 `^\s*<!--\s*slot:([a-z][a-z0-9_]{1,48})\s*-->\s*$` 且 `slot_id` 属于传入 `slots[]`（首次出现）时，标记移除该标记行；
-     3. 向上跳过纯空行回溯紧邻的上一非空行：若匹配 `^#{2,4}\s+.+$`（与前端蓝图反编译 `Heading Binding` 规则完全同构），一并标记移除该绑定标题行；
-     4. 过滤移除行后，折叠连续空行为单个空行并裁剪首尾空白，得到剥离了「槽位占位符及其绑定章节标题」后的**纯粹文档级静态骨架**；
-     5. 仅当 `boundPromptHash != latestPromptHash || boundSkeleton != latestSkeleton` 时，才判定 `globalPromptChanged = true`（例如修改了文首导语、免责声明、H1 主标题或 `generation_prompt.md` / `refine_prompt.md`）。
-   - **按 `slot_id` 做集合差运算**，精确输出：
-     - `added_slots[]`（`reason = "slot_added"`）：新修订新增的 `slot_id`；
-     - `removed_slots[]`（`reason = "slot_removed"`）：新修订删除的 `slot_id`（提示若文档已锁定将转入孤立章节）；
+2. 不等时，加载两份不可变 `DocTypeRevision` 的 v2 `slots_snapshot_json`、`prompt_hash`（由 `generation_prompt.md` + `refine_prompt.md` 计算）与 `template_md`：
+   - **保留模板静态骨架归一化 (`normalizeTemplateStaticSkeleton(templateMD, slots)`)**：剥离 `<!-- slot:<id> -->` 与紧邻的 `##~####` 绑定标题行，仅当剩余静态骨架或 `prompt_hash` 变更时判定 `globalPromptChanged = true`（影响所有相关非锁定槽位）；
+   - **按 `slot_id` 集合差运算（移除 `ir_facets`/`enable_source_tools`/`max_tool_rounds` 监控）**：
+     - `added_slots[]`（`reason = "slot_added"`）：新修订新增槽位；
+     - `removed_slots[]`（`reason = "slot_removed"`）：新修订移除槽位（锁定章节转孤立章节）；
      - `modified_slots[]`：
-       - 单槽位规格变更（`reason = "slot_modified"`）：`title`、`ownership`、`required`、`instruction_hint`、`ir_facets`（集合无序对比）、`enable_source_tools` 或归一化 `max_tool_rounds` 任一发生变化；
-       - 全局指令/静态骨架变更（`reason = "prompt_changed"`）：当该槽位自身规格未变，但 `globalPromptChanged == true` 且 `ownership != "locked"` 时触发（`locked` 槽位严格豁免）。
-3. 写入 `archdoc_document_drifts`（`drift_type = "spec"`），确保模板修改后在**下一次巡检周期内（实际上近实时）**在漂移雷达标出 `Spec Drift`（满足 `F-12` 验收指标 3、`SC-08` 与 `SC-19`）。
+       - **实质规格变更（`reason = "slot_modified"`）**：`title`、`ownership`、`required`、`instruction`、`acceptance_criteria`、`focus_globs` 任一变化；
+       - **仅 `min_chars` 变更（`reason = "min_chars_reverify"`）**：不盲目触发整章重写，仅标记触发重验（若当前正文已满足新阈值则无需重写）；
+       - **全局指令/静态骨架变更（`reason = "prompt_changed"`）**：槽位自身实质规格未变但 `globalPromptChanged == true` 且 `ownership != "locked"`（`locked` 章节仅提示复核，绝不自动覆盖）。
+3. 写入 `archdoc_document_drifts`（`drift_type = "spec"`），驱动增量刷新或重验。
 
 ### 4.4 单篇文档章节级增量刷新编排
 
@@ -331,9 +324,9 @@ testdata/golden/
     └── cpp_order_service.truth.json  # 标注预期符号、.proto RPC、并发原语、应过滤噪音与应脱敏密钥
 ```
 
-**自动化回归评测脚本（`make eval-baseline`）**：
-- **确定性 L1 评测（零 LLM，纳入 CI）**：对 `fixtures/` 运行 L1 抽取器并与 `ground_truth.json` 逐类比对，自动断言 `F-04` 全部指标（`.proto`/构建/目录 100%，C/C++ 声明召回 ≥ 95% / 精确 ≥ 98%，并发原语召回 ≥ 90%，注入明文密钥 0 残留）。
-- **端到端槽位与门禁评测（配合内网 LLM 或录制回放 Mock）**：校验 5 类内置 `DocType` 的必填槽位覆盖率严格为 **100%**、Verifier 零阻断错误、以及与 Golden Sample 的结构化章节覆盖重合度。
+**自动化回归评测脚本（`make eval-baseline`，纯 Go `CGO_ENABLED=0`）**：
+- **纯 Go 轻量底座评测（零 CGO、零 LLM，纳入 CI）**：对 `fixtures/` 运行 `pkg/repomap`（含强化指纹的 `.proto` AST）、四级证据 `pkg/verifier`（含不可关闭 Gate 4 凭据阻断）与无 AST `pkg/drift` 回归断言。
+- **端到端槽位与门禁评测**：校验 5 类内置 v2 `DocType` 的必填槽位覆盖率严格为 **100%**、Verifier 零阻断错误、以及与 Golden Sample 的结构化章节覆盖重合度。
 
 ### 5.2 在线质量度量指标模型（`W2` 落地）
 
@@ -351,12 +344,9 @@ testdata/golden/
 
 ## 6. ADR-04 声明式汇总配置、双源漂移合并与层级导航发布扩展
 
-### 6.1 `meta.json` 范围感知声明式扩展（零脚本）
+### 6.1 `meta.json` v2 范围感知汇总配置（ADR-15 精简）
 
-在 `meta.json` 顶层新增 3 个可选字段（纳入 `pkg/doctype/schema.go` 已知键与白名单校验）：
-- `context_inputs`: `["code_ir", "module_context", "module_digests"]`（允许值白名单：`code_ir` | `module_context` | `module_digests`）；
-- `repo_ir_facets`: 可选 `FacetName[]`，整仓汇总启用 `module_digests` 时仅加载此子集（默认 `["tree", "build", "deps"]`）；
-- `module_digest_source`: `{ "doc_type_slug": "<slug>", "slot_id": "<slot_id>", "max_chars": 600, "fallback_order": ["approved", "draft", "glossary_fallback"] }`（例如 `system-architecture` 默认绑定 `{ "doc_type_slug": "system-architecture", "slot_id": "overview_boundaries", "max_chars": 600 }`）。
+在 `meta.json` v2 顶层**移除**已废弃的 `context_inputs` 与 `repo_ir_facets`，仅保留声明式 `module_digest_source`（`{ "doc_type_slug", "slot_id", "max_chars", "fallback_order" }`）及 `scope_profile`：整仓模式存在活跃子模块时自动消费 `module_digests`（已审批优先 → 授权草稿 → 入口/契约简述兜底）。
 
 ### 6.2 外部契约漂移与模块摘要双源合并漂移
 
@@ -373,16 +363,13 @@ testdata/golden/
 
 ---
 
-## 7. ADR-05 蓝图化双模融合编解码架构（`F-32`、[`ADR-05`](../05-adr/05-doctype-blueprint-dual-mode-editor.md)）
+## 7. ADR-05 / ADR-15 蓝图 v2 双模融合编解码架构（`F-32`、`F-39`）
 
-在不改变服务端 `<data_dir>/doc_types/<slug>/` 四文件 SSOT 与 `ExtraFields` 双轨编解码的前提下，前端引入零外部依赖纯函数模块 `frontend/src/utils/docTypeBlueprint.ts`，将 `(template.md, meta.slots[])` 统一收敛为 `DocBlueprint` 内存中间表示（IR）：
+在不改变服务端 `<data_dir>/doc_types/<slug>/` 四文件 SSOT 与 `ExtraFields` 双轨编解码的前提下，前端纯函数模块 `frontend/src/utils/docTypeBlueprint.ts` 升级为 **蓝图 v2** 编解码：
 
 1. **`DocBlueprint` 双向幂等转换**：
-   - `decompileToBlueprint(templateMD, slots)`：扫描 `<!-- slot:<slot_id> -->` 独立标记行，自动吸附紧邻上方的 `##~####` 标题行为 `SlotBlueprintBlock`（`emitHeading = true, headingLevel = 2|3|4`）；若上方无紧邻 2~4 级标题（自由内嵌槽位），则置 `emitHeading = false` 并将前置文本完整保留为 `StaticBlueprintBlock`，保障复杂存量自由排版模板 **100% 无损往返**；
-   - `compileFromBlueprint(blueprint)`：按 `blocks` 顺序提取 `slots[]` 并生成 `template.md`，天然保证 `slots[]` 顺序、章节标题与 `<!-- slot:<slot_id> -->` 标记 100% 同步一致，彻底消除缺标记保存失败与排序失效。
-2. **参数化源码 `Blueprint Source DSL v1`**：
-   - 以标准 Markdown 承载静态骨架与 `## 章节标题`，以 ```` ```slot <slot_id> ```` CommonMark 围栏块内联编写槽位属性（`ownership`、`required`、`ir_facets`/`facets`、`token_budget`/`budget`、`min_chars`、`enable_source_tools`/`source_tools`、`max_tool_rounds`/`tool_rounds`、`hint`/`instruction_hint`）；
-   - 普通代码围栏（```` ```mermaid ````、```` ```json ```` 等）内部状态机自动透传，不误解析示例文本；
-   - 严格校验未知键、越界值、非法分片（附 Levenshtein 纠错建议）与未闭合围栏，输出精确到 `line` 的 `BlueprintDiagnostic`，存在任何 `error` 时锁定视图切换与保存。
-3. **顶层 `meta.ir_facets` 自动并集**：
-   - `computeCanonicalFacetsUnion(slots)` 按 9 大规范分片标准顺序自动去重聚合所有槽位的 `ir_facets`；当加载存量模板发现 `meta.ir_facets` 与槽位并集不一致且非空时，自动保留手动覆写模式并提供「一键对齐并集」入口。
+   - `decompileToBlueprint(templateMD, slots)` 与 `compileFromBlueprint(blueprint)` 沿用自由排版无损往返规则，100% 同步 `slots[]` 顺序、章节标题与 `<!-- slot:<slot_id> -->` 标记；
+   - 编辑器一级区域仅展示**标题、所有权、是否必填、写作指令（`instruction`）与审阅清单（`acceptance_criteria`）**；`slot_id`、`focus_globs`、`min_chars` 收纳进折叠高级区；彻底移除 `ir_facets`/`repo_ir_facets`/`context_inputs`/`token_budget`/`enable_source_tools`/`max_tool_rounds` 配置项。
+2. **参数化源码 `Blueprint Source DSL v2`**：
+   - 以标准 Markdown 承载静态骨架与 `## 章节标题`，以 ```` ```slot <slot_id> ```` 围栏块内联声明 `ownership`、`required`、`min_chars`、`focus_globs`、`instruction`（支持多行 `|` 块）与 `acceptance_criteria`（支持 YAML 风格列表项 `- ...`）；
+   - 严格校验未知键、越界值、非法 `focus_globs`（含 `/` 绝对路径或 `..`）与未闭合围栏，输出精确到 `line` 的 `BlueprintDiagnostic`，存在任何 `error` 时阻断视图切换与保存。

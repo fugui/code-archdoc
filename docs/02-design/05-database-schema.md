@@ -1,10 +1,10 @@
 # PostgreSQL 物理模型与 `archdoc_*` GORM 建模字典
 
 - **文档编号**：`05-database-schema.md`
-- **文档版本**：v1.5.0 (ADR-10 增量演进：20 → 22 张 `archdoc_*` 自有表 + 3 表 JSONB 隔离扩展)
-- **编制日期**：2026-11-24
+- **文档版本**：v2.0.0 (采纳 ADR-15 Clean-Slate 瘦身：删除 `archdoc_code_ir_facets`，收敛快照/模板/任务/会话/证据/配置模型)
+- **编制日期**：2026-12-29
 - **归属阶段**：阶段二：系统架构、领域引擎与数据模型设计 (`02-design`)
-- **关联基线**：`Non-Goal 1`, `Non-Goal 6`, `F-01`, `F-03`, `F-04`, `F-05`, `F-07`, `F-09`, `F-10`, `F-11`, `F-12`, `F-14`, `F-25`~`F-37`, [`ADR-01`](../05-adr/01-microfrontend-and-table-prefix-isolation.md), [`ADR-02`](../05-adr/02-cpp-parser-and-code-ir-storage.md), [`ADR-03`](../05-adr/03-evidence-anchor-and-publish-mount.md), [`ADR-04`](../05-adr/04-module-scope-discovery-and-hierarchical-docs.md), [`ADR-06`](../05-adr/06-document-review-and-refine-studio.md), [`ADR-07`](../05-adr/07-single-repo-branch-switch.md), [`ADR-08`](../05-adr/08-dual-engine-doc-generation.md), [`ADR-10`](../05-adr/10-arch-reference-docs-and-context-injection.md)
+- **关联基线**：`Non-Goal 1`, `Non-Goal 6`, `F-01`, `F-03`, `F-04`, `F-05`, `F-07`, `F-09`, `F-10`, `F-11`, `F-12`, `F-14`, `F-25`~`F-39`, [`ADR-01`](../05-adr/01-microfrontend-and-table-prefix-isolation.md), [`ADR-03`](../05-adr/03-evidence-anchor-and-publish-mount.md), [`ADR-04`](../05-adr/04-module-scope-discovery-and-hierarchical-docs.md), [`ADR-06`](../05-adr/06-document-review-and-refine-studio.md), [`ADR-07`](../05-adr/07-single-repo-branch-switch.md), [`ADR-10`](../05-adr/10-arch-reference-docs-and-context-injection.md), [`ADR-15`](../05-adr/15-agent-first-generation-and-ir-simplification.md)
 
 ---
 
@@ -54,7 +54,7 @@ func (ArchitectureElement) TableName() string {
 
 ## 2. 全局物理实体关系图（Mermaid ER Diagram）
 
-本模块共设计 **22 张自有业务表**，全部严格遵循 `archdoc_` 表前缀约束，划分为 9 个领域子域（严格遵守共享公共表零 DDL 红线）：
+本模块核心业务域共维护 **21 张核心 `archdoc_*` 自有表**（按 [`ADR-15`](../05-adr/15-agent-first-generation-and-ir-simplification.md) 直接删除原 `archdoc_code_ir_facets`；文档仓与 `ADR-13` 索引表保持不变），全部严格遵循 `archdoc_` 表前缀约束与共享公共表零 DDL 红线：
 
 ```mermaid
 erDiagram
@@ -78,7 +78,6 @@ erDiagram
     ARCHDOC_DOC_TYPE_REVISIONS ||--o{ ARCHDOC_DOCUMENTS : "doc_type_revision_id"
 
     ARCHDOC_REPO_SNAPSHOTS ||--o{ ARCHDOC_REPO_SNAPSHOTS : "base_snapshot_id"
-    ARCHDOC_REPO_SNAPSHOTS ||--o{ ARCHDOC_CODE_IR_FACETS : "snapshot_id"
     ARCHDOC_REPO_SNAPSHOTS ||--o{ ARCHDOC_GEN_TASKS : "snapshot_id"
     ARCHDOC_REPO_SNAPSHOTS ||--o{ ARCHDOC_DOCUMENT_REVISIONS : "snapshot_id"
 
@@ -120,23 +119,22 @@ import (
 	"gorm.io/datatypes"
 )
 
-// DocType 对应目录 doc_types/<slug>/ 的数据库只读同步索引（目录为唯一事实源）
+// DocType 对应目录 doc_types/<slug>/ 的数据库只读同步索引（目录为唯一事实源；ADR-15 移除 ir_facets_json）
 type DocType struct {
-	ID                  uint           `gorm:"primaryKey" json:"id"`
-	Slug                string         `gorm:"size:64;uniqueIndex;not null" json:"slug"`                       // 唯一标识，匹配 ^[a-z0-9][a-z0-9_-]{1,62}$
-	DisplayName         string         `gorm:"size:120;not null" json:"display_name"`                          // 中文显示名称
-	Description         string         `gorm:"type:text;default:''" json:"description"`                        // 文档类型说明
-	IsBuiltin           bool           `gorm:"default:false;not null" json:"is_builtin"`                       // 是否内置 5 类之一
-	IsActive            bool           `gorm:"default:true;not null;index" json:"is_active"`                   // 是否启用（停用不影响历史已发布文档）
-	PreferredModel      string         `gorm:"size:80;default:'';not null" json:"preferred_model"`          // 可选显式指定模型标识；空串表示跟随全局默认模型
-	TimeoutSeconds      int            `gorm:"default:300;not null" json:"timeout_seconds"`                    // 生成超时（秒）
-	IRFacetsJSON        datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"ir_facets"`              // 订阅的 Code IR facet 名称数组
-	LatestRevisionID    *uint          `gorm:"index" json:"latest_revision_id"`                                // 指向最新不可变修订 ID
-	LatestRevisionNo    int            `gorm:"default:0;not null" json:"latest_revision_no"`                   // 最新修订序号
-	LatestAggregateHash string         `gorm:"size:64;not null;default:''" json:"latest_aggregate_hash"`       // 目录全部资产有序聚合 sha256
-	UpdatedBy           *uint          `json:"updated_by"`                                                     // 最后一次 Web 编辑的管理员 ID
-	CreatedAt           time.Time      `json:"created_at"`
-	UpdatedAt           time.Time      `json:"updated_at"`
+	ID                  uint      `gorm:"primaryKey" json:"id"`
+	Slug                string    `gorm:"size:64;uniqueIndex;not null" json:"slug"`                       // 唯一标识，匹配 ^[a-z0-9][a-z0-9_-]{1,62}$
+	DisplayName         string    `gorm:"size:120;not null" json:"display_name"`                          // 中文显示名称
+	Description         string    `gorm:"type:text;default:''" json:"description"`                        // 文档类型说明
+	IsBuiltin           bool      `gorm:"default:false;not null" json:"is_builtin"`                       // 是否内置 5 类之一
+	IsActive            bool      `gorm:"default:true;not null;index" json:"is_active"`                   // 是否启用（停用不影响历史已发布文档）
+	PreferredModel      string    `gorm:"size:80;default:'';not null" json:"preferred_model"`             // 可选显式指定模型标识；空串表示跟随全局默认模型
+	TimeoutSeconds      int       `gorm:"default:7200;not null" json:"timeout_seconds"`                   // 生成总超时上限（秒，默认 2 小时）
+	LatestRevisionID    *uint     `gorm:"index" json:"latest_revision_id"`                                // 指向最新不可变修订 ID
+	LatestRevisionNo    int       `gorm:"default:0;not null" json:"latest_revision_no"`                   // 最新修订序号
+	LatestAggregateHash string    `gorm:"size:64;not null;default:''" json:"latest_aggregate_hash"`       // 目录全部资产有序聚合 sha256
+	UpdatedBy           *uint     `json:"updated_by"`                                                     // 最后一次 Web 编辑的管理员 ID
+	CreatedAt           time.Time `json:"created_at"`
+	UpdatedAt           time.Time `json:"updated_at"`
 }
 
 func (DocType) TableName() string { return config.TablePrefix + "doc_types" }
@@ -161,81 +159,63 @@ type DocTypeRevision struct {
 func (DocTypeRevision) TableName() string { return config.TablePrefix + "doc_type_revisions" }
 ```
 
-### 3.2 快照与 Code IR 元数据域（`F-04`、`F-27`、[`ADR-02`](../05-adr/02-cpp-parser-and-code-ir-storage.md)）
+### 3.2 轻量 RepoMap 快照域（`F-04`、`F-27`、[`ADR-15`](../05-adr/15-agent-first-generation-and-ir-simplification.md) D-6）
+
+> **Clean-Slate 清理**：直接删除原 `archdoc_code_ir_facets` 表及磁盘 `ir_cache/` 缓存；`RepoSnapshot` 瘦身为轻量 `RepoMap` 快照（移除 `ir_schema_version`、`glossary_path`、`glossary_model`）。
 
 ```go
-// RepoSnapshot 代码仓特定范围与提交的抽取快照（同快照多 DocType 共享 Code IR 与术语表）
+// RepoSnapshot 代码仓特定范围与提交的轻量 RepoMap 快照
 type RepoSnapshot struct {
-	ID                uint           `gorm:"primaryKey" json:"id"`
-	RepoID            uint           `gorm:"not null;uniqueIndex:idx_archdoc_snapshot_key,priority:1;index" json:"repo_id"`
-	Subdirectory      string         `gorm:"size:512;not null;default:'';uniqueIndex:idx_archdoc_snapshot_key,priority:2" json:"subdirectory"` // 规范化子目录，整仓为 ""
-	RefName           string         `gorm:"size:128;not null;default:'master';uniqueIndex:idx_archdoc_snapshot_key,priority:3" json:"ref_name"` // P0 追踪主干；P1 支持多分支/Tag 基线
-	CommitSHA         string         `gorm:"size:40;not null;uniqueIndex:idx_archdoc_snapshot_key,priority:4" json:"commit_sha"`
-	IRSchemaVersion   string         `gorm:"size:16;not null;default:'1.1';uniqueIndex:idx_archdoc_snapshot_key,priority:5" json:"ir_schema_version"`
-	BaseSnapshotID    *uint          `gorm:"index" json:"base_snapshot_id"`                      // ADR-04：切片快照指向整仓基线快照 ID（基线快照为 nil）
-	Status            string         `gorm:"size:20;not null;default:'extracting'" json:"status"` // extracting | ready | failed
-	EffectiveFiles    int            `gorm:"default:0;not null" json:"effective_files"`           // 降噪后有效分析文件数
-	SkippedFiles      int            `gorm:"default:0;not null" json:"skipped_files"`             // 被三层降噪跳过的文件数
-	TotalLOC          int            `gorm:"default:0;not null" json:"total_loc"`
-	GlossaryPath      string         `gorm:"size:512;default:''" json:"glossary_path"`            // 本地 ir_cache 术语表缓存路径（glossary.json.gz）
-	GlossaryModel     string         `gorm:"size:120;default:''" json:"glossary_model"`           // 生成术语表的 fast 模型名
-	StatsJSON         datatypes.JSON `gorm:"type:jsonb;not null;default:'{}'" json:"stats"`       // 语言占比、降噪分类、诊断数摘要
-	LastAccessedAt    time.Time      `gorm:"index;not null" json:"last_accessed_at"`              // LRU 回收排序依据
-	CreatedAt         time.Time      `json:"created_at"`
-	UpdatedAt         time.Time      `json:"updated_at"`
+	ID             uint           `gorm:"primaryKey" json:"id"`
+	RepoID         uint           `gorm:"not null;uniqueIndex:idx_archdoc_snapshot_key,priority:1;index" json:"repo_id"`
+	Subdirectory   string         `gorm:"size:512;not null;default:'';uniqueIndex:idx_archdoc_snapshot_key,priority:2" json:"subdirectory"` // 规范化子目录，整仓为 ""
+	RefName        string         `gorm:"size:128;not null;default:'master';uniqueIndex:idx_archdoc_snapshot_key,priority:3" json:"ref_name"`
+	CommitSHA      string         `gorm:"size:40;not null;uniqueIndex:idx_archdoc_snapshot_key,priority:4" json:"commit_sha"`
+	BaseSnapshotID *uint          `gorm:"index" json:"base_snapshot_id"`                      // 子模块快照指向整仓基线快照 ID
+	Status         string         `gorm:"size:20;not null;default:'extracting'" json:"status"` // extracting | ready | failed
+	EffectiveFiles int            `gorm:"default:0;not null" json:"effective_files"`           // 降噪后有效分析文件数
+	SkippedFiles   int            `gorm:"default:0;not null" json:"skipped_files"`             // 被降噪跳过的文件数
+	TotalLOC       int            `gorm:"default:0;not null" json:"total_loc"`
+	StatsJSON      datatypes.JSON `gorm:"type:jsonb;not null;default:'{}'" json:"stats"`       // 轻量 RepoMap 精简摘要（目录、语言占比、入口标记、Proto 摘要）
+	LastAccessedAt time.Time      `gorm:"index;not null" json:"last_accessed_at"`              // 沙箱/只读视图 LRU 排序依据
+	CreatedAt      time.Time      `json:"created_at"`
+	UpdatedAt      time.Time      `json:"updated_at"`
 }
 
 func (RepoSnapshot) TableName() string { return config.TablePrefix + "repo_snapshots" }
-
-// CodeIRFacet 单个 Code IR 分片元数据索引（大 JSON 载荷压缩落盘于 FacetStore，彻底防共享 PG 膨胀，见 ADR-02）
-type CodeIRFacet struct {
-	ID              uint           `gorm:"primaryKey" json:"id"`
-	SnapshotID      uint           `gorm:"not null;uniqueIndex:idx_archdoc_ir_facet_unique,priority:1;index" json:"snapshot_id"`
-	FacetName       string         `gorm:"size:32;not null;uniqueIndex:idx_archdoc_ir_facet_unique,priority:2" json:"facet_name"` // tree|build|deps|config_keys|symbols|idl_contracts|http_routes|data_models|runtime_primitives
-	StoragePath     string         `gorm:"size:512;not null" json:"storage_path"`                // 相对于 data_dir/ir_cache 的压缩文件路径
-	ContentSHA256   string         `gorm:"size:64;not null" json:"content_sha256"`               // 原始 JSON 内容校验和
-	ItemCount       int            `gorm:"default:0;not null" json:"item_count"`                 // 该分片抽取的事实条目总数
-	SizeBytes       int64          `gorm:"default:0;not null" json:"size_bytes"`                 // 未压缩原始 JSON 字节数
-	CompressedBytes int64          `gorm:"default:0;not null" json:"compressed_bytes"`           // 磁盘实际占用字节数（F-27 磁盘配额精确统计）
-	SummaryJSON     datatypes.JSON `gorm:"type:jsonb;not null;default:'{}'" json:"summary"`      // 轻量级顶层统计（< 512B）
-	LastAccessedAt  time.Time      `gorm:"index;not null" json:"last_accessed_at"`               // F-27 LRU 回收时间戳
-	EvictedAt       *time.Time     `gorm:"index" json:"evicted_at"`                              // 非空表示文件已被 LRU 回收（下次访问透明重抽）
-	CreatedAt       time.Time      `json:"created_at"`
-	UpdatedAt       time.Time      `json:"updated_at"`
-}
-
-func (CodeIRFacet) TableName() string { return config.TablePrefix + "code_ir_facets" }
 ```
 
-### 3.3 任务编排域（`F-05`、`F-27`）
+### 3.3 任务编排域（`F-05`、`F-27`、`F-39`）
 
 ```go
-// GenTask 文档生成或增量刷新主任务（支持状态机流转、预算熔断报告与优先级调度）
+// GenTask 文档生成或增量刷新主任务（ADR-15：统一 agent_runner，移除预算字段，新增精确对账坐标）
 type GenTask struct {
-	ID              uint           `gorm:"primaryKey" json:"id"`
-	RepoID          uint           `gorm:"not null;index:idx_archdoc_task_scope,priority:1" json:"repo_id"`
-	Subdirectory    string         `gorm:"size:512;not null;default:'';index:idx_archdoc_task_scope,priority:2" json:"subdirectory"`
-	RefName         string         `gorm:"size:128;not null;default:'master'" json:"ref_name"` // P1 多分支预留
-	SnapshotID      *uint          `gorm:"index" json:"snapshot_id"`
-	ParentTaskID    *uint          `gorm:"index" json:"parent_task_id"`                          // ADR-04：批量子任务指向批次父任务 ID
-	TaskKind         string         `gorm:"size:32;not null;default:'generate'" json:"task_kind"` // generate | regenerate | incremental_refresh | batch
-	Engine           string         `gorm:"size:20;not null;default:'native';index" json:"engine"` // native | opencode (ADR-08)
-	Priority         string         `gorm:"size:20;not null;default:'interactive';index" json:"priority"` // interactive | batch (F-27)
-	DocTypesJSON     datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"doc_types"`    // ADR-08：非批量任务固定长度为 1；批量父任务存所选 DocType 清单
-	TargetDocumentID         *uint          `gorm:"index" json:"target_document_id"`                                // 仅 incremental_refresh 时非空：指向被增量刷新的目标文档 ID
-	TargetSlotsJSON          datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"target_slots"`            // 仅 incremental_refresh 时非空：待刷新的受影响 slot_id 列表
-	ReferenceDocSnapshotJSON datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"reference_doc_snapshots"` // ADR-10：任务创建时固化的参考文档版本快照
-	Status                   string         `gorm:"size:24;not null;default:'pending';index" json:"status"`          // pending|extracting|generating|verifying|ready|failed|canceled
-	ProgressPercent int            `gorm:"default:0;not null" json:"progress_percent"`
-	EstimatedTokens int            `gorm:"default:0;not null" json:"estimated_tokens"`           // 首次 LLM 调用前预估总 Token
-	ErrorCode       string         `gorm:"size:64;default:''" json:"error_code"`                 // 如 TOKEN_BUDGET_EXCEEDED / FILE_BUDGET_EXCEEDED / GIT_AUTH_FAILED
-	ErrorMessage    string         `gorm:"type:text;default:''" json:"error_message"`
-	BudgetAdviceJSON datatypes.JSON `gorm:"type:jsonb;not null;default:'{}'" json:"budget_advice"` // 预算超限时的结构化裁剪建议（Top 目录/DocType）
-	TriggeredBy     uint           `gorm:"not null;index" json:"triggered_by"`                   // 触发用户 ID
-	StartedAt       *time.Time     `json:"started_at"`
-	FinishedAt      *time.Time     `json:"finished_at"`
-	CreatedAt       time.Time      `gorm:"index" json:"created_at"`
-	UpdatedAt       time.Time      `json:"updated_at"`
+	ID                       uint           `gorm:"primaryKey" json:"id"`
+	RepoID                   uint           `gorm:"not null;index:idx_archdoc_task_scope,priority:1" json:"repo_id"`
+	Subdirectory             string         `gorm:"size:512;not null;default:'';index:idx_archdoc_task_scope,priority:2" json:"subdirectory"`
+	RefName                  string         `gorm:"size:128;not null;default:'master'" json:"ref_name"`
+	SnapshotID               *uint          `gorm:"index" json:"snapshot_id"`
+	ParentTaskID             *uint          `gorm:"index" json:"parent_task_id"`
+	TaskKind                 string         `gorm:"size:32;not null;default:'generate'" json:"task_kind"` // generate | regenerate | incremental_refresh | batch
+	AgentRunner              string         `gorm:"size:32;not null;default:'opencode';index" json:"agent_runner"` // ADR-15 统一收敛为 opencode
+	RunAttemptID             string         `gorm:"size:64;default:'';index" json:"run_attempt_id"`       // 本次执行尝试唯一标识（SSE 对账与用量去重键）
+	AgentSessionID           string         `gorm:"size:128;default:'';index" json:"agent_session_id"`    // opencode serve 会话 ID
+	PromptMsgID              string         `gorm:"size:128;default:''" json:"prompt_msg_id"`             // 当前轮用户消息 ID（P0-2 精确对账）
+	BaseRevisionNo           int            `gorm:"default:0;not null" json:"base_revision_no"`           // 启动时的文档修订基线号
+	Priority                 string         `gorm:"size:20;not null;default:'interactive';index" json:"priority"` // interactive | batch
+	DocTypesJSON             datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"doc_types"`    // 非批量任务固定长度为 1
+	TargetDocumentID         *uint          `gorm:"index" json:"target_document_id"`
+	TargetSlotsJSON          datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"target_slots"`
+	ReferenceDocSnapshotJSON datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"reference_doc_snapshots"`
+	Status                   string         `gorm:"size:24;not null;default:'pending';index" json:"status"` // pending|extracting|generating|verifying|ready|failed|canceled
+	ProgressPercent          int            `gorm:"default:0;not null" json:"progress_percent"`
+	ErrorCode                string         `gorm:"size:64;default:''" json:"error_code"`                 // 如 ENGINE_UNAVAILABLE / TASK_TIMEOUT / IDLE_TIMEOUT / GIT_AUTH_FAILED
+	ErrorMessage             string         `gorm:"type:text;default:''" json:"error_message"`
+	TriggeredBy              uint           `gorm:"not null;index" json:"triggered_by"`
+	StartedAt                *time.Time     `json:"started_at"`
+	FinishedAt               *time.Time     `json:"finished_at"`
+	CreatedAt                time.Time      `gorm:"index" json:"created_at"`
+	UpdatedAt                time.Time      `json:"updated_at"`
 }
 
 func (GenTask) TableName() string { return config.TablePrefix + "gen_tasks" }
@@ -327,7 +307,7 @@ type SectionEvidence struct {
 	NeedsDriftReview    bool           `gorm:"default:false;not null" json:"needs_drift_review"` // locked 章节重生成豁免后的待核对标记
 	ContentSHA256       string         `gorm:"size:64;not null" json:"content_sha256"`           // 字节级不变性验证摘要
 	VerifierSummaryJSON datatypes.JSON `gorm:"type:jsonb;not null;default:'{}'" json:"verifier_summary"`
-	EvidencesJSON       datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"evidences"`     // ADR-03 源码/module_doc 锚点数组（零污染）
+	EvidencesJSON       datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"evidences"`     // ADR-03/ADR-15 四级证据锚点数组（含 line_start/line_end/evidence_level/snippet_hash/snippet_hash_algo）
 	RefCitationsJSON    datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"ref_citations"` // ADR-10 参考文档章节引用数组 []verifier.RefDocCitation
 	CreatedAt           time.Time      `json:"created_at"`
 	UpdatedAt           time.Time      `json:"updated_at"`
@@ -339,15 +319,19 @@ func (SectionEvidence) TableName() string { return config.TablePrefix + "section
 ### 3.5 协同精修与审阅批注域（`F-09` / `F-33`，`W2` → `M12`）
 
 ```go
-// ChatSession Canvas Studio 文档协同精修会话
+// ChatSession Canvas Studio 文档协同精修会话（ADR-15：支持同 Session 接力与无感重建，严禁保存 Worker 密码）
 type ChatSession struct {
-	ID           uint      `gorm:"primaryKey" json:"id"`
-	DocumentID   uint      `gorm:"not null;index" json:"document_id"`
-	TargetSlotID string    `gorm:"size:64;default:'';index" json:"target_slot_id"` // 为空表示整篇上下文，非空锁定目标槽位
-	Title        string    `gorm:"size:255;default:''" json:"title"`
-	CreatedBy    uint      `gorm:"not null;index" json:"created_by"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ID             uint      `gorm:"primaryKey" json:"id"`
+	DocumentID     uint      `gorm:"not null;index" json:"document_id"`
+	TargetSlotID   string    `gorm:"size:64;default:'';index" json:"target_slot_id"` // 为空表示整篇上下文，非空锁定目标槽位
+	Title          string    `gorm:"size:255;default:''" json:"title"`
+	InstanceGen    int64     `gorm:"default:0;not null" json:"instance_gen"`         // 绑定的 opencode serve 实例代次
+	AgentSessionID string    `gorm:"size:128;default:'';index" json:"agent_session_id"` // opencode serve 会话 ID
+	BaseCommitSHA  string    `gorm:"size:40;default:''" json:"base_commit_sha"`      // 绑定的文档基线提交 SHA
+	RefDocsDigest  string    `gorm:"size:64;default:''" json:"ref_docs_digest"`      // 绑定参考文档集合及版本聚合哈希（变化时触发无感重建）
+	CreatedBy      uint      `gorm:"not null;index" json:"created_by"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 func (ChatSession) TableName() string { return config.TablePrefix + "chat_sessions" }
@@ -362,6 +346,7 @@ type ChatMessage struct {
 	Content             string         `gorm:"type:text;not null" json:"content"`
 	TargetSlotID        string         `gorm:"size:64;default:''" json:"target_slot_id"`
 	BaseRevisionNo      int            `gorm:"default:0;not null" json:"base_revision_no"`
+	PromptMsgID         string         `gorm:"size:128;default:''" json:"prompt_msg_id"` // ADR-15：当轮 OpenCode 用户消息 ID（精确对账）
 	ProposedBeforeMD    string         `gorm:"type:text;default:''" json:"proposed_before_md"`
 	ProposedAfterMD     string         `gorm:"type:text;default:''" json:"proposed_after_md"`
 	UnifiedDiff         string         `gorm:"type:text;default:''" json:"unified_diff"`
@@ -467,22 +452,20 @@ func (DocumentDrift) TableName() string { return config.TablePrefix + "document_
 ### 3.7 治理、成本观测与质量度量域（`F-14`、`F-26`、`F-27`）
 
 ```go
-// LLMConfig 内网 OpenAI Compatible 平等模型配置（不按档位分层，单系统允许 1 个默认模型）
+// LLMConfig 内网 OpenAI Compatible 模型配置（ADR-15：移除业务配额列 max_tokens_per_task / max_files_per_task）
 type LLMConfig struct {
 	ID                 uint       `gorm:"primaryKey" json:"id"`
-	Name               string     `gorm:"size:80;uniqueIndex;not null" json:"name"`               // 管理员定义模型标识（如 DeepSeek-V3 / GLM-4 / Kimi）
-	BaseURL            string     `gorm:"size:512;not null;default:''" json:"base_url"`           // 内网 OpenAI Compatible 接口基址
-	ModelName          string     `gorm:"size:128;not null;default:''" json:"model_name"`         // 模型请求名
-	OpenCodeModel      string     `gorm:"size:128;not null;default:''" json:"opencode_model"`     // ADR-08 可选原生 OpenCode provider/model（留空走模式 A 自动桥接）
-	APIKey             string     `gorm:"type:text;not null;default:''" json:"-"`                 // 内网 API Key（json:"-" 永不序列化返回）
-	APIKeyMasked       string     `gorm:"size:64;not null;default:''" json:"api_key_masked"`      // 仅保存脱敏预览 sk-****1234
+	Name               string     `gorm:"size:80;uniqueIndex;not null" json:"name"`           // 管理员定义模型标识
+	BaseURL            string     `gorm:"size:512;not null;default:''" json:"base_url"`       // 内网 OpenAI Compatible 接口基址
+	ModelName          string     `gorm:"size:128;not null;default:''" json:"model_name"`     // 模型请求名
+	OpenCodeModel      string     `gorm:"size:128;not null;default:''" json:"opencode_model"` // 可选原生 OpenCode provider/model（留空自动桥接）
+	APIKey             string     `gorm:"type:text;not null;default:''" json:"-"`             // 内网 API Key（json:"-" 永不序列化返回）
+	APIKeyMasked       string     `gorm:"size:64;not null;default:''" json:"api_key_masked"`  // 仅保存脱敏预览 sk-****1234
 	TimeoutSeconds     int        `gorm:"default:180;not null" json:"timeout_seconds"`
 	MaxRetries         int        `gorm:"default:3;not null" json:"max_retries"`
-	MaxTokensPerTask   int        `gorm:"default:200000;not null" json:"max_tokens_per_task"`     // 单任务预估 Token 熔断上限
-	MaxFilesPerTask    int        `gorm:"default:2000;not null" json:"max_files_per_task"`        // 单任务有效文件数熔断上限
 	IsActive           bool       `gorm:"default:true;not null" json:"is_active"`
-	IsDefault          bool       `gorm:"default:false;not null;index" json:"is_default"`         // 全局唯一默认模型（仅手动切换）
-	LastProbeStatus    string     `gorm:"size:20;default:'unknown'" json:"last_probe_status"`     // unknown | ok | failed
+	IsDefault          bool       `gorm:"default:false;not null;index" json:"is_default"`     // 全局唯一默认模型（仅手动切换）
+	LastProbeStatus    string     `gorm:"size:20;default:'unknown'" json:"last_probe_status"` // unknown | ok | failed
 	LastProbeLatencyMs int64      `gorm:"default:0" json:"last_probe_latency_ms"`
 	LastProbedAt       *time.Time `json:"last_probed_at"`
 	UpdatedBy          *uint      `json:"updated_by"`
@@ -492,7 +475,7 @@ type LLMConfig struct {
 
 func (LLMConfig) TableName() string { return config.TablePrefix + "llm_configs" }
 
-// LLMUsageLog 每次模型调用的延迟与观测流水
+// LLMUsageLog 按运行与步骤去重的观测流水（ADR-15：仅供观测，严禁双计，写失败不影响任务终态）
 type LLMUsageLog struct {
 	ID                 uint      `gorm:"primaryKey" json:"id"`
 	TaskID             *uint     `gorm:"index" json:"task_id"`
@@ -501,11 +484,13 @@ type LLMUsageLog struct {
 	DocTypeSlug        string    `gorm:"size:64;default:'';index" json:"doc_type_slug"`
 	DocTypeRevisionID  *uint     `gorm:"index" json:"doc_type_revision_id"`
 	SlotID             string    `gorm:"size:64;default:''" json:"slot_id"`
-	Engine             string    `gorm:"size:20;not null;default:'native';index" json:"engine"` // native | opencode (ADR-08)
-	Stage              string    `gorm:"size:32;not null;index" json:"stage"`       // glossary | slot_gen | slot_retry | chat_refine | probe | doc_gen_opencode | doc_gen_oc_continue | slot_retry_opencode | inc_refresh_opencode
+	AgentRunner        string    `gorm:"size:32;not null;default:'opencode';index" json:"agent_runner"` // opencode | direct_refdoc | probe
+	RunAttemptID       string    `gorm:"size:64;default:'';index:idx_archdoc_usage_dedup,priority:1" json:"run_attempt_id"`
+	StepKey            string    `gorm:"size:128;default:'';index:idx_archdoc_usage_dedup,priority:2" json:"step_key"` // 单次运行内去重步骤键
+	Stage              string    `gorm:"size:32;not null;index" json:"stage"`       // doc_gen | slot_retry | inc_refresh | chat_refine | refdoc_refine | probe
 	ModelName          string    `gorm:"size:128;not null" json:"model_name"`
 	PromptTokens       int       `gorm:"default:0;not null" json:"prompt_tokens"`
-	CachedPromptTokens int       `gorm:"default:0;not null" json:"cached_prompt_tokens"` // 推理服务 KV Cache 命中 Token 数
+	CachedPromptTokens int       `gorm:"default:0;not null" json:"cached_prompt_tokens"`
 	CompletionTokens   int       `gorm:"default:0;not null" json:"completion_tokens"`
 	LatencyMs          int64     `gorm:"default:0;not null" json:"latency_ms"`
 	Status             string    `gorm:"size:20;not null" json:"status"`            // success | failed | canceled
@@ -637,8 +622,7 @@ func (ReferenceDocBinding) TableName() string { return config.TablePrefix + "ref
 
 ### 4.1 `AutoMigrate` 初始化顺序与幂等 Seed 规则
 
-1. **迁移顺序**：`models.SetupWithDB(db)` 仅对本模块 **22 张 `archdoc_*` 表**执行 `db.AutoMigrate(...)`（顺序按基础域→关联域：`DocType` → `DocTypeRevision` → `RepoModulePolicy` → `RepoModule` → `RepoSnapshot` → `CodeIRFacet` → `GenTask` → `GenSlotTask` → `Document` → `DocumentRevision` → `SectionEvidence` → `ReviewComment` → `ChatSession` → `ChatMessage` → `ChatProposalItem` → `RepoRemoteHead` → `DocumentDrift` → `LLMConfig` → `LLMUsageLog` → `QualityMetric` → `ReferenceDoc` → `ReferenceDocBinding`）。
-   - **ADR-08 & ADR-10 平滑升级**：ADR-08 向 `archdoc_gen_tasks.engine`、`archdoc_llm_usage_logs.engine`、`archdoc_llm_configs.opencode_model` 增补列并扩容 `stage`；ADR-10 新增 `archdoc_reference_docs` 与 `archdoc_reference_bindings` 2 表，并向 `archdoc_gen_tasks.reference_doc_snapshot_json`、`archdoc_section_evidences.ref_citations_json`、`archdoc_chat_proposal_items.ref_citations_json` 增补带 `default:'[]'` 的 JSONB 列，支持 GORM `AutoMigrate` 无损升级；写入 `GenSlotTask.ModelName` / `LLMUsageLog.ModelName` 的 `[opencode] <label>` 字符串在写入前按 128 runes 安全截断。
+1. **迁移顺序（ADR-15 Clean-Slate 更新）**：`models.SetupWithDB(db)` 对本模块 **21 张核心 `archdoc_*` 表**（以及文档仓与 ADR-13 索引表）执行 `db.AutoMigrate(...)`，**移除 `CodeIRFacet`** 并在初始化清理时幂等执行 `DROP TABLE IF EXISTS archdoc_code_ir_facets`（同步停用磁盘 `ir_cache/`）；`DocType`、`RepoSnapshot`、`GenTask`、`ChatSession`、`ChatMessage`、`LLMConfig`、`LLMUsageLog` 按 ADR-15 D-6 瘦身与增补精确对账字段。
 2. **幂等初始化**：
    - `LLMConfig`：初始保持为空表，由管理员在门户「LLM 模型配置」中按需新增内网模型；启动前置 `migrateLegacyGovernanceSchema()` 幂等将历史 `tier`/`api_key_cipher` 行清理或迁移（注意旧密文不可再复用，需管理员按需重填）；
    - `DocType`：启动时将内嵌 5 类默认 `DocType` 释放至 `doc_types/`（仅补缺失目录），再调用 `DocTypeRegistry.SyncAll()` 计算聚合哈希同步入库，重复启动零重复记录、零多余修订。
