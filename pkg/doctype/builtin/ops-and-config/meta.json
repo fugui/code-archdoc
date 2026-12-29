@@ -1,4 +1,5 @@
 {
+  "schema_version": 2,
   "name": "ops-and-config",
   "display_name": "配置、部署与研发上手",
   "short_name": "运维与配置",
@@ -6,30 +7,11 @@
   "description": "面向研发新人与运维值班的脱敏配置清单、部署拓扑、本地构建编译开关及高频故障排障手册",
   "is_active": true,
   "is_builtin": true,
-  "timeout_seconds": 240,
+  "timeout_seconds": 7200,
   "scope_profile": {
     "max_depth": 12,
-    "include_tests": false,
-    "include_legacy_docs": false
+    "include_tests": false
   },
-  "ir_facets": [
-    "config_keys",
-    "tree",
-    "build",
-    "deps",
-    "runtime_primitives",
-    "symbols"
-  ],
-  "context_inputs": [
-    "module_context",
-    "module_digests"
-  ],
-  "repo_ir_facets": [
-    "config_keys",
-    "tree",
-    "build",
-    "deps"
-  ],
   "module_digest_source": {
     "doc_type_slug": "ops-and-config",
     "slot_id": "deploy_topology",
@@ -37,7 +19,7 @@
     "fallback_order": [
       "approved",
       "draft",
-      "glossary_fallback"
+      "entry_summary"
     ]
   },
   "slots": [
@@ -46,40 +28,73 @@
       "title": "1. 脱敏配置项全量清单与环境变量映射",
       "ownership": "auto",
       "required": true,
-      "ir_facets": ["config_keys", "tree"],
-      "token_budget": 8000,
       "min_chars": 40,
-      "instruction_hint": "以表格形式列出全部配置键、值类型、安全默认值与敏感标记，严禁输出明文凭据。"
+      "focus_globs": [
+        "config/**",
+        "*.yaml",
+        "*.yml",
+        "*.toml",
+        "*.ini"
+      ],
+      "instruction": "以表格形式列出全部配置键、值类型、安全默认值、环境变量映射与敏感标记，严禁输出任何明文密码、私钥或 Token。",
+      "acceptance_criteria": [
+        "表格完整列出关键配置键、默认值、用途与影响范围",
+        "所有敏感配置值均已脱敏占位，零明文凭据泄露"
+      ]
     },
     {
       "slot_id": "deploy_topology",
       "title": "2. 部署拓扑、运行依赖与端口/资源清单",
       "ownership": "hybrid",
       "required": true,
-      "ir_facets": ["build", "deps", "config_keys", "runtime_primitives"],
-      "token_budget": 8000,
       "min_chars": 40,
-      "instruction_hint": "说明可执行产物、监听端口、外部数据库/中间件及操作系统级资源（共享内存/信号/事件循环）。"
+      "focus_globs": [
+        "Dockerfile*",
+        "deploy/**",
+        "Makefile",
+        "config/**"
+      ],
+      "instruction": "说明可执行产物、监听端口、外部数据库/中间件依赖及操作系统级资源（磁盘目录、共享内存、信号与优雅退出）。",
+      "acceptance_criteria": [
+        "明确列出运行产物、监听端口、持久化目录与外部依赖",
+        "说明健康检查接口与启停/优雅退出行为"
+      ]
     },
     {
       "slot_id": "local_build_dev",
       "title": "3. 本地构建、编译开关、单测与调试指南",
       "ownership": "auto",
       "required": true,
-      "ir_facets": ["build", "tree"],
-      "token_budget": 8000,
       "min_chars": 40,
-      "instruction_hint": "基于构建脚本与 compile_commands.json 说明依赖工具链、宏开关与本地编译命令。"
+      "focus_globs": [
+        "Makefile",
+        "CMakeLists.txt",
+        "go.mod",
+        "README*"
+      ],
+      "instruction": "基于构建脚本说明依赖工具链、编译宏开关、本地编译、单测执行与常见调试命令。",
+      "acceptance_criteria": [
+        "提供可直接执行的本地构建、静态检查与单测命令",
+        "列出影响构建行为的关键环境变量或编译开关"
+      ]
     },
     {
       "slot_id": "troubleshooting_logs",
       "title": "4. 关键日志、错误码与高频故障排障手册",
       "ownership": "hybrid",
       "required": true,
-      "ir_facets": ["runtime_primitives", "config_keys", "symbols"],
-      "token_budget": 8000,
       "min_chars": 40,
-      "instruction_hint": "结合错误码枚举与宏定义提供高频报错原因及排查定位路径。"
+      "focus_globs": [
+        "src/**",
+        "services/**",
+        "handlers/**",
+        "config/**"
+      ],
+      "instruction": "结合日志输出点、错误码定义与高频故障场景，提供现象、根因与定位排查路径。",
+      "acceptance_criteria": [
+        "覆盖常见启动失败、鉴权失败、依赖不可达与超时故障排查步骤",
+        "日志关键字与错误码均来源于真实源码"
+      ]
     }
   ],
   "verify_policy": {
@@ -94,7 +109,6 @@
       "erDiagram"
     ],
     "max_mermaid_nodes": 35,
-    "max_mermaid_edges": 60,
-    "block_on_secret_leak": true
+    "max_mermaid_edges": 60
   }
 }

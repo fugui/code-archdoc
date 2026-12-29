@@ -1,40 +1,17 @@
 {
+  "schema_version": 2,
   "name": "agents-context",
   "display_name": "AI Coding Agent 上下文包",
   "short_name": "Agent 上下文",
   "category": "AI 上下文",
-  "description": "面向 AI 编程助手（受 4000 Token 预算硬约束）的高密度模块边界、架构红线、构建命令与高频改码入口包",
+  "description": "面向 AI 编程助手的高密度模块边界、架构红线、构建验证命令与高频改码入口包",
   "is_active": true,
   "is_builtin": true,
-  "timeout_seconds": 180,
-  "max_output_tokens": 4000,
+  "timeout_seconds": 7200,
   "scope_profile": {
     "max_depth": 10,
-    "include_tests": false,
-    "include_legacy_docs": false
+    "include_tests": false
   },
-  "ir_facets": [
-    "tree",
-    "build",
-    "deps",
-    "config_keys",
-    "symbols",
-    "idl_contracts",
-    "http_routes",
-    "runtime_primitives"
-  ],
-  "context_inputs": [
-    "module_context",
-    "module_digests"
-  ],
-  "repo_ir_facets": [
-    "tree",
-    "build",
-    "deps",
-    "config_keys",
-    "idl_contracts",
-    "http_routes"
-  ],
   "module_digest_source": {
     "doc_type_slug": "agents-context",
     "slot_id": "agent_module_summary",
@@ -42,7 +19,7 @@
     "fallback_order": [
       "approved",
       "draft",
-      "glossary_fallback"
+      "entry_summary"
     ]
   },
   "slots": [
@@ -51,30 +28,52 @@
       "title": "1. 模块边界与核心目录速览",
       "ownership": "auto",
       "required": true,
-      "ir_facets": ["tree", "build"],
-      "token_budget": 4000,
       "min_chars": 30,
-      "instruction_hint": "以极简要点列出语言栈、构建目标与核心路径映射。"
+      "focus_globs": [
+        "README*",
+        "Makefile",
+        "CMakeLists.txt",
+        "go.mod"
+      ],
+      "instruction": "以极简高密度要点列出语言栈、构建目标、目录职责与核心路径映射，避免空泛背景描述。",
+      "acceptance_criteria": [
+        "精炼准确列出语言栈、核心目录职责与构建产物",
+        "无虚构路径，便于 AI Agent 快速定位源码"
+      ]
     },
     {
       "slot_id": "agent_hard_constraints",
       "title": "2. 不可违背的架构红线与构建测试命令",
       "ownership": "locked",
       "required": true,
-      "ir_facets": ["build", "deps", "config_keys"],
-      "token_budget": 3000,
       "min_chars": 30,
-      "instruction_hint": "默认人工锁定槽位：列出禁止触碰的生成目录/三方依赖、并发锁约束、密钥安全红线与标准构建命令。"
+      "focus_globs": [
+        "AGENTS.md",
+        "Makefile",
+        "config/**"
+      ],
+      "instruction": "默认人工锁定槽位：列出禁止触碰的自动生成目录/三方依赖、架构分层红线、并发安全约束与标准构建测试命令。",
+      "acceptance_criteria": [
+        "明确列出不可违背的分层/安全红线与标准验证命令"
+      ]
     },
     {
       "slot_id": "agent_change_checklist",
       "title": "3. 高频改码入口、关键符号与常见坑点",
       "ownership": "auto",
       "required": true,
-      "ir_facets": ["symbols", "idl_contracts", "http_routes", "runtime_primitives"],
-      "token_budget": 5000,
       "min_chars": 30,
-      "instruction_hint": "提炼高频改码入口符号、条件编译边界与契约约束，保持高信息密度以契合 4000 Token 预算。"
+      "focus_globs": [
+        "handlers/**",
+        "services/**",
+        "proto/**",
+        "src/**"
+      ],
+      "instruction": "提炼高频改码入口文件、关键符号、契约约束与常见坑点，保持高信息密度、条目化表达。",
+      "acceptance_criteria": [
+        "列出高频修改入口文件、核心符号及容易踩坑的隐含不变量",
+        "零明文凭据，信息密度高"
+      ]
     }
   ],
   "verify_policy": {
@@ -89,7 +88,6 @@
       "erDiagram"
     ],
     "max_mermaid_nodes": 35,
-    "max_mermaid_edges": 60,
-    "block_on_secret_leak": true
+    "max_mermaid_edges": 60
   }
 }

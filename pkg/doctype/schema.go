@@ -5,13 +5,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
 	"unicode/utf8"
 
-	"code-archdoc/pkg/codeir"
 	"code-archdoc/pkg/sandbox"
+)
+
+const (
+	// CurrentSchemaVersion 是 ADR-15 冻结的 DocType 蓝图 v2 版本号。
+	CurrentSchemaVersion = 2
+	// DefaultTaskTimeoutSeconds 是 ADR-15 冻结的默认单任务总时长硬上限（2 小时）。
+	DefaultTaskTimeoutSeconds = 7200
 )
 
 var (
@@ -38,7 +45,38 @@ func ValidateSlug(slug string) error {
 	return nil
 }
 
-// ScopeProfileConfig 对应 meta.json 中的 Layer 3 范围裁剪策略（扩展 P1 include_legacy_docs 钩子）。
+// ValidateFocusGlob 校验槽位 focus_globs 相对路径提示：严禁空串、绝对路径、反斜杠或 .. 路径段。
+func ValidateFocusGlob(raw string) error {
+	g := strings.TrimSpace(raw)
+	if g == "" {
+		return fmt.Errorf("%w: focus_globs 不能包含空条目", ErrInvalidMeta)
+	}
+	if utf8.RuneCountInString(g) > 200 {
+		return fmt.Errorf("%w: focus_globs 条目长度不能超过 200 字符 (%q)", ErrInvalidMeta, g)
+	}
+	if strings.ContainsRune(g, '\x00') || strings.ContainsRune(g, '\\') {
+		return fmt.Errorf("%w: focus_globs 包含非法字符 (%q)", ErrInvalidMeta, g)
+	}
+	if strings.HasPrefix(g, "/") || strings.HasPrefix(g, "~") {
+		return fmt.Errorf("%w: focus_globs 禁止使用绝对路径 (%q)", ErrInvalidMeta, g)
+	}
+	// 拒绝 Windows 盘符前缀（如 C:/...）
+	if len(g) >= 2 && ((g[0] >= 'A' && g[0] <= 'Z') || (g[0] >= 'a' && g[0] <= 'z')) && g[1] == ':' {
+		return fmt.Errorf("%w: focus_globs 禁止使用盘符绝对路径 (%q)", ErrInvalidMeta, g)
+	}
+	for _, seg := range strings.Split(g, "/") {
+		if seg == ".." {
+			return fmt.Errorf("%w: focus_globs 禁止包含 '..' 路径穿越段 (%q)", ErrInvalidMeta, g)
+		}
+	}
+	cleaned := path.Clean(g)
+	if cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		return fmt.Errorf("%w: focus_globs 禁止越界路径 (%q)", ErrInvalidMeta, g)
+	}
+	return nil
+}
+
+// ScopeProfileConfig 对应 meta.json 中的范围裁剪策略。
 type ScopeProfileConfig struct {
 	IncludeGlobs      []string `json:"include_globs,omitempty"`
 	ExcludeGlobs      []string `json:"exclude_globs,omitempty"`
@@ -60,31 +98,83 @@ func (s *ScopeProfileConfig) ToSandboxProfile() *sandbox.ScopeProfile {
 	}
 }
 
-// SlotSpec 对应 meta.json 中的单个稳定章节槽位定义。
+// SlotSpec 对应 meta.json v2 中的单个稳定章节槽位定义（ADR-15 D-3）。
 type SlotSpec struct {
-	SlotID            string   `json:"slot_id"`
-	Title             string   `json:"title"`
-	Ownership         string   `json:"ownership"` // auto | hybrid | locked
-	Required          bool     `json:"required"`
-	IRFacets          []string `json:"ir_facets"`
-	TokenBudget       int      `json:"token_budget,omitempty"`
-	MinChars          int      `json:"min_chars,omitempty"`
-	InstructionHint   string   `json:"instruction_hint,omitempty"`
-	EnableSourceTools bool     `json:"enable_source_tools,omitempty"`
-	MaxToolRounds     int      `json:"max_tool_rounds,omitempty"`
+	SlotID             string   `json:"slot_id"`
+	Title              string   `json:"title"`
+	Ownership          string   `json:"ownership"` // auto | hybrid | locked
+	Required           bool     `json:"required"`
+	MinChars           int      `json:"min_chars,omitempty"`
+	Instruction        string   `json:"instruction,omitempty"`
+	AcceptanceCriteria []string `json:"acceptance_criteria,omitempty"`
+	FocusGlobs         []string `json:"focus_globs,omitempty"`
+
+	// Deprecated(ADR-15): 仅作 Wave A~B2 过渡期编译兼容占位，不参与 v2 JSON 序列化，Wave B3 彻底删除。
+	IRFacets          []string `json:"-"`
+	TokenBudget       int      `json:"-"`
+	InstructionHint   string   `json:"-"`
+	EnableSourceTools bool     `json:"-"`
+	MaxToolRounds     int      `json:"-"`
+}
+
+type slotSpecWire struct {
+	SlotID             string   `json:"slot_id"`
+	Title              string   `json:"title"`
+	Ownership          string   `json:"ownership"`
+	Required           bool     `json:"required"`
+	MinChars           int      `json:"min_chars,omitempty"`
+	Instruction        string   `json:"instruction,omitempty"`
+	InstructionHint    string   `json:"instruction_hint,omitempty"`
+	AcceptanceCriteria []string `json:"acceptance_criteria,omitempty"`
+	FocusGlobs         []string `json:"focus_globs,omitempty"`
+}
+
+// UnmarshalJSON 解析 v2 槽位并平滑兼容 v1 的 instruction_hint 字段。
+func (s *SlotSpec) UnmarshalJSON(data []byte) error {
+	var w slotSpecWire
+	if err := json.Unmarshal(data, &w); err != nil {
+		return err
+	}
+	s.SlotID = w.SlotID
+	s.Title = w.Title
+	s.Ownership = w.Ownership
+	s.Required = w.Required
+	s.MinChars = w.MinChars
+	s.Instruction = strings.TrimSpace(w.Instruction)
+	if s.Instruction == "" && strings.TrimSpace(w.InstructionHint) != "" {
+		s.Instruction = strings.TrimSpace(w.InstructionHint)
+	}
+	if len(w.AcceptanceCriteria) > 0 {
+		s.AcceptanceCriteria = append([]string(nil), w.AcceptanceCriteria...)
+	}
+	if len(w.FocusGlobs) > 0 {
+		s.FocusGlobs = append([]string(nil), w.FocusGlobs...)
+	}
+	return nil
+}
+
+// EffectiveInstruction 返回规范化写作指令（优先 Instruction，回退历史 InstructionHint）。
+func (s SlotSpec) EffectiveInstruction() string {
+	if trimmed := strings.TrimSpace(s.Instruction); trimmed != "" {
+		return trimmed
+	}
+	return strings.TrimSpace(s.InstructionHint)
 }
 
 // VerifyPolicy 对应 meta.json 中的 Verifier 四重门禁策略配置。
+// ADR-15 D-4：Gate 4 凭据阻断强制不可关闭，移除/忽略 block_on_secret_leak 开关。
 type VerifyPolicy struct {
 	StrictSymbolCheck   bool     `json:"strict_symbol_check"`
 	RequireMermaid      bool     `json:"require_mermaid"`
 	AllowedMermaidTypes []string `json:"allowed_mermaid_types,omitempty"`
 	MaxMermaidNodes     int      `json:"max_mermaid_nodes,omitempty"`
 	MaxMermaidEdges     int      `json:"max_mermaid_edges,omitempty"`
-	BlockOnSecretLeak   *bool    `json:"block_on_secret_leak,omitempty"`
+
+	// Deprecated(ADR-15): 强制忽略外部 false 配置，不写入 v2 JSON，Effective() 恒返回 true。
+	BlockOnSecretLeak *bool `json:"-"`
 }
 
-// EffectiveVerifyPolicy 返回填充全部默认值后的有效门禁策略。
+// Effective 返回填充全部默认值后的有效门禁策略；Gate 4 凭据阻断恒为 true。
 func (p *VerifyPolicy) Effective() VerifyPolicy {
 	out := VerifyPolicy{
 		AllowedMermaidTypes: []string{
@@ -93,8 +183,8 @@ func (p *VerifyPolicy) Effective() VerifyPolicy {
 		MaxMermaidNodes: 35,
 		MaxMermaidEdges: 60,
 	}
-	blockDefault := true
-	out.BlockOnSecretLeak = &blockDefault
+	alwaysBlock := true
+	out.BlockOnSecretLeak = &alwaysBlock
 
 	if p == nil {
 		return out
@@ -110,10 +200,8 @@ func (p *VerifyPolicy) Effective() VerifyPolicy {
 	if p.MaxMermaidEdges > 0 {
 		out.MaxMermaidEdges = p.MaxMermaidEdges
 	}
-	if p.BlockOnSecretLeak != nil {
-		v := *p.BlockOnSecretLeak
-		out.BlockOnSecretLeak = &v
-	}
+	// ADR-15 D-4：无论入参如何，凭据阻断均不可关闭。
+	out.BlockOnSecretLeak = &alwaysBlock
 	return out
 }
 
@@ -122,11 +210,12 @@ type ModuleDigestSourceSpec struct {
 	DocTypeSlug   string   `json:"doc_type_slug"`
 	SlotID        string   `json:"slot_id"`
 	MaxChars      int      `json:"max_chars,omitempty"`
-	FallbackOrder []string `json:"fallback_order,omitempty"` // 默认 ["approved", "draft", "glossary_fallback"]
+	FallbackOrder []string `json:"fallback_order,omitempty"`
 }
 
-// Meta 描述 DocType meta.json 完整声明式配置，并通过 ExtraFields 无损保留所有未知扩展键。
+// Meta 描述 DocType meta.json v2 完整声明式配置，并通过 ExtraFields 无损保留所有未知扩展键。
 type Meta struct {
+	SchemaVersion      int                        `json:"schema_version"`
 	Name               string                     `json:"name"`
 	DisplayName        string                     `json:"display_name"`
 	ShortName          string                     `json:"short_name,omitempty"`
@@ -136,18 +225,21 @@ type Meta struct {
 	IsBuiltin          bool                       `json:"is_builtin"`
 	PreferredModel     string                     `json:"preferred_model,omitempty"`
 	TimeoutSeconds     int                        `json:"timeout_seconds,omitempty"`
-	MaxOutputTokens    int                        `json:"max_output_tokens,omitempty"`
 	ScopeProfile       *ScopeProfileConfig        `json:"scope_profile,omitempty"`
-	IRFacets           []string                   `json:"ir_facets"`
-	ContextInputs      []string                   `json:"context_inputs,omitempty"`
-	RepoIRFacets       []string                   `json:"repo_ir_facets,omitempty"`
 	ModuleDigestSource *ModuleDigestSourceSpec    `json:"module_digest_source,omitempty"`
 	Slots              []SlotSpec                 `json:"slots"`
 	VerifyPolicy       *VerifyPolicy              `json:"verify_policy,omitempty"`
 	ExtraFields        map[string]json.RawMessage `json:"-"`
+
+	// Deprecated(ADR-15): 仅作 Wave A~B2 过渡期编译兼容占位，不写入 v2 JSON，Wave B3 删除。
+	MaxOutputTokens int      `json:"-"`
+	IRFacets        []string `json:"-"`
+	ContextInputs   []string `json:"-"`
+	RepoIRFacets    []string `json:"-"`
 }
 
 var knownMetaKeys = map[string]bool{
+	"schema_version":       true,
 	"name":                 true,
 	"display_name":         true,
 	"short_name":           true,
@@ -208,7 +300,7 @@ func EffectiveCategory(slug, category string) string {
 
 type metaAlias Meta
 
-// UnmarshalJSON 双轨解码：强类型解析已知标准键，其余未知扩展键完整留存于 ExtraFields。
+// UnmarshalJSON 双轨解码：强类型解析已知标准键，吸收已废弃 v1 键，其余未知扩展键完整留存于 ExtraFields。
 func (m *Meta) UnmarshalJSON(data []byte) error {
 	var rawMap map[string]json.RawMessage
 	if err := json.Unmarshal(data, &rawMap); err != nil {
@@ -237,7 +329,7 @@ func (m *Meta) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// MarshalJSON 双轨编码：先注入 ExtraFields，再覆写标准已知键，按字典序稳定序列化输出。
+// MarshalJSON 双轨编码：先注入 ExtraFields，再覆写标准 v2 已知键，按字典序稳定序列化输出。
 func (m Meta) MarshalJSON() ([]byte, error) {
 	m.applyDefaults()
 
@@ -261,7 +353,6 @@ func (m Meta) MarshalJSON() ([]byte, error) {
 		merged[k] = v
 	}
 
-	// 按字典序稳定编码，确保同内容跨平台产生完全一致的字节与哈希
 	keys := make([]string, 0, len(merged))
 	for k := range merged {
 		keys = append(keys, k)
@@ -298,21 +389,27 @@ func (m Meta) MarshalPrettyJSON() ([]byte, error) {
 }
 
 func (m *Meta) applyDefaults() {
+	if m.SchemaVersion <= 0 {
+		m.SchemaVersion = CurrentSchemaVersion
+	}
 	if m.TimeoutSeconds <= 0 {
-		m.TimeoutSeconds = 300
+		m.TimeoutSeconds = DefaultTaskTimeoutSeconds
 	}
 	for i := range m.Slots {
-		if m.Slots[i].TokenBudget <= 0 {
-			m.Slots[i].TokenBudget = 8000
-		}
 		if m.Slots[i].MinChars <= 0 {
 			m.Slots[i].MinChars = 40
+		}
+		if strings.TrimSpace(m.Slots[i].Instruction) == "" && strings.TrimSpace(m.Slots[i].InstructionHint) != "" {
+			m.Slots[i].Instruction = strings.TrimSpace(m.Slots[i].InstructionHint)
 		}
 	}
 }
 
-// Validate 校验 meta.json 的必填字段、枚举白名单、槽位唯一性与目录名一致性。
+// Validate 校验 meta.json v2 的必填字段、槽位唯一性、focus_globs 安全性与目录名一致性。
 func (m *Meta) Validate(expectedSlug string) error {
+	if m.SchemaVersion != 0 && m.SchemaVersion != CurrentSchemaVersion {
+		return fmt.Errorf("%w: 不支持的 schema_version=%d（当前仅支持 %d）", ErrInvalidMeta, m.SchemaVersion, CurrentSchemaVersion)
+	}
 	if err := ValidateSlug(m.Name); err != nil {
 		return err
 	}
@@ -330,28 +427,6 @@ func (m *Meta) Validate(expectedSlug string) error {
 	}
 	if utf8.RuneCountInString(strings.TrimSpace(m.PreferredModel)) > 80 {
 		return fmt.Errorf("%w: preferred_model 长度不能超过 80 个字符", ErrInvalidMeta)
-	}
-	if len(m.IRFacets) == 0 {
-		return fmt.Errorf("%w: ir_facets 不能为空", ErrInvalidMeta)
-	}
-	validFacets := make(map[string]bool, len(codeir.AllFacetNames))
-	for _, fn := range codeir.AllFacetNames {
-		validFacets[fn] = true
-	}
-	for _, f := range m.IRFacets {
-		if !validFacets[f] {
-			return fmt.Errorf("%w: 非法 ir_facet %q", ErrInvalidMeta, f)
-		}
-	}
-	for _, rf := range m.RepoIRFacets {
-		if !validFacets[rf] {
-			return fmt.Errorf("%w: 非法 repo_ir_facet %q", ErrInvalidMeta, rf)
-		}
-	}
-	for _, ci := range m.ContextInputs {
-		if ci != "code_ir" && ci != "module_context" && ci != "module_digests" {
-			return fmt.Errorf("%w: 非法 context_input %q（仅支持 code_ir、module_context 或 module_digests）", ErrInvalidMeta, ci)
-		}
 	}
 	if m.ModuleDigestSource != nil {
 		if strings.TrimSpace(m.ModuleDigestSource.DocTypeSlug) != "" {
@@ -381,12 +456,24 @@ func (m *Meta) Validate(expectedSlug string) error {
 		if sl.Ownership != "auto" && sl.Ownership != "hybrid" && sl.Ownership != "locked" {
 			return fmt.Errorf("%w: slot %q ownership 非法 (%q)", ErrInvalidMeta, sl.SlotID, sl.Ownership)
 		}
-		if sl.MaxToolRounds < 0 || sl.MaxToolRounds > 6 {
-			return fmt.Errorf("%w: slot %q max_tool_rounds 须在 0~6 之间 (%d)", ErrInvalidMeta, sl.SlotID, sl.MaxToolRounds)
+		if sl.MinChars < 0 {
+			return fmt.Errorf("%w: slot %q min_chars 不能为负数 (%d)", ErrInvalidMeta, sl.SlotID, sl.MinChars)
 		}
-		for _, sf := range sl.IRFacets {
-			if !validFacets[sf] {
-				return fmt.Errorf("%w: slot %q 包含非法 ir_facet %q", ErrInvalidMeta, sl.SlotID, sf)
+		if utf8.RuneCountInString(sl.EffectiveInstruction()) > 4000 {
+			return fmt.Errorf("%w: slot %q instruction 长度不能超过 4000 字符", ErrInvalidMeta, sl.SlotID)
+		}
+		for _, ac := range sl.AcceptanceCriteria {
+			trimmed := strings.TrimSpace(ac)
+			if trimmed == "" {
+				return fmt.Errorf("%w: slot %q acceptance_criteria 不能包含空条目", ErrInvalidMeta, sl.SlotID)
+			}
+			if utf8.RuneCountInString(trimmed) > 500 {
+				return fmt.Errorf("%w: slot %q acceptance_criteria 单条不能超过 500 字符", ErrInvalidMeta, sl.SlotID)
+			}
+		}
+		for _, g := range sl.FocusGlobs {
+			if err := ValidateFocusGlob(g); err != nil {
+				return fmt.Errorf("slot %q %w", sl.SlotID, err)
 			}
 		}
 	}

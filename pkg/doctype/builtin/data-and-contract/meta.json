@@ -1,4 +1,5 @@
 {
+  "schema_version": 2,
   "name": "data-and-contract",
   "display_name": "数据模型与接口契约",
   "short_name": "数据与契约",
@@ -6,28 +7,11 @@
   "description": "面向接口消费方与核心研发的 RPC/Proto/HTTP 契约签名、数据存储模型、协议边界与统一错误码体系文档",
   "is_active": true,
   "is_builtin": true,
-  "timeout_seconds": 300,
+  "timeout_seconds": 7200,
   "scope_profile": {
     "max_depth": 12,
-    "include_tests": false,
-    "include_legacy_docs": false
+    "include_tests": false
   },
-  "ir_facets": [
-    "idl_contracts",
-    "http_routes",
-    "data_models",
-    "symbols",
-    "runtime_primitives"
-  ],
-  "context_inputs": [
-    "module_context",
-    "module_digests"
-  ],
-  "repo_ir_facets": [
-    "idl_contracts",
-    "http_routes",
-    "data_models"
-  ],
   "module_digest_source": {
     "doc_type_slug": "data-and-contract",
     "slot_id": "service_interfaces",
@@ -35,7 +19,7 @@
     "fallback_order": [
       "approved",
       "draft",
-      "glossary_fallback"
+      "entry_summary"
     ]
   },
   "slots": [
@@ -44,40 +28,70 @@
       "title": "1. 对外接口契约（RPC / Proto / HTTP 签名）",
       "ownership": "auto",
       "required": true,
-      "ir_facets": ["idl_contracts", "http_routes"],
-      "token_budget": 12000,
       "min_chars": 40,
-      "instruction_hint": "结构化列出所有 .proto 服务/RPC（含流式标记与 CROS option）及 HTTP 路由签名。"
+      "focus_globs": [
+        "proto/**",
+        "handlers/**",
+        "api/**",
+        "src/**"
+      ],
+      "instruction": "结构化列出所有 .proto 服务/RPC（含请求/响应消息、流式标记与 CROS option）及 HTTP 路由签名，标明鉴权级别与实现入口。",
+      "acceptance_criteria": [
+        "以表格列出全部对外 RPC/HTTP 接口名、路径、入参/出参模型与对应源码文件",
+        ".proto 服务名、方法名与真实定义 100% 一致"
+      ]
     },
     {
       "slot_id": "data_storage_models",
       "title": "2. 核心数据实体与存储/消息模型",
       "ownership": "auto",
       "required": true,
-      "ir_facets": ["data_models", "idl_contracts", "symbols"],
-      "token_budget": 10000,
       "min_chars": 40,
-      "instruction_hint": "汇总 SQL 数据表、主键/索引、Protobuf 核心消息体及内存聚合结构体。"
+      "focus_globs": [
+        "models/**",
+        "proto/**",
+        "migrations/**",
+        "sql/**",
+        "src/**"
+      ],
+      "instruction": "汇总 SQL 数据表、主键/唯一索引、Protobuf 核心消息体及内存/缓存关键结构体，说明表间关联关系与数据不变量。",
+      "acceptance_criteria": [
+        "准确列出核心数据表/实体的关键字段、主键与唯一约束",
+        "标注存储介质（PG/Redis/共享内存/消息队列）与源码定义位置"
+      ]
     },
     {
       "slot_id": "protocol_error_codes",
       "title": "3. 协议边界、版本兼容性与错误码体系",
       "ownership": "auto",
       "required": true,
-      "ir_facets": ["idl_contracts", "runtime_primitives", "symbols"],
-      "token_budget": 8000,
       "min_chars": 40,
-      "instruction_hint": "总结协议版本语法、超时路由选项及全量业务错误码枚举与宏定义。"
+      "focus_globs": [
+        "proto/**",
+        "errors/**",
+        "handlers/**",
+        "src/**"
+      ],
+      "instruction": "总结协议版本语法、序列化边界、超时/路由选项及全量业务错误码枚举或宏定义与 HTTP/RPC 映射规则。",
+      "acceptance_criteria": [
+        "列出真实存在的错误码枚举/常量、含义与触发场景",
+        "说明协议向前/向后兼容约定与边界校验规则"
+      ]
     },
     {
       "slot_id": "contract_invariants",
       "title": "4. 契约演进约定与人工补充说明",
       "ownership": "locked",
       "required": false,
-      "ir_facets": ["idl_contracts"],
-      "token_budget": 3000,
       "min_chars": 20,
-      "instruction_hint": "默认人工锁定槽位：记录幂等性、兼容演进约定及跨团队接口 SLA。"
+      "focus_globs": [
+        "proto/**",
+        "docs/**"
+      ],
+      "instruction": "默认人工锁定槽位：记录幂等性、兼容演进约定及跨团队接口 SLA。",
+      "acceptance_criteria": [
+        "保留跨团队契约约定与人工维护的 SLA 说明"
+      ]
     }
   ],
   "verify_policy": {
@@ -92,7 +106,6 @@
       "erDiagram"
     ],
     "max_mermaid_nodes": 35,
-    "max_mermaid_edges": 60,
-    "block_on_secret_leak": true
+    "max_mermaid_edges": 60
   }
 }

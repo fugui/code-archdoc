@@ -327,11 +327,7 @@ func cloneMeta(m Meta) Meta {
 	if len(m.Slots) > 0 {
 		cp.Slots = make([]SlotSpec, len(m.Slots))
 		for i, sl := range m.Slots {
-			slCopy := sl
-			if len(sl.IRFacets) > 0 {
-				slCopy.IRFacets = append([]string(nil), sl.IRFacets...)
-			}
-			cp.Slots[i] = slCopy
+			cp.Slots[i] = cloneSlotSpec(sl)
 		}
 	}
 	if m.ScopeProfile != nil {
@@ -339,6 +335,11 @@ func cloneMeta(m Meta) Meta {
 		sp.IncludeGlobs = append([]string(nil), sp.IncludeGlobs...)
 		sp.ExcludeGlobs = append([]string(nil), sp.ExcludeGlobs...)
 		cp.ScopeProfile = &sp
+	}
+	if m.ModuleDigestSource != nil {
+		mds := *m.ModuleDigestSource
+		mds.FallbackOrder = append([]string(nil), mds.FallbackOrder...)
+		cp.ModuleDigestSource = &mds
 	}
 	if m.VerifyPolicy != nil {
 		vp := *m.VerifyPolicy

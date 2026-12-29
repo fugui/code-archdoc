@@ -1,4 +1,5 @@
 {
+  "schema_version": 2,
   "name": "code-walkthrough",
   "display_name": "代码导读与改码指南",
   "short_name": "代码导读",
@@ -6,32 +7,11 @@
   "description": "面向研发迭代的仓库目录职责地图、核心请求逐跳源码导航与典型二次开发修改清单",
   "is_active": true,
   "is_builtin": true,
-  "timeout_seconds": 240,
+  "timeout_seconds": 7200,
   "scope_profile": {
     "max_depth": 12,
-    "include_tests": false,
-    "include_legacy_docs": false
+    "include_tests": false
   },
-  "ir_facets": [
-    "tree",
-    "deps",
-    "idl_contracts",
-    "http_routes",
-    "symbols",
-    "data_models",
-    "build"
-  ],
-  "context_inputs": [
-    "module_context",
-    "module_digests"
-  ],
-  "repo_ir_facets": [
-    "tree",
-    "deps",
-    "build",
-    "idl_contracts",
-    "http_routes"
-  ],
   "module_digest_source": {
     "doc_type_slug": "code-walkthrough",
     "slot_id": "directory_map",
@@ -39,7 +19,7 @@
     "fallback_order": [
       "approved",
       "draft",
-      "glossary_fallback"
+      "entry_summary"
     ]
   },
   "slots": [
@@ -48,32 +28,55 @@
       "title": "1. 仓库目录职责与核心模块地图",
       "ownership": "auto",
       "required": true,
-      "ir_facets": ["tree", "deps"],
-      "token_budget": 8000,
       "min_chars": 40,
-      "instruction_hint": "按顶层目录与关键文件说明职责分工与依赖流向。"
+      "focus_globs": [
+        "README*",
+        "cmd/**",
+        "src/**",
+        "pkg/**",
+        "services/**"
+      ],
+      "instruction": "按顶层目录与关键文件说明职责分工、分层约束与模块间依赖流向。",
+      "acceptance_criteria": [
+        "完整覆盖核心目录并说明各层职责与禁止反向依赖边界",
+        "所有目录路径均真实存在于当前提交中"
+      ]
     },
     {
       "slot_id": "call_chain_guide",
       "title": "2. 核心请求逐跳源码导航",
       "ownership": "auto",
       "required": true,
-      "ir_facets": ["idl_contracts", "http_routes", "symbols", "deps"],
-      "token_budget": 12000,
       "min_chars": 40,
-      "enable_source_tools": true,
-      "max_tool_rounds": 4,
-      "instruction_hint": "按入口函数 -> 服务方法 -> 底层原语/存储顺序逐跳导航，善用只读源码工具核实真实调用关系并精确标注文件路径与全限定符号。"
+      "focus_globs": [
+        "handlers/**",
+        "services/**",
+        "src/**",
+        "proto/**"
+      ],
+      "instruction": "按入口函数 -> 服务编排 -> 底层引擎/存储顺序逐跳导航，精确标注真实文件路径、函数/方法名与行区间。",
+      "acceptance_criteria": [
+        "主干请求路径逐跳清晰，每跳附带真实文件路径与函数符号",
+        "标明关键校验点、事务边界与异常处理分支"
+      ]
     },
     {
       "slot_id": "modification_recipes",
       "title": "3. 典型二次开发修改清单（新增接口/字段/配置）",
       "ownership": "hybrid",
       "required": true,
-      "ir_facets": ["tree", "idl_contracts", "http_routes", "data_models", "build"],
-      "token_budget": 10000,
       "min_chars": 40,
-      "instruction_hint": "针对新增接口、新增字段/表、新增错误码或配置项，给出按文件顺序排列的改码步骤清单。"
+      "focus_globs": [
+        "handlers/**",
+        "models/**",
+        "proto/**",
+        "Makefile"
+      ],
+      "instruction": "针对新增接口、新增数据字段/表、新增错误码或配置项，给出按文件顺序排列的改码步骤与测试验证清单。",
+      "acceptance_criteria": [
+        "至少给出 2~3 类高频二次开发场景的逐文件改动步骤",
+        "指明改动后必须运行的测试与静态门禁命令"
+      ]
     }
   ],
   "verify_policy": {
@@ -88,7 +91,6 @@
       "erDiagram"
     ],
     "max_mermaid_nodes": 35,
-    "max_mermaid_edges": 60,
-    "block_on_secret_leak": true
+    "max_mermaid_edges": 60
   }
 }

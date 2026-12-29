@@ -50,35 +50,42 @@ func TestBuiltinSeedIdempotentAndNoOverwrite(t *testing.T) {
 		t.Fatalf("期望 5 类内置 DocType 共计 19 个稳定槽位，实际 %d", totalSlots)
 	}
 
-	// 验证核心流程与调用链槽位默认开启受限只读源码工具，其余槽位默认关闭
-	toolEnabled := make(map[string]int)
+	// 验证 5 套内置模板已升级为蓝图 v2（schema_version=2，无旧 IR/预算/工具字段，含 instruction/acceptance_criteria/focus_globs）
 	for _, b := range bundles1 {
+		if b.Meta.SchemaVersion != doctype.CurrentSchemaVersion {
+			t.Fatalf("内置类型 %s schema_version 应为 %d，实际 %d", b.Slug, doctype.CurrentSchemaVersion, b.Meta.SchemaVersion)
+		}
+		rawStr := string(b.RawMetaJSON)
+		for _, forbidden := range []string{`"ir_facets"`, `"repo_ir_facets"`, `"context_inputs"`, `"token_budget"`, `"enable_source_tools"`, `"max_tool_rounds"`, `"block_on_secret_leak"`} {
+			if strings.Contains(rawStr, forbidden) {
+				t.Fatalf("内置类型 %s meta.json 不应再包含已废弃字段 %s", b.Slug, forbidden)
+			}
+		}
 		for _, sl := range b.Meta.Slots {
-			if sl.EnableSourceTools {
-				toolEnabled[b.Slug+"/"+sl.SlotID] = sl.MaxToolRounds
+			if strings.TrimSpace(sl.Instruction) == "" {
+				t.Fatalf("内置槽位 %s/%s 缺少 instruction", b.Slug, sl.SlotID)
+			}
+			if len(sl.AcceptanceCriteria) == 0 {
+				t.Fatalf("内置槽位 %s/%s 缺少 acceptance_criteria", b.Slug, sl.SlotID)
+			}
+			for _, g := range sl.FocusGlobs {
+				if err := doctype.ValidateFocusGlob(g); err != nil {
+					t.Fatalf("内置槽位 %s/%s focus_glob 非法: %v", b.Slug, sl.SlotID, err)
+				}
 			}
 		}
 	}
-	expectedEnabled := []string{
-		"system-architecture/runtime_concurrency",
-		"system-architecture/core_request_flows",
-		"code-walkthrough/call_chain_guide",
-	}
-	if len(toolEnabled) != len(expectedEnabled) {
-		t.Fatalf("期望仅 %d 个核心流程槽位开启只读源码工具，实际 %v", len(expectedEnabled), toolEnabled)
-	}
-	for _, key := range expectedEnabled {
-		if toolEnabled[key] != 4 {
-			t.Fatalf("槽位 %s 期望 max_tool_rounds=4，实际 %d", key, toolEnabled[key])
-		}
-	}
 
-	// 验证超出安全上限的 max_tool_rounds 被 Meta.Validate 拦截
+	// 验证非法 focus_globs（绝对路径与 ..）被 Meta.Validate 拦截
 	badMeta := bundles1[0].Meta
 	badMeta.Slots = append([]doctype.SlotSpec(nil), badMeta.Slots...)
-	badMeta.Slots[0].MaxToolRounds = 9
+	badMeta.Slots[0].FocusGlobs = []string{"../secrets/**"}
 	if err := badMeta.Validate(bundles1[0].Slug); err == nil {
-		t.Fatal("max_tool_rounds=9 超出上限 6，Meta.Validate 应返回错误")
+		t.Fatal("含 .. 的 focus_globs 应被 Meta.Validate 拦截")
+	}
+	badMeta.Slots[0].FocusGlobs = []string{"/etc/passwd"}
+	if err := badMeta.Validate(bundles1[0].Slug); err == nil {
+		t.Fatal("绝对路径 focus_globs 应被 Meta.Validate 拦截")
 	}
 
 	// 2. 再次 Seed 幂等，不重复写入且哈希完全不变
@@ -244,12 +251,12 @@ func TestDocTypeShortNameAndCategoryValidationAndFallback(t *testing.T) {
 	}
 
 	m := doctype.Meta{
-		Name:        "custom-doc",
-		DisplayName: "自定义文档",
-		ShortName:   strings.Repeat("字", 33),
-		IRFacets:    []string{"tree"},
+		SchemaVersion: doctype.CurrentSchemaVersion,
+		Name:          "custom-doc",
+		DisplayName:   "自定义文档",
+		ShortName:     strings.Repeat("字", 33),
 		Slots: []doctype.SlotSpec{
-			{SlotID: "sec_one", Title: "1. 章节", Ownership: "auto", Required: true, IRFacets: []string{"tree"}},
+			{SlotID: "sec_one", Title: "1. 章节", Ownership: "auto", Required: true, Instruction: "描述系统边界"},
 		},
 	}
 	if err := m.Validate("custom-doc"); err == nil {
@@ -271,5 +278,104 @@ func TestDocTypeShortNameAndCategoryValidationAndFallback(t *testing.T) {
 	m.PreferredModel = "DeepSeek-V3"
 	if err := m.Validate("custom-doc"); err != nil {
 		t.Fatalf("合法 short_name/category/preferred_model 不应被拦截: %v", err)
+	}
+}
+
+func TestSeedBuiltinUpgradesV1WithBackup(t *testing.T) {
+	root := t.TempDir()
+	// 预先放置一个模拟的 v1 内置目录（无 schema_version 字段）
+	v1Dir := filepath.Join(root, "system-architecture")
+	if err := os.MkdirAll(v1Dir, 0750); err != nil {
+		t.Fatal(err)
+	}
+	v1Meta := `{
+  "name": "system-architecture",
+  "display_name": "旧版系统架构",
+  "is_active": true,
+  "is_builtin": true,
+  "ir_facets": ["tree"],
+  "slots": [
+    {"slot_id": "overview_boundaries", "title": "1. 概览", "ownership": "auto", "required": true, "ir_facets": ["tree"], "instruction_hint": "旧指令"}
+  ]
+}`
+	if err := os.WriteFile(filepath.Join(v1Dir, "meta.json"), []byte(v1Meta), 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(v1Dir, "template.md"), []byte("## 1. 概览\n<!-- slot:overview_boundaries -->\n"), 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(v1Dir, "generation_prompt.md"), []byte("旧版提示词"), 0640); err != nil {
+		t.Fatal(err)
+	}
+
+	reg, err := doctype.NewRegistry(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seeded, err := reg.SeedBuiltin()
+	if err != nil {
+		t.Fatalf("v1->v2 升级 SeedBuiltin 失败: %v", err)
+	}
+	if len(seeded) != 5 {
+		t.Fatalf("期望 1 升级 + 4 新建 = 5，实际 %v", seeded)
+	}
+
+	// 验证旧目录已备份至 .backup_v1/
+	backupRoot := filepath.Join(root, ".backup_v1")
+	entries, err := os.ReadDir(backupRoot)
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("期望在 .backup_v1/ 生成旧版备份目录，err=%v entries=%v", err, entries)
+	}
+	backupPrompt, err := os.ReadFile(filepath.Join(backupRoot, entries[0].Name(), "generation_prompt.md"))
+	if err != nil || string(backupPrompt) != "旧版提示词" {
+		t.Fatalf("备份内容不匹配: err=%v content=%q", err, string(backupPrompt))
+	}
+
+	// 验证目标目录已升级为 v2
+	b, err := reg.LoadOne("system-architecture")
+	if err != nil {
+		t.Fatalf("升级后 LoadOne 失败: %v", err)
+	}
+	if b.Meta.SchemaVersion != doctype.CurrentSchemaVersion || len(b.Meta.Slots) != 5 {
+		t.Fatalf("未正确升级到 v2: schema=%d slots=%d", b.Meta.SchemaVersion, len(b.Meta.Slots))
+	}
+}
+
+func TestVerifyPolicySecretBlockCannotBeDisabledAndLegacyInstructionFallback(t *testing.T) {
+	raw := `{
+  "name": "legacy-import",
+  "display_name": "兼容导入测试",
+  "is_active": true,
+  "slots": [
+    {
+      "slot_id": "sec_one",
+      "title": "1. 概览",
+      "ownership": "auto",
+      "required": true,
+      "instruction_hint": "来自 v1 的指令"
+    }
+  ],
+  "verify_policy": {
+    "strict_symbol_check": true,
+    "block_on_secret_leak": false
+  }
+}`
+	var meta doctype.Meta
+	if err := json.Unmarshal([]byte(raw), &meta); err != nil {
+		t.Fatalf("Unmarshal 失败: %v", err)
+	}
+	if meta.Slots[0].Instruction != "来自 v1 的指令" {
+		t.Fatalf("v1 instruction_hint 未平滑映射至 instruction: %q", meta.Slots[0].Instruction)
+	}
+	eff := meta.VerifyPolicy.Effective()
+	if eff.BlockOnSecretLeak == nil || !*eff.BlockOnSecretLeak {
+		t.Fatalf("Gate 4 凭据拦截不可关闭，Effective().BlockOnSecretLeak 必须恒为 true")
+	}
+	outBytes, err := meta.MarshalPrettyJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(outBytes), `"block_on_secret_leak"`) || strings.Contains(string(outBytes), `"instruction_hint"`) {
+		t.Fatalf("v2 序列化结果不应输出废弃键: %s", string(outBytes))
 	}
 }
