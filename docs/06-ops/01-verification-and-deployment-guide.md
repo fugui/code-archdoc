@@ -8,7 +8,7 @@
 
 ---
 
-## 1. 构建环境与单二进制编译 (`CGO_ENABLED=1`)
+## 1. 构建环境与单二进制编译 (`CGO_ENABLED=0`)
 
 `code-archdoc` 通过官方 Go CGO 绑定静态内嵌 `tree-sitter`（C/C++/Java/Python 语法树解析器），并通过 `//go:embed all:frontend/dist` 将 React 微前端静态资产打包进单一可执行文件 `code-archdoc-server`。
 
@@ -17,7 +17,7 @@
 | 依赖项 | 最低版本要求 | 用途说明 |
 | :--- | :--- | :--- |
 | **Go** | `>= 1.23` | 后端与 CGO 编译 |
-| **C 编译器 (`gcc` / `cc`)** | GCC `>= 9` 或 Clang `>= 11` | `CGO_ENABLED=1` 静态编译 `tree-sitter` 语法库 |
+| **CGO 依赖** | 无（纯 Go `CGO_ENABLED=0`） | ADR-15 已移除 `tree-sitter` CGO 依赖，三入口全部支持纯 Go 静态构建 |
 | **Node.js / npm** | Node `>= 20` | 构建微前端 `frontend/dist` 与 `remoteEntry.js` |
 | **Git & SSH Client** | Git `>= 2.25` | 运行时只读沙箱克隆与 `git ls-remote` 远端巡检 |
 | **PostgreSQL** | `>= 14` | 与 `code-bench` 共享实例（16 张自有表统一 `archdoc_` 前缀） |
@@ -28,7 +28,7 @@
 # 1. 校验 CGO 与本机 C 编译器就绪
 make check-cgo
 
-# 2. 执行完整打包（前端 Vite Federation 构建 + CGO_ENABLED=1 单二进制内嵌）
+# 2. 执行完整打包（前端 Vite Federation 构建 + CGO_ENABLED=0 三入口纯 Go 静态构建）
 make build
 
 # 3. 验证单二进制产出（零外部 CLI 依赖，仅依赖运行时 git 与共享 PG）
@@ -38,7 +38,7 @@ make build
 make clean
 ```
 
-> **交叉编译注意事项**：因启用 `CGO_ENABLED=1`，生产二进制须在目标架构一致的 Linux 构建机（或容器镜像）中执行 `make build`；若 `go env CGO_ENABLED` 非 `1`，`make check-cgo` 会立即阻断报错。
+> **交叉编译说明**：ADR-15 后服务端、CLI 与 MCP 全部采用 `CGO_ENABLED=0` 纯 Go 静态编译，不再依赖本机 `gcc`/`cc` 或 `make check-cgo`。
 
 ---
 
@@ -59,7 +59,7 @@ make clean
 | 配置节 | 参数键 | 生产推荐值 | 调优与安全说明 |
 | :--- | :--- | :--- | :--- |
 | **`auth`** | `standalone_mode` | `false` | 嵌入 CodeBench 生产部署时关闭独立本地登录，仅信任宿主透传 JWT |
-| **`storage`** | `data_dir` | `/var/lib/code-archdoc` | 统一承载 `sandbox_dir/`、`ir_cache/`、`doc_types/`、`publish_dir/`；建议挂载独立大容量 SSD 分区 |
+| **`storage`** | `data_dir` | `/var/lib/code-archdoc` | 统一承载 `sandbox_dir/`、`sandbox_views/`、`doc_types/`、`publish_dir/`；建议挂载独立大容量 SSD 分区 |
 | **`storage`** | `publish_dir` | `""`（默认 `<data_dir>/publish_dir`） | 仅落盘已审批定稿 Markdown；`.staging/` 位于其内部以保证同文件系统原子 `rename` |
 | **`storage`** | `sandbox_max_mb` | `20480`（20 GB） | 超出阈值自动触发受活跃租约保护的 LRU 回收，绝不删除运行中任务的工作区 |
 | **`storage`** | `ir_cache_max_mb` | `10240`（10 GB） | 压缩分片 `.json.gz` 缓存上限；已发布文档引用快照享有更高保留优先级 |

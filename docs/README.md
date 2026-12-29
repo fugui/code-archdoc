@@ -66,7 +66,6 @@ docs/
 │   └── 15-agent-first-generation-and-ir-simplification.md # ADR-15 [Accepted]：Agent-First 一次性重构、单托管 OpenCode Serve、极简内网读码与 2h 超时兜底
 └── 06-ops/          # 交付、运维与使用指南：双模联调、隔离测试、生产部署与宣讲底稿归档
     ├── 01-verification-and-deployment-guide.md  # 联调验证、自动化回归测试与生产部署操作指南
-    ├── 02-code-ir-facets-subscription-guide.md  # Code IR 分片订阅 (ir_facets) 原理解析与配置使用指南
     └── 03-ai-era-vision-presentation.md         # AI 时代架构文档体系演进 PPT 大纲与演讲词归档（管理层/架构师宣讲底稿）
 ```
 

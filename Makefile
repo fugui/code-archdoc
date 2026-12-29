@@ -15,22 +15,10 @@ COMMON_SRCS     := $(shell find $(COMMON_DIR) -type f 2>/dev/null)
 FRONTEND_SRCS   := $(shell find $(FRONTEND_DIR) -type f -not -path "*/node_modules/*" -not -path "*/dist/*" 2>/dev/null) $(COMMON_SRCS)
 BACKEND_SRCS    := $(shell find . -type f \( -name "*.go" -o -name "go.mod" -o -name "go.sum" \) -not -path "*/$(FRONTEND_DIR)/*" -not -path "*/.git/*")
 
-.PHONY: all build build-cli build-mcp build-all install frontend backend clean clean-bin run test test-db-gc lint lint-arch check-cgo eval-baseline
+.PHONY: all build build-cli build-mcp build-all install frontend backend clean clean-bin run test test-db-gc lint lint-arch eval-baseline
 
 # 默认运行目标
 all: build
-
-# 校验 CGO 编译环境（tree-sitter C/C++/Java/Python 解析器需要 CGO_ENABLED=1 与本机 C 编译器）
-check-cgo:
-	@if [ "$$(go env CGO_ENABLED)" != "1" ]; then \
-		echo "❌ [CGO Check Failed] 需要 CGO_ENABLED=1，当前为 $$(go env CGO_ENABLED)"; \
-		exit 1; \
-	fi
-	@if ! command -v gcc >/dev/null 2>&1 && ! command -v cc >/dev/null 2>&1; then \
-		echo "❌ [CGO Check Failed] 未检测到 gcc 或 cc 编译器"; \
-		exit 1; \
-	fi
-	@echo "✅ [CGO Check Passed] CGO_ENABLED=1 且 C 编译器就绪。"
 
 # 架构防腐静态门禁 (ArchGuard 5 条红线)
 lint-arch:
@@ -87,8 +75,8 @@ lint-arch:
 	node ../code-common/scripts/check-overlay-guard.mjs $(FRONTEND_DIR)/src
 	node ../code-common/scripts/check-select-guard.mjs $(FRONTEND_DIR)/src
 
-# 完整打包构建（前端 dist + 内嵌单二进制）
-build: check-cgo $(BINARY)
+# 完整打包构建（前端 dist + 纯 Go 零 CGO 内嵌单二进制）
+build: $(BINARY)
 
 # 安装前端依赖
 install: $(NODE_MODULES)
@@ -104,11 +92,11 @@ $(DIST_DIR): $(NODE_MODULES) $(FRONTEND_SRCS)
 	cd $(FRONTEND_DIR) && npm run build
 	@touch $(DIST_DIR)
 
-# 编译后端可执行文件
-backend: check-cgo $(BINARY)
+# 编译后端可执行文件（ADR-15 纯 Go 静态构建）
+backend: $(BINARY)
 
 $(BINARY): $(BACKEND_SRCS) $(DIST_DIR)
-	CGO_ENABLED=1 go build -ldflags "$(LDFLAGS)" -o $(BINARY)
+	CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o $(BINARY)
 
 # 编译无状态 CI 校验/索引/门禁 CLI（零 CGO、零前端依赖）
 build-cli:
