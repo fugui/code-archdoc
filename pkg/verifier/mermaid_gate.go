@@ -129,6 +129,9 @@ func validateMermaidBlock(slotID string, blockIdx int, body string, allowed map[
 func checkMermaidSyntax(diagramType string, bodyLines []string) string {
 	blockDepth := 0
 	contentLines := 0
+	// 跨行花括号块深度：classDiagram 的 `class X { ... }` 与 stateDiagram 的 `state X { ... }` 允许
+	// 块体分多行书写（开括号留在行尾、闭括号独占一行），不能套用"单行括号必须闭合"的检查。
+	braceBlockDepth := 0
 
 	for lineNo, raw := range bodyLines {
 		line := strings.TrimSpace(raw)
@@ -137,18 +140,28 @@ func checkMermaidSyntax(diagramType string, bodyLines []string) string {
 		}
 		contentLines++
 
+		scanLine := line
+		// 行首闭括号逐个抵消此前开启的跨行块
+		for braceBlockDepth > 0 && strings.HasPrefix(scanLine, "}") {
+			braceBlockDepth--
+			scanLine = strings.TrimSpace(scanLine[1:])
+		}
 		// 检查双引号与括号配对
-		if errMsg := checkLineDelimiters(line, lineNo+2); errMsg != "" {
-			return errMsg
+		if errMsg := checkLineDelimiters(diagramType, scanLine, lineNo+2); errMsg != "" {
+			// 行尾未闭合的单个 '{' 视为跨行块开括号（classDiagram / stateDiagram）
+			if (diagramType == "classDiagram" || diagramType == "stateDiagram" || diagramType == "stateDiagram-v2") &&
+				isOpenBraceBlock(scanLine, errMsg) {
+				braceBlockDepth++
+			} else {
+				return errMsg
+			}
 		}
 
 		lower := strings.ToLower(line)
 		switch {
 		case strings.HasPrefix(lower, "subgraph ") || lower == "subgraph":
 			blockDepth++
-		case diagramType == "sequenceDiagram" && (strings.HasPrefix(lower, "alt ") || strings.HasPrefix(lower, "opt ") ||
-			strings.HasPrefix(lower, "loop ") || strings.HasPrefix(lower, "par ") || strings.HasPrefix(lower, "rect ") ||
-			strings.HasPrefix(lower, "critical ")):
+		case diagramType == "sequenceDiagram" && isSequenceBlockStart(lower):
 			blockDepth++
 		case lower == "end":
 			blockDepth--
@@ -164,10 +177,57 @@ func checkMermaidSyntax(diagramType string, bodyLines []string) string {
 	if blockDepth != 0 {
 		return fmt.Sprintf("Mermaid 块结构未闭合（缺少 %d 个 'end'）", blockDepth)
 	}
+	if braceBlockDepth != 0 {
+		return fmt.Sprintf("Mermaid 花括号块未闭合（缺少 %d 个 '}'）", braceBlockDepth)
+	}
 	return ""
 }
 
-func checkLineDelimiters(line string, lineNo int) string {
+// isSequenceBlockStart 判断序列图块关键字（含 break 分支块，其与 loop/alt 一样以 end 结束）。
+// Mermaid 允许省略块标题（如单独一行的 `critical`、`par`、`alt`），故关键字后可无标签。
+func isSequenceBlockStart(lower string) bool {
+	for _, kw := range []string{"alt", "opt", "loop", "par", "rect", "critical", "break"} {
+		if lower == kw || strings.HasPrefix(lower, kw+" ") {
+			return true
+		}
+	}
+	return false
+}
+
+// isOpenBraceBlock 判断该行是否是多行花括号块的开头：去掉引号内容后以 '{' 结尾，且未闭合错误仅由该 '{' 引起。
+func isOpenBraceBlock(line, errMsg string) bool {
+	if !strings.Contains(errMsg, "未闭合的括号 '{'") {
+		return false
+	}
+	var b strings.Builder
+	inDoubleQuote := false
+	for _, ch := range line {
+		if ch == '"' {
+			inDoubleQuote = !inDoubleQuote
+			continue
+		}
+		if inDoubleQuote {
+			continue
+		}
+		b.WriteRune(ch)
+	}
+	return strings.HasSuffix(strings.TrimSpace(b.String()), "{")
+}
+
+// needsBalancedDelimiters 判断图类型是否需要做单行括号/引号配对检查：
+//   - sequenceDiagram：消息文本中的 {lotId}、input[...] 等是业务字面量，不是语法括号；只校验双引号配对与块结构
+//   - erDiagram：||--o{、}|..|{ 是基数记法，不是括号配对
+//   - gantt / xychart-beta：任务/坐标标签为纯文本行，不做括号配对
+func needsBalancedDelimiters(diagramType string) bool {
+	switch diagramType {
+	case "sequenceDiagram", "erDiagram", "gantt", "xychart-beta":
+		return false
+	default:
+		return true
+	}
+}
+
+func checkLineDelimiters(diagramType, line string, lineNo int) string {
 	inDoubleQuote := false
 	var stack []rune
 
@@ -177,6 +237,9 @@ func checkLineDelimiters(line string, lineNo int) string {
 			continue
 		}
 		if inDoubleQuote {
+			continue
+		}
+		if !needsBalancedDelimiters(diagramType) {
 			continue
 		}
 		// 忽略序列图异步箭头 -) / --)

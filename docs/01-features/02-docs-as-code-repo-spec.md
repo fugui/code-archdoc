@@ -115,11 +115,11 @@ svc-motion-planner/
 | 字段名 | 必填 | 取值示例 / 类型 | 用途与消费方 |
 | :--- | :---: | :--- | :--- |
 | `id` | 是 | `"doc://motion/planner/architecture"` | 全局唯一逻辑 ID（替代跨仓相对路径，永不断链），作为图谱节点主键与 MCP `read_doc` 入参 |
-| `layer` | 是 | `system` \| `subsystem` \| `service` \| `module` | 标识架构层级，支持检索过滤与门户聚合 |
+| `layer` | 是 | `system` \| `subsystem` \| `service` \| `module` \| `group` | 标识架构层级，支持检索过滤与门户聚合；`group` 对齐四级树功能组层 |
 | `subsystem` | 是 | `"motion"` | 所属子系统标识，须与 `catalog.yaml` 注册一致 |
 | `service` | 条件 | `"svc-motion-planner"` | `service`/`module` 层必填，对应代码仓标识 |
-| `doc_kind` | 是 | `architecture` \| `contract` \| `runbook` \| `adr` \| `proposal` | 区分活文档与决策/提案档，指导 CI 与门禁策略 |
-| `status` | 是 | `draft` \| `active` \| `implemented` \| `deprecated` \| `superseded` | 生命周期状态；`deprecated`/`superseded` 默认降权检索 |
+| `doc_kind` | 是 | `architecture` \| `contract` \| `runbook` \| `adr` \| `proposal` \| `standard` | 区分活文档与决策/提案档，指导 CI 与门禁策略；`standard` 为规范类治理文档 |
+| `status` | 是 | `draft` \| `imported` \| `active` \| `implemented` \| `deprecated` \| `superseded` | 生命周期状态；`imported` 为文档批量转换件初始态（已转换未精修，不得标 `active`）；`deprecated`/`superseded` 默认降权检索 |
 | `owner` | 是 | `"team-motion-core"` | 负责团队/架构角色（与门户或责任矩阵对齐） |
 | `sil_level` | 否 | `"SIL-2"` / `"none"` | 工控专属安全完整性等级（可选，供红线门禁加权） |
 | `depends_on` | 否 | `string[]`（逻辑 ID 列表） | **CI 自动抽取为 PG 轻量图谱 `edges`**，直接驱动 MCP `trace_impact` 3–5 跳追踪 |
@@ -212,6 +212,10 @@ service_repos:
 3. `code_paths` glob 语法有效性（防悬空路径长期失效）；
 4. `AGENTS.md` 行数软上限提醒（服务仓建议 ≤100 行，Monorepo 子模块建议 ≤50 行）；
 5. 复用 `code-archdoc` 既有 `pkg/security/` 与 `pkg/verifier/` 对明文凭据 / 高熵字符串与 Mermaid 语法错误执行确定性拦截。
+
+**受管文档路径（`archdoc-cli lint` / `gate` / `index` 共用）**：`AGENTS.md`、`docs/**`、`architecture/**`、`adr/**`、`modules/<mod>/docs/**`，以及 ADR-12 四级树文档仓扩展目录 `groups/**`、`standards/**`、`contracts/**`、`subsystems/**`、`products/**`、`glossary/**`、`releases/**`。`templates/**` 为标准模板（含占位 Frontmatter）不纳入；各目录下的 `README.md` 为导航索引，允许无 Frontmatter。
+
+**`archdoc-cli lint` Mermaid 门禁白名单**：`flowchart` / `graph` / `sequenceDiagram` / `stateDiagram-v2` / `stateDiagram` / `classDiagram` / `erDiagram` / `C4Context` / `C4Container` / `gantt` / `xychart-beta`；花括号块（`class X { … }`、`state X { … }`）允许跨行书写并以 `}` 闭合；序列图 `break … end` 计入块深度；`erDiagram` 基数记法、序列图消息文本中的 `{lotId}` 等字面量不做括号配对。
 
 ---
 

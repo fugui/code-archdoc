@@ -38,11 +38,21 @@ var (
 	reKeyValueSecret = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:password|passwd|pwd|secret|token|api_?key|access_key|private_key|credential|auth_header|bearer|cookie|jwt_secret)[a-z0-9_.-]*)\b(\s*[:=]\s*)(["'])([^"'\r\n]{4,})(["'])`)
 
 	reCandidateToken = regexp.MustCompile(`[A-Za-z0-9_!@#$%^&*+=~.-]{20,}`)
+	// URL 字面量范围：URL 查询参数/路径片段中的高熵串（oid=、isPublic=1&...、页面 ID 等）不是凭据，跳过高熵检测
+	reURLSpan = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s)\]"'>]+`)
 
 	reUUID        = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 	reGitSHA      = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
 	reSHA256Hex   = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 	rePlaceholder = regexp.MustCompile(`^(\$\{[A-Za-z0-9_.-]+\}|\{\{[A-Za-z0-9_.-]+\}\}|<[A-Za-z0-9_.-]+>|\$[A-Z][A-Z0-9_]+)$`)
+
+	// 误报排除用的形态匹配（详见 isBenignHighEntropyToken）
+	reKeyValuePair = regexp.MustCompile(`^\$?([A-Za-z0-9_][A-Za-z0-9_.$-]*)(==|=)([A-Za-z0-9_.]+)$`)
+	reFileLike     = regexp.MustCompile(`(?i)^[A-Za-z0-9_.\-*]+\.(xml|xlsx|xls|docx|doc|py|pyi|cc|cpp|cxx|h|hpp|json|yaml|yml|md|txt|log|csv|proto|html|htm|css|js|ts|tsx|sh|bat|ps1|so|dll|exe|zip|tar|gz|png|jpe?g|gif|svg|pdf|pb2|go|java|rb)$`)
+	reHostnameLike = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*\.[A-Za-z]{2,10}$`)
+	// 工程标识符：字母/数字/下划线，允许点号与 * 通配的分段（如 SIGAMP_..._Transmissibility.2Hz、CFGActuatorRanges_v0.1、CTL_SENSOR_IF.*Dof）
+	reIdentifierLike = regexp.MustCompile(`^!?[A-Za-z_][A-Za-z0-9_]*([.*][A-Za-z0-9_]+)*$`)
+	reCamelHump      = regexp.MustCompile(`[A-Z][a-z]`)
 )
 
 // NewSecretRedactor 构建默认三级凭据脱敏扫描器。
@@ -187,26 +197,105 @@ func (r *SecretRedactor) RedactText(input string) (string, []Finding) {
 		})
 
 		// 3. Shannon 高熵字符串检测（H >= 4.2, len >= 20, 混合字符集, 排除 UUID/Git SHA/占位符/路径/代码符号）
-		updated = reCandidateToken.ReplaceAllStringFunc(updated, func(tok string) string {
-			if tok == RedactedPlaceholder || tok == RedactedHighEntropyPlaceholder {
-				return tok
-			}
-			if !r.isHighEntropySecret(tok) {
-				return tok
-			}
-			findings = append(findings, Finding{
-				RuleID:      "high_entropy",
-				MatchedMask: maskSnippet(tok),
-				LineOffset:  lineNo,
-				Severity:    "blocker",
-			})
-			return RedactedHighEntropyPlaceholder
-		})
+		urlSpans := reURLSpan.FindAllStringIndex(updated, -1)
+		updated = r.redactHighEntropyTokens(updated, urlSpans, lineNo, &findings)
 
 		lines[idx] = updated
 	}
 
 	return strings.Join(lines, "\n"), findings
+}
+
+// redactHighEntropyTokens 对单行文本做高熵 token 检测与脱敏；URL 字面量范围内的 token 直接跳过。
+func (r *SecretRedactor) redactHighEntropyTokens(line string, urlSpans [][]int, lineNo int, findings *[]Finding) string {
+	locs := reCandidateToken.FindAllStringIndex(line, -1)
+	if len(locs) == 0 {
+		return line
+	}
+	var b strings.Builder
+	last := 0
+	for _, loc := range locs {
+		start, end := loc[0], loc[1]
+		tok := line[start:end]
+		if tok == RedactedPlaceholder || tok == RedactedHighEntropyPlaceholder {
+			continue
+		}
+		if spanContains(urlSpans, start, end) {
+			continue
+		}
+		if !r.isHighEntropySecret(tok) || r.isBenignHighEntropyToken(tok) {
+			continue
+		}
+		*findings = append(*findings, Finding{
+			RuleID:      "high_entropy",
+			MatchedMask: maskSnippet(tok),
+			LineOffset:  lineNo,
+			Severity:    "blocker",
+		})
+		b.WriteString(line[last:start])
+		b.WriteString(RedactedHighEntropyPlaceholder)
+		last = end
+	}
+	if last == 0 {
+		return line
+	}
+	b.WriteString(line[last:])
+	return b.String()
+}
+
+func spanContains(spans [][]int, start, end int) bool {
+	for _, sp := range spans {
+		if start >= sp[0] && end <= sp[1] {
+			return true
+		}
+	}
+	return false
+}
+
+// isBenignHighEntropyToken 排除工程文档中常见的高熵非凭据形态（降低对代码/链接/文件名的误报）：
+//   - 非敏感键名的 key=value / key==value 赋值（如 GetTaskSubStatus=STATUS_MIN、objectName=SVC_...、job.m_controlMode==CTRL_MODE_AUTO）
+//   - 文件名（xlsx/xml/py/pb2.py、*.tar.gz 等）
+//   - 主机名（P_BUILDNODE-T67.corp.example.com）
+//   - 工程标识符：点号/通配分段引用（!objc.Method、SIGAMP_..._Transmissibility.2Hz、CFGActuatorRanges_v0.1）与 UPPER_SNAKE 常量（SIGDYN_DFT_...）
+//   - 多驼峰标识符（CtrlFinishM2EStateInfoPublish，≥3 个 [A-Z][a-z] 驼峰且无特殊符号；容忍 Markdown 粗体 `**` 包裹）
+func (r *SecretRedactor) isBenignHighEntropyToken(tok string) bool {
+	if m := reKeyValuePair.FindStringSubmatch(tok); len(m) >= 4 {
+		if !r.IsSensitiveKey(m[1]) {
+			return true
+		}
+	}
+	if reFileLike.MatchString(tok) || reHostnameLike.MatchString(tok) {
+		return true
+	}
+	trimmed := strings.Trim(tok, "*")
+	if isIdentifierLikeToken(trimmed) {
+		return true
+	}
+	if !hasSpecialSecretChar(trimmed) && len(reCamelHump.FindAllString(trimmed, -1)) >= 3 {
+		return true
+	}
+	return false
+}
+
+// isIdentifierLikeToken 判断是否为工程标识符形态（点号/通配分段路径、或含全大写分段的 UPPER_SNAKE 常量）。
+// 单一连续随机串（如 base64 凭据）不在此列。
+func isIdentifierLikeToken(tok string) bool {
+	if tok == "" || !reIdentifierLike.MatchString(tok) {
+		return false
+	}
+	if strings.ContainsAny(tok, ".*") {
+		return true
+	}
+	segs := strings.Split(tok, "_")
+	if len(segs) < 2 {
+		return false
+	}
+	for _, seg := range segs {
+		if len(seg) >= 2 && seg == strings.ToUpper(seg) && seg != strings.ToLower(seg) {
+			return true
+		}
+	}
+	return false
 }
 
 // ScanText 仅扫描返回命中结果（供 Verifier 调用）。

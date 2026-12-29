@@ -27,6 +27,8 @@ var (
 		"subsystem": true,
 		"service":   true,
 		"module":    true,
+		// 扩展提案（arch-system/standards/docs-as-code.md §2）：四级树功能组层
+		"group": true,
 	}
 	validDocKinds = map[string]bool{
 		"architecture": true,
@@ -34,6 +36,8 @@ var (
 		"runbook":      true,
 		"adr":          true,
 		"proposal":     true,
+		// 扩展提案：规范类治理文档（编程规范等）
+		"standard": true,
 	}
 	validStatuses = map[string]bool{
 		"draft":       true,
@@ -41,6 +45,8 @@ var (
 		"implemented": true,
 		"deprecated":  true,
 		"superseded":  true,
+		// 扩展提案：文档批量转换件初始态（已转换未精修，不得标 active）
+		"imported": true,
 	}
 
 	reCrossRepoRelLink = regexp.MustCompile(`\]\((?:\.\./)+?(?:svc-|arch-system|arch-subsys-)[^)]+\)`)
@@ -52,6 +58,8 @@ var (
 			"stateDiagram-v2", "stateDiagram",
 			"classDiagram", "erDiagram",
 			"C4Context", "C4Container",
+			// 文档批量转换可稳定产出的非架构类图（时序计划/数据曲线）
+			"gantt", "xychart-beta",
 		},
 		MaxMermaidNodes: 50,
 		MaxMermaidEdges: 100,
@@ -100,14 +108,18 @@ func (o LintOptions) effectiveModuleAgentsLimit() int {
 func LintMarkdownDoc(relPath, content string, _ LintOptions) []LintIssue {
 	var issues []LintIssue
 	fm, body, hasFM, err := Parse(content)
+	// 目录索引 README.md 允许不带 Frontmatter（骨架/导航页，不是规范正文）；带 Frontmatter 时仍按规范校验。
+	dirIndex := strings.EqualFold(path.Base(filepath.ToSlash(strings.TrimSpace(relPath))), "README.md")
 	if !hasFM {
-		issues = append(issues, LintIssue{
-			FilePath: relPath,
-			RuleID:   "frontmatter_missing",
-			Severity: SeverityError,
-			Line:     1,
-			Message:  "缺少 YAML Frontmatter 1.0 头部元数据",
-		})
+		if !dirIndex {
+			issues = append(issues, LintIssue{
+				FilePath: relPath,
+				RuleID:   "frontmatter_missing",
+				Severity: SeverityError,
+				Line:     1,
+				Message:  "缺少 YAML Frontmatter 1.0 头部元数据",
+			})
+		}
 	} else if err != nil {
 		issues = append(issues, LintIssue{
 			FilePath: relPath,
@@ -178,7 +190,7 @@ func validateFrontmatterFields(relPath string, fm *DocFrontmatter) []LintIssue {
 			FilePath: relPath,
 			RuleID:   "frontmatter_invalid_layer",
 			Severity: SeverityError,
-			Message:  fmt.Sprintf("必填字段 layer 非法（允许 system|subsystem|service|module），当前为 %q", fm.Layer),
+			Message:  fmt.Sprintf("必填字段 layer 非法（允许 system|subsystem|service|module|group），当前为 %q", fm.Layer),
 		})
 	}
 
@@ -206,7 +218,7 @@ func validateFrontmatterFields(relPath string, fm *DocFrontmatter) []LintIssue {
 			FilePath: relPath,
 			RuleID:   "frontmatter_invalid_doc_kind",
 			Severity: SeverityError,
-			Message:  fmt.Sprintf("必填字段 doc_kind 非法（允许 architecture|contract|runbook|adr|proposal），当前为 %q", fm.DocKind),
+			Message:  fmt.Sprintf("必填字段 doc_kind 非法（允许 architecture|contract|runbook|adr|proposal|standard），当前为 %q", fm.DocKind),
 		})
 	}
 
@@ -216,7 +228,7 @@ func validateFrontmatterFields(relPath string, fm *DocFrontmatter) []LintIssue {
 			FilePath: relPath,
 			RuleID:   "frontmatter_invalid_status",
 			Severity: SeverityError,
-			Message:  fmt.Sprintf("必填字段 status 非法（允许 draft|active|implemented|deprecated|superseded），当前为 %q", fm.Status),
+			Message:  fmt.Sprintf("必填字段 status 非法（允许 draft|imported|active|implemented|deprecated|superseded），当前为 %q", fm.Status),
 		})
 	}
 
@@ -290,6 +302,13 @@ func IsManagedDocPath(relPath string) bool {
 	}
 	if strings.HasPrefix(p, "docs/") || strings.HasPrefix(p, "architecture/") || strings.HasPrefix(p, "adr/") {
 		return true
+	}
+	// 四级树文档仓扩展目录（ADR-12）：功能组 / 工程规范 / 契约 / 子系统继承落位 / 产品登记 / 术语表 / 发版基线。
+	// templates/ 为标准模板（含占位 Frontmatter），不属于受管规范正文，故不纳入。
+	for _, prefix := range []string{"groups/", "standards/", "contracts/", "subsystems/", "products/", "glossary/", "releases/"} {
+		if strings.HasPrefix(p, prefix) {
+			return true
+		}
 	}
 	// Monorepo 子模块就近文档：modules/<mod>/docs/*.md
 	if strings.HasPrefix(p, "modules/") && strings.Contains(p, "/docs/") {
