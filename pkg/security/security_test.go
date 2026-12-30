@@ -119,6 +119,34 @@ func TestSecretRedactorEngineeringDocFalsePositives(t *testing.T) {
 		"backup_20261229.tar.gz",
 		"deploy-pkg-1.2.3.rpm",
 		"service.conf",
+		// P2 回归（复合下划线命名 / 全大写工位账号 / 前导点号属性路径 / 短驼峰工程函数）
+		"POMHLSD_GetLaserRealPower4adaptive",
+		"RME_SN_LA_MOT_X1_Trig2cmdCntFstWire",
+		"SPM_WSIF_IF_PHASE_E_DRIVER_EXPOSURE_ifDriver_ifCecSwitch_xNRef2",
+		"RME_LIR_LA_MOT_Y2_OCDetectStatus0x00",
+		"CWSDFSN@canpheds13790",
+		".t1EndEncValueOutOfRangeHappenLower",
+		"CFKrDeviationAbs=CFKr-defaultKrCalibrationFactor",
+		"Sim2_EIPLTSensor_ReadMiscData",
+		"1Lot-5Wafers-3Cycles-DualChuck",
+		"Lot12.Wafer3.Cycle4.Image5.Exposure66",
+		"S_Fiducial_NORMAL2_UV_3840",
+		".collision.aurNoWaferSuTop1.zLowerLimit",
+		// 评审补充的工程形态（首尾 & ~ / 缩写前缀 / 末尾类型大写 / 常规赋值与 Title_Case 复合名）
+		"&RAIPE_GetDarkSamplingData",
+		"IL_SAM_PSD_04.XMinusBackgroundVoltage~",
+		"C_LC_vro_middle_avg+Percentage_WP_high_threshold*Min",
+		"RHVTPMCE84SensorValue",
+		"H22VacuumArSensorValueT",
+		"Ar2H2ControlModeValue",
+		"FooASendRspBarBaz123",
+		"UpdateSystemConfiguration=ResultInfo",
+		"isPublic=1&subsystemRoot=93&functionModule=calibration_mode",
+		"System_Config_Manager_Build98",
+		"Wafer_Stage_Align_Sensor_012345",
+		"Task_Manager_Config_V2_Item01",
+		"GetTaskStatus=idle_wait_finish_state",
+		"TargetModule=motion_planner_service_v1",
 	}
 	for _, tok := range benign {
 		out, findings := redactor.RedactText(tok)
@@ -144,6 +172,23 @@ func TestSecretRedactorEngineeringDocFalsePositives(t *testing.T) {
 		"K9mP2xQ7vL4nR1wT6yZ3aB8cD5eF0gH=",
 		"aB3cD9eF+gH2iJ5kL8mN0pQ",
 		"K9mP2xQ7@vL4nR1wT6yZ3aB8c",
+		"xY7zA2bC4dE6fG8h9jK1lM3nO5pQ7rS9tU1vW3x",
+		"AbCdEfGhIjKlMnOpQrStUvWxYz0123456789",
+		"aB3cD9eFgH2iJ5kL8mN0pQrS7tU4vW1xY6z",
+		// 评审补充的高熵凭据绕过防线用例
+		"app_key=wJalreXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY",
+		"APP_wJalreXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY",
+		"KEY_a9z8x7c6v5b4n3m2k1j0h9g8",
+		"AbcDefGHIJKLMNOPQRSTUV1234",
+		"XyzQwrK7MDENGP8RFICY9EXAMPLEKEY",
+		"FooBar7XKQ9MNP2RTW8Z",
+		"123AbcDefGHIJKLMNOPQ",
+		"ADMIN@k9mp2xq7vl4nr1wt6yz3",
+		"MYSECRET@password123456789",
+		"SECRET_KEY@myprodpass12345",
+		"app_key=abcd123ef456gh7890123456",
+		"app_key=k9mP2xQ7vL4nR1wT6yZ3_ABC",
+		"app_key=Test1234_a9z8x7c6v5b4n3m2k1",
 	}
 	for _, line := range secrets {
 		_, findings := redactor.RedactText(line)
@@ -159,10 +204,11 @@ func TestSecretRedactorRandomSecretRecall(t *testing.T) {
 	rng := rand.New(rand.NewSource(42))
 
 	const (
-		samples    = 1000
-		alnumChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-		b64URL     = alnumChars + "_-"
-		b64Std     = alnumChars + "+"
+		samples     = 1000
+		alnumChars  = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+		lowerDigits = "abcdefghijklmnopqrstuvwxyz0123456789"
+		b64URL      = alnumChars + "_-"
+		b64Std      = alnumChars + "+"
 	)
 
 	randStr := func(alphabet string, n int) string {
@@ -181,6 +227,11 @@ func TestSecretRedactorRandomSecretRecall(t *testing.T) {
 		{"Alnum32", func() string { return randStr(alnumChars, 32) }, 0.01},
 		{"Base64URL32", func() string { return randStr(b64URL, 32) }, 0.01},
 		{"Base64Pad32", func() string { return randStr(b64Std, 30) + "==" }, 0.0},
+		{"KEY_Rand16", func() string { return "KEY_" + randStr(alnumChars, 16) }, 0.04},
+		{"KEY_Rand24", func() string { return "KEY_" + randStr(alnumChars, 24) }, 0.01},
+		{"KEY_Rand10_Rand10", func() string { return "KEY_" + randStr(alnumChars, 10) + "_" + randStr(alnumChars, 10) }, 0.015},
+		{"AppKey_Rand32", func() string { return "app_key=" + randStr(alnumChars, 32) }, 0.005},
+		{"UpperUserAtRandHost", func() string { return "ADMIN@" + randStr(lowerDigits, 20) }, 0.0},
 	}
 
 	for _, tc := range cases {

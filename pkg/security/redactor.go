@@ -50,6 +50,9 @@ var (
 	reFileLike      = regexp.MustCompile(`(?i)^[A-Za-z0-9_.\-*]+\.(xml|xlsx|xls|docx|doc|py|pyi|cc|cpp|cxx|h|hpp|json|yaml|yml|md|txt|log|csv|proto|html|htm|css|js|ts|tsx|sh|bat|ps1|so|dll|exe|zip|tar|gz|tgz|bz2|xz|rpm|deb|apk|jar|ini|conf|cfg|toml|sql|patch|diff|bak|png|jpe?g|gif|svg|pdf|pb2|go|java|rb)$`)
 	reHostnameLike  = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*\.[A-Za-z]{2,10}$`)
 	reUserAtHost    = regexp.MustCompile(`^[a-z_][a-z0-9_.-]{0,31}@[a-z0-9][a-z0-9_-]*(\.[a-z0-9_-]+)*$`)
+	reUpperUser     = regexp.MustCompile(`^[A-Z]{2,20}(_[A-Z]{1,12})?$`)
+	reHostSubLabel  = regexp.MustCompile(`^[a-z]{2,16}[0-9]{0,6}$`)
+	reHostNumLabel  = regexp.MustCompile(`^[0-9]{1,4}$`)
 	reQueryString   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.]*=[A-Za-z0-9_.%+-]*(&[A-Za-z_][A-Za-z0-9_.]*=[A-Za-z0-9_.%+-]*)+$`)
 	reKeyValuePair  = regexp.MustCompile(`^\$?([A-Za-z_][A-Za-z0-9_.$-]*)(==|=)([A-Za-z0-9_.-]+)$`)
 	reNumericUnit   = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?([a-z]{0,2}[A-Z][a-z]{0,3}|[a-z]{1,4}|[A-Z]{1,3})?$`)
@@ -262,9 +265,10 @@ func spanContains(spans [][]int, start, end int) bool {
 // 同时保持严格的敏感键名与语法边界，防止随机密钥/Base64/Token 借由白名单绕过：
 //   - 文件名（含 *.tar.gz 等通配写法，须在 Trim("*") 之前匹配）与主机名
 //   - 非敏感键名且参数值非高熵的查询串（如 isPublic=1&subsystemRoot=93&functionModule=136）
-//   - 非敏感键名且右值为工程词元/数值单位的赋值或比较（如 GetTaskSubStatus=STATUS_MIN、CFGOffsetAbs=CFG-defaultCalibrationFactor）
-//   - 终端/窗口标题 user@host（严格限定小写用户名与小写主机名，排除混合大小写含 @ 密码）
-//   - 点号/通配/下划线/连字符工程标识符（如 DB_OCC.VS_AXIS_CTRL_01.Settings.Em$、VS.A.B.C.PARAM_02#1B）
+//   - 非敏感键名且右值为工程词元/布尔字面量/数值单位的赋值或比较（如 GetTaskSubStatus=STATUS_MIN、CFKrDeviationAbs=CFKr-defaultKrCalibrationFactor）
+//   - 终端/窗口标题 user@host（小写用户名或全大写工位账号 + 结构化小写主机名，拒绝敏感词与随机数字混杂密码）
+//   - 首尾带引用/范围符号 & ~ 的工程标识符或表达式（如 &RAIPE_GetDarkSamplingData、IL_SAM_PSD_04.XMinusBackgroundVoltage~）
+//   - 点号/通配/下划线/连字符工程标识符（如 DB_OCC.VS_AXIS_CTRL_01.Settings.Em$、POMHLSD_GetLaserRealPower4adaptive）
 //   - 中缀工程表达式（如 R=R_calibration+0.088391m、C_AXIS_left_avg+Percentage_WP_high_threshold*Min；拒绝尾部 Base64 "=" 与敏感左值）
 //   - 独立结构化驼峰标识符（如 CtrlFinishM2EStateInfoPublish；容忍 Markdown 粗体 `**` 包裹）
 func (r *SecretRedactor) isBenignHighEntropyToken(tok string) bool {
@@ -289,7 +293,7 @@ func (r *SecretRedactor) isBenignHighEntropyToken(tok string) bool {
 			if r.isHighEntropySecret(v) {
 				return false
 			}
-			if len(v) >= 12 && !reNumericUnit.MatchString(v) && !isEngineeringCompoundSegment(v, false) {
+			if len(v) >= 12 && !isBooleanLiteral(v) && !reNumericUnit.MatchString(v) && !isEngineeringCompoundSegment(v, false) {
 				return false
 			}
 		}
@@ -302,7 +306,7 @@ func (r *SecretRedactor) isBenignHighEntropyToken(tok string) bool {
 		if r.IsSensitiveKey(k) {
 			return false
 		}
-		if reNumericUnit.MatchString(v) {
+		if isBooleanLiteral(v) || reNumericUnit.MatchString(v) {
 			return true
 		}
 		hasDot := strings.Contains(v, ".")
@@ -318,8 +322,15 @@ func (r *SecretRedactor) isBenignHighEntropyToken(tok string) bool {
 		return true
 	}
 
-	if reUserAtHost.MatchString(trimmed) {
+	if reUserAtHost.MatchString(trimmed) || r.isUpperUserAtHost(trimmed) {
 		return true
+	}
+	// 引用/范围残留的首尾 & ~（如 &RAIPE_GetDarkSamplingData、IL_SAM_PSD_04.XMinusBackgroundVoltage~）：
+	// 仅当去掉残留后的主体仍是完整工程标识符/表达式时才放行。
+	if edge := strings.Trim(trimmed, "&~"); edge != "" && edge != trimmed {
+		if isDottedEngineeringIdentifier(edge) || r.isEngineeringExpressionToken(edge) {
+			return true
+		}
 	}
 	if isDottedEngineeringIdentifier(trimmed) {
 		return true
@@ -333,8 +344,45 @@ func (r *SecretRedactor) isBenignHighEntropyToken(tok string) bool {
 	return false
 }
 
+// isUpperUserAtHost 判断全大写工位账号 + 结构化小写主机名（如 CWSDFSN@canpheds13790）。
+// 拒绝含敏感词（如 MYSECRET / password）或主机名中随机穿插数字的密码形态（如 ADMIN@k9mp2xq7vl4nr1wt6yz3）。
+func (r *SecretRedactor) isUpperUserAtHost(tok string) bool {
+	user, host, ok := strings.Cut(tok, "@")
+	if !ok || strings.Contains(host, "@") {
+		return false
+	}
+	if !reUpperUser.MatchString(user) || r.IsSensitiveKey(user) || r.IsSensitiveKey(host) {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) == 0 || len(labels) > 5 {
+		return false
+	}
+	for _, label := range labels {
+		if label == "" {
+			return false
+		}
+		subs := strings.Split(label, "-")
+		hasAlphaSub := false
+		for _, sub := range subs {
+			if reHostSubLabel.MatchString(sub) {
+				hasAlphaSub = true
+				continue
+			}
+			if hasAlphaSub && reHostNumLabel.MatchString(sub) {
+				continue
+			}
+			return false
+		}
+		if !hasAlphaSub {
+			return false
+		}
+	}
+	return true
+}
+
 // isEngineeringExpressionToken 判断 token 是否为以 = + ~ & * 连接的中缀工程表达式。
-// 拒绝尾部 Base64 padding "=" 与任何敏感键左值；每个操作数都必须是合法工程词元或数值带单位。
+// 拒绝尾部 Base64 padding "=" 与任何敏感键左值；每个操作数都必须是合法工程词元、布尔字面量或数值带单位。
 func (r *SecretRedactor) isEngineeringExpressionToken(tok string) bool {
 	if strings.HasSuffix(tok, "=") {
 		return false
@@ -366,7 +414,7 @@ func (r *SecretRedactor) isEngineeringExpressionToken(tok string) bool {
 		if p == "" {
 			continue
 		}
-		if reNumericUnit.MatchString(p) {
+		if isBooleanLiteral(p) || reNumericUnit.MatchString(p) {
 			continue
 		}
 		hasDot := strings.Contains(p, ".")
@@ -440,6 +488,40 @@ func isEngineeringCompoundSegment(seg string, allowDecorated bool) bool {
 	return true
 }
 
+// isBooleanLiteral 判断是否为工程配置中常见的布尔/空值/状态字面量。
+func isBooleanLiteral(s string) bool {
+	switch strings.ToLower(s) {
+	case "true", "false", "null", "nil", "none", "auto", "enable", "disable", "enabled", "disabled", "on", "off", "yes", "no", "default", "init":
+		return true
+	}
+	return false
+}
+
+// isCleanMonoCaseLexeme 判断全大写+数字或全小写+数字词元是否为合法工程词元，
+// 拒绝长随机穿插数字的密钥片段（如 a9z8x7c6v5b4n3m2k1j0h9g8、A8K9M2P4Q7R1T3V5W6X0Y2Z9）。
+func isCleanMonoCaseLexeme(seg string) bool {
+	if !reAllUpperNum.MatchString(seg) && !reAllLowerNum.MatchString(seg) {
+		return false
+	}
+	if len(seg) < 16 {
+		return true
+	}
+	digits, transitions := 0, 0
+	for i := 0; i < len(seg); i++ {
+		isDig := isASCIIDigit(seg[i])
+		if isDig {
+			digits++
+		}
+		if i > 0 && isDig != isASCIIDigit(seg[i-1]) {
+			transitions++
+		}
+	}
+	if digits == 0 {
+		return true
+	}
+	return transitions <= 2 || digits <= 3
+}
+
 // isEngineeringLexeme 判断单个不含分隔符的词元是否为工程词元。
 // 长词元（len >= 20）强制走独立严格判定，防止前缀+长随机串借 allowShort 绕过。
 func isEngineeringLexeme(seg string) bool {
@@ -447,18 +529,44 @@ func isEngineeringLexeme(seg string) bool {
 		return false
 	}
 	if len(seg) >= 20 {
-		return reAllUpperNum.MatchString(seg) ||
-			reAllLowerNum.MatchString(seg) ||
-			isStructuredCamelIdentifier(seg, false)
+		return isCleanMonoCaseLexeme(seg) || isStructuredCamelIdentifier(seg, false)
 	}
-	if reNumericUnit.MatchString(seg) || reAllUpperNum.MatchString(seg) || reAllLowerNum.MatchString(seg) {
+	if reNumericUnit.MatchString(seg) || isCleanMonoCaseLexeme(seg) {
 		return true
 	}
 	return isStructuredCamelIdentifier(seg, true)
 }
 
+func isASCIIVowel(b byte) bool {
+	switch b {
+	case 'a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U':
+		return true
+	}
+	return false
+}
+
+func hasVowelAndLowConsonants(s string) (hasVowel bool, maxCons int) {
+	cons := 0
+	for i := 0; i < len(s); i++ {
+		if isASCIIVowel(s[i]) {
+			hasVowel = true
+			cons = 0
+		} else {
+			cons++
+			if cons > maxCons {
+				maxCons = cons
+			}
+		}
+	}
+	return hasVowel, maxCons
+}
+
+func isHexByte(b byte) bool {
+	return isASCIIDigit(b) || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
 // isStructuredCamelIdentifier 严格识别 ASCII 字母数字的结构化驼峰/PascalCase 标识符，
-// 拒绝随机字母数字串中的单字符高频大小写交替与数字+小写混杂形态。
+// 拒绝随机字母数字串中的单字符高频大小写交替、多大写+单小写混合与低词覆盖率形态。
 func isStructuredCamelIdentifier(s string, allowShort bool) bool {
 	n := len(s)
 	if n == 0 {
@@ -476,9 +584,42 @@ func isStructuredCamelIdentifier(s string, allowShort bool) bool {
 		if n >= 3 && isASCIILower(s[0]) && allASCIIUpper(s[1:]) {
 			return true
 		}
+		// 短化学/模块前缀（如 CFKr、UVAr：2~5 位大写 + 1 位小写）
+		if n >= 3 && n <= 6 && isASCIIUpper(s[0]) && isASCIILower(s[n-1]) && allASCIIUpper(s[:n-1]) {
+			return true
+		}
+	} else if isASCIIDigit(s[0]) {
+		// 独立长标识符不允许以数字开头，拒绝 123AbcDefGHIJKLMNOPQ 等形态
+		return false
 	}
 
-	var i, realWords, wordChars, shortCaps, digits int
+	var (
+		i                 int
+		realWords         int
+		vowelWords        int
+		strongWords       int
+		wordChars         int
+		unitChars         int
+		acronymChars      int
+		acronymCount      int
+		shortCaps         int
+		digits            int
+		digitToLowerCount int
+	)
+
+	recordWord := func(word string, lowerPart string) {
+		realWords++
+		wordChars += len(word)
+		vWord, _ := hasVowelAndLowConsonants(word)
+		_, maxCons := hasVowelAndLowConsonants(lowerPart)
+		if vWord && maxCons <= 3 {
+			vowelWords++
+			if len(word) >= 4 {
+				strongWords++
+			}
+		}
+	}
+
 	for i < n {
 		ch := s[i]
 		switch {
@@ -489,12 +630,30 @@ func isStructuredCamelIdentifier(s string, allowShort bool) bool {
 			}
 			l := j - i
 			if i == 0 && l >= 2 {
-				realWords++
-				wordChars += l
+				recordWord(s[i:j], s[i:j])
 				i = j
+			} else if i == 0 && l == 1 && j < n {
+				// 匈牙利前缀 / 索引前缀：单小写字母后接大写（xNRef2、zLowerLimit）或 1~2 位数字+大写（t1End...）
+				if isASCIIUpper(s[j]) {
+					i = j
+				} else if isASCIIDigit(s[j]) {
+					k := j
+					for k < n && isASCIIDigit(s[k]) {
+						k++
+					}
+					if k-j <= 2 && k < n && isASCIIUpper(s[k]) {
+						digits += k - j
+						i = k
+					} else {
+						return false
+					}
+				} else {
+					return false
+				}
 			} else {
 				return false
 			}
+
 		case isASCIIUpper(ch):
 			j := i
 			for j < n && isASCIIUpper(s[j]) {
@@ -509,36 +668,53 @@ func isStructuredCamelIdentifier(s string, allowShort bool) bool {
 			if u == 1 {
 				switch {
 				case l >= 2:
-					realWords++
-					wordChars += 1 + l
+					recordWord(s[i:k], s[j:k])
 					i = k
 				case l == 1:
 					shortCaps++
-					if shortCaps > 1 {
+					if shortCaps > 2 {
 						return false
 					}
 					i = k
 				case i+2 < n && isASCIIDigit(s[i+1]) && isASCIIUpper(s[i+2]):
 					digits++
 					i += 3
-				case allowShort && i+1 == n:
-					i++
+				case j == n:
+					// 允许独立长标识符或短段末尾带单大写类型后缀（如 ...SensorValueT）
+					i = j
 				default:
 					return false
 				}
 			} else {
 				switch {
 				case l >= 2:
-					realWords++
-					wordChars += 1 + l
+					// 多大写+小写词（如 EIPLTSensor、XMinus）：前 u-1 位为缩写前缀，后 1+l 位为词
+					acronymCount++
+					acronymChars += u - 1
+					recordWord(s[j-1:k], s[j:k])
 					i = k
 				case l == 1:
 					return false
 				default:
+					acronymCount++
+					acronymChars += u
 					i = j
 				}
 			}
+
 		case isASCIIDigit(ch):
+			// 十六进制字面量（如 OCDetectStatus0x00）：仅在非起始位置识别 0x[0-9a-fA-F]{1,8}
+			if i > 0 && ch == '0' && i+2 < n && (s[i+1] == 'x' || s[i+1] == 'X') && isHexByte(s[i+2]) {
+				k := i + 2
+				for k < n && isHexByte(s[k]) && k-(i+2) < 8 {
+					k++
+				}
+				if k == n || isASCIIUpper(s[k]) {
+					unitChars += k - i
+					i = k
+					continue
+				}
+			}
 			j := i
 			for j < n && isASCIIDigit(s[j]) {
 				j++
@@ -557,6 +733,7 @@ func isStructuredCamelIdentifier(s string, allowShort bool) bool {
 				if strings.HasPrefix(s[i:], unit) {
 					endU := i + len(unit)
 					if endU == n || isASCIIUpper(s[endU]) || isASCIIDigit(s[endU]) {
+						unitChars += d + len(unit)
 						i = endU
 						matchedUnit = true
 						break
@@ -566,17 +743,61 @@ func isStructuredCamelIdentifier(s string, allowShort bool) bool {
 			if matchedUnit {
 				continue
 			}
-			if !isASCIIUpper(s[i]) {
-				return false
+			if isASCIIUpper(s[i]) {
+				continue
 			}
+			// 工程命名中的"数字+小写词"连接（如 Power4adaptive、Trig2cmdCntFstWire）：
+			// 仅允许 1~2 位数字后接长度 ≥3 的小写词，且整词最多出现 1 次，之后须为结尾或大写字母。
+			if isASCIILower(s[i]) && d <= 2 && digitToLowerCount == 0 && i > d {
+				k := i
+				for k < n && isASCIILower(s[k]) {
+					k++
+				}
+				wl := k - i
+				if wl >= 3 && (k == n || isASCIIUpper(s[k])) {
+					v, maxCons := hasVowelAndLowConsonants(s[i:k])
+					if (wl >= 4 && v && maxCons <= 3) || (wl == 3 && (v || allowShort)) {
+						digitToLowerCount++
+						recordWord(s[i:k], s[i:k])
+						i = k
+						continue
+					}
+				}
+			}
+			return false
 		}
 	}
 
+	effectiveChars := wordChars + unitChars
 	if allowShort {
-		return (realWords >= 1 && n <= 18 && digits <= 4) ||
-			(realWords >= 2 && digits <= 3 && wordChars*100 >= n*60)
+		if shortCaps == 2 && (realWords < 3 || vowelWords < 2) {
+			return false
+		}
+		if n <= 8 {
+			return realWords >= 1 && digits <= 2 && (vowelWords >= 1 || effectiveChars*100 >= n*60)
+		}
+		// 9..19 字符分段：须具备真实含元音词与明确词覆盖率（允许单段缩写前缀如 EIPLTSensor、AccPSD100Hz）
+		if digits > 3 || vowelWords < 1 {
+			return false
+		}
+		if (realWords >= 2 || strongWords >= 1 || unitChars > 0) && effectiveChars*100 >= n*55 {
+			return true
+		}
+		return strongWords >= 1 && acronymCount == 1 && acronymChars <= 6 &&
+			effectiveChars*100 >= n*45 && (effectiveChars+acronymChars)*100 >= n*85
 	}
-	return realWords >= 3 && digits <= 3 && wordChars*100 >= n*65
+
+	// 独立长标识符 / 长分段（len >= 20）
+	if shortCaps == 2 && (realWords < 4 || vowelWords < 3 || wordChars*100 < n*70) {
+		return false
+	}
+	if realWords >= 3 && vowelWords >= 2 && digits <= 3 && effectiveChars*100 >= n*65 {
+		return true
+	}
+	// 缩写前缀 + 两个以上强英文词（如 RHVTPMCE84SensorValue）：严格限制缩写数量/长度并要求 ≥50% 真实词覆盖
+	return realWords >= 2 && strongWords >= 2 && digits <= 3 && shortCaps == 0 &&
+		acronymCount == 1 && acronymChars <= 10 &&
+		effectiveChars*100 >= n*50 && (effectiveChars+acronymChars)*100 >= n*80
 }
 
 func splitNonEmpty(s string, sep func(rune) bool) []string {

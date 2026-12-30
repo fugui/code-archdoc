@@ -212,6 +212,23 @@ func TestSecretHighEntropyFalsePositivesExcluded(t *testing.T) {
 		"SIG_AXIS_01.XMinusPos~SIG_AXIS_08.XPlusPos",
 		"IS_ZONE_CTL.AxisRange.Z1..Z100",
 		"DEMO-PKG_V100R001C00B*.DC.SUBSYS.SDK.tgz",
+		"POMHLSD_GetLaserRealPower4adaptive",
+		"RME_SN_LA_MOT_X1_Trig2cmdCntFstWire",
+		"SPM_WSIF_IF_PHASE_E_DRIVER_EXPOSURE_ifDriver_ifCecSwitch_xNRef2",
+		"RME_LIR_LA_MOT_Y2_OCDetectStatus0x00",
+		"CWSDFSN@canpheds13790",
+		".t1EndEncValueOutOfRangeHappenLower",
+		"CFKrDeviationAbs=CFKr-defaultKrCalibrationFactor",
+		"Sim2_EIPLTSensor_ReadMiscData",
+		"1Lot-5Wafers-3Cycles-DualChuck",
+		"Lot12.Wafer3.Cycle4.Image5.Exposure66",
+		"S_Fiducial_NORMAL2_UV_3840",
+		".collision.aurNoWaferSuTop1.zLowerLimit",
+		"UpdateSystemConfiguration=ResultInfo",
+		"System_Config_Manager_Build98",
+		"&RAIPE_GetDarkSamplingData",
+		"IL_SAM_PSD_04.XMinusBackgroundVoltage~",
+		"RHVTPMCE84SensorValue",
 	}
 	for _, line := range safe {
 		issues := lintOne(t, "docs/safe.md", "# ok\n\n"+line+"\n")
@@ -235,6 +252,12 @@ func TestSecretHighEntropyFalsePositivesExcluded(t *testing.T) {
 		"SG.xY7zA2bC4dE6fG8h9jK1lM.3nO5pQ7rS9tU1vW3x",
 		"K9mP2xQ7vL4nR1wT6yZ3aB8cD5eF0gH=",
 		"K9mP2xQ7@vL4nR1wT6yZ3aB8c",
+		"app_key=wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY",
+		"xY7zA2bC4dE6fG8h9jK1lM3nO5pQ7rS9tU1vW3x",
+		"app_key=wJalreXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY",
+		"AbcDefGHIJKLMNOPQRSTUV1234",
+		"ADMIN@k9mp2xq7vl4nr1wt6yz3",
+		"MYSECRET@password123456789",
 	}
 	for _, line := range danger {
 		issues := lintOne(t, "docs/danger.md", "# x\n\n"+line+"\n")
