@@ -1,6 +1,7 @@
 package opencode
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net"
@@ -34,6 +35,7 @@ type ManagedServer struct {
 	opts         ServerOptions
 	client       *ServeClient
 	cmd          *exec.Cmd
+	exitCh       chan struct{}
 	tempRoot     string
 	password     string
 	port         int
@@ -79,6 +81,7 @@ func ResolveBinary(configured string) (string, error) {
 	home, _ := os.UserHomeDir()
 	candidates := []string{
 		filepath.Join(home, ".opencode", "bin", "opencode"),
+		filepath.Join(home, ".local", "bin", "opencode"),
 		filepath.Join(home, ".npm-global", "bin", "opencode"),
 		"/usr/local/bin/opencode",
 	}
@@ -271,8 +274,10 @@ func (m *ManagedServer) startProcessLocked(ctx context.Context) error {
 		return err
 	}
 
+	stderrBuf := newCappedBuffer(4096)
 	cmd := exec.Command(bin, "serve", "--hostname", m.opts.Hostname, "--port", strconv.Itoa(port))
 	cmd.Dir = tempRoot
+	cmd.Stderr = stderrBuf
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
@@ -282,7 +287,6 @@ func (m *ManagedServer) startProcessLocked(ctx context.Context) error {
 		"XDG_CACHE_HOME=" + xdgCache,
 		"XDG_STATE_HOME=" + xdgState,
 		"OPENCODE_CONFIG=" + cfgPath,
-		"OPENCODE_CONFIG_DIR=" + ocCfgDir,
 		"OPENCODE_SERVER_PASSWORD=" + pass,
 		"OPENCODE_DISABLE_AUTOUPDATE=true",
 		"CI=true",
@@ -298,6 +302,12 @@ func (m *ManagedServer) startProcessLocked(ctx context.Context) error {
 		return fmt.Errorf("启动 opencode serve 失败: %w", err)
 	}
 
+	exit := &managedExit{ch: make(chan struct{})}
+	go func() {
+		exit.err = cmd.Wait()
+		close(exit.ch)
+	}()
+
 	gen := m.instanceGen.Add(1)
 	baseURL := fmt.Sprintf("http://%s:%d", m.opts.Hostname, port)
 	cli := NewServeClient(ClientConfig{
@@ -306,24 +316,79 @@ func (m *ManagedServer) startProcessLocked(ctx context.Context) error {
 		InstanceGen: gen,
 	})
 
-	// 等待就绪（最多 10 秒）
-	readyDeadline := time.Now().Add(10 * time.Second)
+	// 等待就绪（最多 10 秒），同时监听子进程早退并保留最后探活失败原因
+	readyTimer := time.NewTimer(10 * time.Second)
+	defer readyTimer.Stop()
+	ticker := time.NewTicker(150 * time.Millisecond)
+	defer ticker.Stop()
+
+	var lastReason string
+	var exitedEarly bool
 	ready := false
-	for time.Now().Before(readyDeadline) {
-		if ctx.Err() != nil {
-			break
+
+	checkOnce := func() bool {
+		st := cli.HealthCheck(ctx)
+		if st.Available {
+			return true
 		}
-		if cli.HealthCheck(ctx).Available {
-			ready = true
-			break
+		if strings.TrimSpace(st.Reason) != "" {
+			lastReason = strings.TrimSpace(st.Reason)
 		}
-		time.Sleep(150 * time.Millisecond)
+		return false
+	}
+
+	if checkOnce() {
+		ready = true
+	}
+waitLoop:
+	for !ready {
+		select {
+		case <-exit.ch:
+			exitedEarly = true
+			break waitLoop
+		case <-ctx.Done():
+			if lastReason == "" {
+				lastReason = fmt.Sprintf("上下文已取消: %v", ctx.Err())
+			}
+			break waitLoop
+		case <-readyTimer.C:
+			break waitLoop
+		case <-ticker.C:
+			if checkOnce() {
+				ready = true
+			}
+		}
 	}
 	if !ready {
 		cli.Close()
-		killProcessGroup(cmd, m.opts.RestartGraceTimeout)
+		if !exitedEarly {
+			killProcessGroup(cmd, exit.ch, m.opts.RestartGraceTimeout)
+		}
 		_ = os.RemoveAll(tempRoot)
-		err := fmt.Errorf("%w: opencode serve 启动就绪探测超时", agent.ErrRunnerUnavailable)
+		stderrSnippet := strings.TrimSpace(stderrBuf.String())
+		var err error
+		if exitedEarly {
+			parts := []string{"opencode serve 启动后提前退出"}
+			if exit.err != nil {
+				parts = append(parts, fmt.Sprintf("exit=%v", exit.err))
+			}
+			if lastReason != "" {
+				parts = append(parts, fmt.Sprintf("最后探活失败: %s", lastReason))
+			}
+			if stderrSnippet != "" {
+				parts = append(parts, fmt.Sprintf("stderr: %s", stderrSnippet))
+			}
+			err = fmt.Errorf("%w: %s", agent.ErrRunnerUnavailable, strings.Join(parts, "; "))
+		} else {
+			parts := []string{"opencode serve 启动就绪探测超时"}
+			if lastReason != "" {
+				parts = append(parts, fmt.Sprintf("最后探活失败: %s", lastReason))
+			}
+			if stderrSnippet != "" {
+				parts = append(parts, fmt.Sprintf("stderr: %s", stderrSnippet))
+			}
+			err = fmt.Errorf("%w: %s", agent.ErrRunnerUnavailable, strings.Join(parts, "; "))
+		}
 		m.mu.Lock()
 		m.lastStartErr = err.Error()
 		m.mu.Unlock()
@@ -332,6 +397,7 @@ func (m *ManagedServer) startProcessLocked(ctx context.Context) error {
 
 	m.mu.Lock()
 	m.cmd = cmd
+	m.exitCh = exit.ch
 	m.client = cli
 	m.tempRoot = tempRoot
 	m.password = pass
@@ -339,9 +405,9 @@ func (m *ManagedServer) startProcessLocked(ctx context.Context) error {
 	m.lastStartErr = ""
 	m.mu.Unlock()
 
-	// 监控子进程意外退出
-	go func(watched *exec.Cmd, watchedGen int64) {
-		_ = watched.Wait()
+	// 监控子进程意外退出（复用唯一 exit.ch，避免重复调用 cmd.Wait）
+	go func(watchedCh <-chan struct{}, watchedGen int64) {
+		<-watchedCh
 		m.mu.RLock()
 		isClosed := m.closed
 		isRestarting := m.restarting
@@ -350,7 +416,7 @@ func (m *ManagedServer) startProcessLocked(ctx context.Context) error {
 		if !isClosed && !isRestarting && curGen == watchedGen {
 			_ = m.startProcessLocked(context.Background())
 		}
-	}(cmd, gen)
+	}(exit.ch, gen)
 
 	return nil
 }
@@ -358,10 +424,12 @@ func (m *ManagedServer) startProcessLocked(ctx context.Context) error {
 func (m *ManagedServer) stopCurrentProcess() {
 	m.mu.Lock()
 	cmd := m.cmd
+	exitCh := m.exitCh
 	cli := m.client
 	tempRoot := m.tempRoot
 	grace := m.opts.RestartGraceTimeout
 	m.cmd = nil
+	m.exitCh = nil
 	m.client = nil
 	m.tempRoot = ""
 	m.mu.Unlock()
@@ -370,7 +438,7 @@ func (m *ManagedServer) stopCurrentProcess() {
 		cli.Close()
 	}
 	if cmd != nil {
-		killProcessGroup(cmd, grace)
+		killProcessGroup(cmd, exitCh, grace)
 	}
 	if tempRoot != "" {
 		_ = os.RemoveAll(tempRoot)
@@ -401,23 +469,60 @@ func (m *ManagedServer) healthWatchLoop() {
 	}
 }
 
-func killProcessGroup(cmd *exec.Cmd, grace time.Duration) {
+type managedExit struct {
+	ch  chan struct{}
+	err error
+}
+
+type cappedBuffer struct {
+	mu  sync.Mutex
+	max int
+	buf bytes.Buffer
+}
+
+func newCappedBuffer(max int) *cappedBuffer {
+	return &cappedBuffer{max: max}
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	remain := b.max - b.buf.Len()
+	if remain > 0 {
+		if len(p) > remain {
+			_, _ = b.buf.Write(p[:remain])
+		} else {
+			_, _ = b.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (b *cappedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func killProcessGroup(cmd *exec.Cmd, exitCh <-chan struct{}, grace time.Duration) {
 	if cmd == nil || cmd.Process == nil {
 		return
 	}
 	pid := cmd.Process.Pid
 	_ = syscall.Kill(-pid, syscall.SIGTERM)
 
-	done := make(chan struct{})
-	go func() {
-		_, _ = cmd.Process.Wait()
-		close(done)
-	}()
+	if exitCh == nil {
+		return
+	}
 	select {
-	case <-done:
+	case <-exitCh:
 		return
 	case <-time.After(grace):
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		select {
+		case <-exitCh:
+		case <-time.After(2 * time.Second):
+		}
 	}
 }
 

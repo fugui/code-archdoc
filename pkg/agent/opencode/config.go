@@ -89,36 +89,38 @@ func BuildServeConfigJSON(providers []ProviderBridgeConfig, allowedRefDirs []str
 				modelsMap[m] = map[string]any{"name": m}
 			}
 		}
-		opts := map[string]any{
+		settings := map[string]any{
 			"baseURL": strings.TrimSpace(p.BaseURL),
 		}
 		if strings.TrimSpace(p.APIKey) != "" {
-			opts["apiKey"] = p.APIKey
+			settings["apiKey"] = p.APIKey
+		}
+		entry := map[string]any{
+			"package":  "aisdk:@ai-sdk/openai-compatible",
+			"name":     pid,
+			"settings": settings,
+			"models":   modelsMap,
 		}
 		if strings.TrimSpace(p.UserAgent) != "" {
-			opts["headers"] = map[string]string{"User-Agent": strings.TrimSpace(p.UserAgent)}
+			entry["headers"] = map[string]string{"User-Agent": strings.TrimSpace(p.UserAgent)}
 		}
-		providerMap[pid] = map[string]any{
-			"npm":     "@ai-sdk/openai-compatible",
-			"name":    pid,
-			"options": opts,
-			"models":  modelsMap,
-		}
+		providerMap[pid] = entry
 	}
 
 	cfg := map[string]any{
 		"$schema":       "https://opencode.ai/config.json",
 		"default_agent": agent.ReadonlyAgentName,
-		"agent": map[string]any{
+		"agents": map[string]any{
 			agent.ReadonlyAgentName: map[string]any{
 				"description": "Code-Archdoc 受控只读文档反推与精修 Agent",
+				"mode":        "primary",
 				"permissions": perms,
 			},
 		},
 		"permissions": perms,
 	}
 	if len(providerMap) > 0 {
-		cfg["provider"] = providerMap
+		cfg["providers"] = providerMap
 	}
 	return json.MarshalIndent(cfg, "", "  ")
 }

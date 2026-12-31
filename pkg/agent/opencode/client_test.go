@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,10 +19,13 @@ import (
 	"code-archdoc/pkg/agent/opencode"
 )
 
-// fakeOpenCodeServer 模拟 opencode serve v2.4.1+ 的 HTTP + BasicAuth + /api/event SSE 协议。
+// fakeOpenCodeServer 模拟 opencode serve v2.6.7（默认）或 v2.4.1（legacy=true）的 HTTP + BasicAuth + /api/event SSE 协议。
 type fakeOpenCodeServer struct {
 	mu             sync.Mutex
 	password       string
+	legacy         bool
+	pageSize       int
+	lastMsgQueries []string
 	sessions       map[string]fakeSession
 	messages       map[string][]fakeMessage
 	sseClients     map[chan string]struct{}
@@ -29,6 +34,7 @@ type fakeOpenCodeServer struct {
 	onPrompt       func(sessionID, promptMsgID, text string, emit func(eventType string, payload map[string]any))
 	promptSeq      atomic.Int64
 	sessionSeq     atomic.Int64
+	eventSeq       atomic.Int64
 }
 
 type fakeSession struct {
@@ -38,16 +44,23 @@ type fakeSession struct {
 }
 
 type fakeMessage struct {
-	ID       string `json:"id"`
-	Role     string `json:"role"`
-	ParentID string `json:"parentID,omitempty"`
-	Text     string `json:"text"`
+	ID       string
+	Role     string // user | assistant | idle
+	ParentID string
+	Text     string
+	Created  float64
 }
 
 func newFakeOpenCodeServer(t *testing.T, password string) (*httptest.Server, *fakeOpenCodeServer) {
 	t.Helper()
+	return newFakeOpenCodeServerWithMode(t, password, false)
+}
+
+func newFakeOpenCodeServerWithMode(t *testing.T, password string, legacy bool) (*httptest.Server, *fakeOpenCodeServer) {
+	t.Helper()
 	f := &fakeOpenCodeServer{
 		password:       password,
+		legacy:         legacy,
 		sessions:       make(map[string]fakeSession),
 		messages:       make(map[string][]fakeMessage),
 		sseClients:     make(map[chan string]struct{}),
@@ -69,13 +82,26 @@ func newFakeOpenCodeServer(t *testing.T, password string) (*httptest.Server, *fa
 		if !checkAuth(w, r) {
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"version": "2.4.1", "status": "ok"})
+		ver := "2.6.7"
+		if f.legacy {
+			ver = "2.4.1"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"version": ver, "status": "ok"})
 	})
 	mux.HandleFunc("/api/agent", func(w http.ResponseWriter, r *http.Request) {
 		if !checkAuth(w, r) {
 			return
 		}
-		_ = json.NewEncoder(w).Encode([]map[string]any{{"name": "archdoc-readonly-docgen"}})
+		if f.legacy {
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"name": "archdoc-readonly-docgen"}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"location": map[string]any{"directory": "/tmp"},
+			"data": []map[string]any{
+				{"id": "archdoc-readonly-docgen", "name": "archdoc-readonly-docgen"},
+			},
+		})
 	})
 	mux.HandleFunc("/api/event", func(w http.ResponseWriter, r *http.Request) {
 		if !checkAuth(w, r) {
@@ -86,8 +112,7 @@ func newFakeOpenCodeServer(t *testing.T, password string) (*httptest.Server, *fa
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-		// 先注册 SSE 订阅者再返回 200/connected，避免客户端收到 headers 后立即 /prompt 产生事件丢失竞态
-		ch := make(chan string, 64)
+		ch := make(chan string, 128)
 		f.mu.Lock()
 		f.sseClients[ch] = struct{}{}
 		f.mu.Unlock()
@@ -99,7 +124,11 @@ func newFakeOpenCodeServer(t *testing.T, password string) (*httptest.Server, *fa
 
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
-		fmt.Fprintf(w, "event: connected\ndata: {\"ok\":true}\n\n")
+		if f.legacy {
+			fmt.Fprintf(w, "event: connected\ndata: {\"ok\":true}\n\n")
+		} else {
+			fmt.Fprintf(w, "data: {\"id\":\"evt_conn\",\"type\":\"server.connected\",\"data\":{\"stream\":\"s1\"}}\n\n")
+		}
 		flusher.Flush()
 
 		for {
@@ -130,14 +159,19 @@ func newFakeOpenCodeServer(t *testing.T, password string) (*httptest.Server, *fa
 			} `json:"model"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		id := fmt.Sprintf("sess-%d", f.sessionSeq.Add(1))
+		id := fmt.Sprintf("ses_%d", f.sessionSeq.Add(1))
 		f.mu.Lock()
 		f.sessions[id] = fakeSession{ID: id, Directory: req.Location.Directory, ModelID: req.Model.ID}
 		f.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		payload := map[string]any{
 			"id":       id,
 			"location": map[string]string{"directory": req.Location.Directory},
-		})
+		}
+		if f.legacy {
+			_ = json.NewEncoder(w).Encode(payload)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": payload})
 	})
 	mux.HandleFunc("/api/session/", func(w http.ResponseWriter, r *http.Request) {
 		if !checkAuth(w, r) {
@@ -179,23 +213,119 @@ func newFakeOpenCodeServer(t *testing.T, password string) (*httptest.Server, *fa
 			f.mu.Lock()
 			f.interrupted[sid]++
 			f.mu.Unlock()
-			f.broadcast("session.execution.interrupted", map[string]any{"sessionID": sid})
+			if f.legacy {
+				f.broadcast("session.execution.interrupted", map[string]any{"sessionID": sid})
+			} else {
+				f.broadcast("session.execution.interrupted", map[string]any{"sessionID": sid, "reason": "user"})
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"interrupted": true})
 		case "message":
 			f.mu.Lock()
-			msgs := append([]fakeMessage(nil), f.messages[sid]...)
+			f.lastMsgQueries = append(f.lastMsgQueries, r.URL.RawQuery)
+			src := append([]fakeMessage(nil), f.messages[sid]...)
+			pageSize := f.pageSize
 			f.mu.Unlock()
-			_ = json.NewEncoder(w).Encode(msgs)
+
+			if f.legacy {
+				out := make([]map[string]any, 0, len(src))
+				for _, m := range src {
+					item := map[string]any{
+						"id":   m.ID,
+						"role": m.Role,
+						"text": m.Text,
+					}
+					if m.ParentID != "" {
+						item["parentID"] = m.ParentID
+					}
+					out = append(out, item)
+				}
+				_ = json.NewEncoder(w).Encode(out)
+				return
+			}
+
+			// v2.6.7: 携带 cursor 时禁止同时传 order
+			q := r.URL.Query()
+			cursor := q.Get("cursor")
+			if cursor != "" && q.Get("order") != "" {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "Do not combine cursor with order"})
+				return
+			}
+			// 构造降序列表（最新在索引 0），无 parentID / role 字段
+			desc := make([]map[string]any, 0, len(src))
+			for i := len(src) - 1; i >= 0; i-- {
+				m := src[i]
+				if m.Role == "user" {
+					desc = append(desc, map[string]any{
+						"id":   m.ID,
+						"type": "user",
+						"text": m.Text,
+						"time": map[string]any{"created": m.Created},
+					})
+				} else if m.Role == "assistant" {
+					desc = append(desc, map[string]any{
+						"id":      m.ID,
+						"type":    "assistant",
+						"content": []map[string]any{{"type": "text", "text": m.Text}},
+						"time":    map[string]any{"created": m.Created},
+					})
+				} else {
+					desc = append(desc, map[string]any{
+						"id":      m.ID,
+						"type":    m.Role,
+						"outcome": "succeeded",
+						"time":    map[string]any{"created": m.Created},
+					})
+				}
+			}
+
+			start := 0
+			if cursor != "" {
+				_, _ = fmt.Sscanf(cursor, "offset:%d", &start)
+			}
+			end := len(desc)
+			var nextCursor any = nil
+			if pageSize > 0 && start+pageSize < len(desc) {
+				end = start + pageSize
+				nextCursor = fmt.Sprintf("offset:%d", end)
+			}
+			if start > len(desc) {
+				start = len(desc)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": desc[start:end],
+				"cursor": map[string]any{
+					"previous": nil,
+					"next":     nextCursor,
+				},
+			})
 		case "prompt":
 			var req struct {
 				Text string `json:"text"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&req)
-			msgID := fmt.Sprintf("msg-%d", f.promptSeq.Add(1))
+			msgID := fmt.Sprintf("msg_%d", f.promptSeq.Add(1))
 			f.mu.Lock()
-			f.messages[sid] = append(f.messages[sid], fakeMessage{ID: msgID, Role: "user", Text: req.Text})
+			f.messages[sid] = append(f.messages[sid], fakeMessage{
+				ID:      msgID,
+				Role:    "user",
+				Text:    req.Text,
+				Created: float64(time.Now().UnixMilli()),
+			})
 			f.mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": msgID, "messageID": msgID})
+			if f.legacy {
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": msgID, "messageID": msgID})
+			} else {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"data": map[string]any{
+						"id":        msgID,
+						"sessionID": sid,
+						"type":      "user",
+						"payload":   map[string]any{"text": req.Text},
+						"delivery":  "steer",
+					},
+				})
+			}
 
 			if f.onPrompt != nil {
 				go f.onPrompt(sid, msgID, req.Text, f.broadcast)
@@ -210,13 +340,25 @@ func newFakeOpenCodeServer(t *testing.T, password string) (*httptest.Server, *fa
 	return srv, f
 }
 
-func (f *fakeOpenCodeServer) broadcast(eventType string, payload map[string]any) {
-	if payload == nil {
-		payload = map[string]any{}
+func (f *fakeOpenCodeServer) broadcast(eventType string, data map[string]any) {
+	if data == nil {
+		data = map[string]any{}
 	}
-	payload["type"] = eventType
-	raw, _ := json.Marshal(payload)
-	frame := fmt.Sprintf("event: %s\ndata: %s\n\n", eventType, string(raw))
+	var frame string
+	if f.legacy {
+		data["type"] = eventType
+		raw, _ := json.Marshal(data)
+		frame = fmt.Sprintf("event: %s\ndata: %s\n\n", eventType, string(raw))
+	} else {
+		envelope := map[string]any{
+			"id":      fmt.Sprintf("evt_%d", f.eventSeq.Add(1)),
+			"created": float64(time.Now().UnixMilli()),
+			"type":    eventType,
+			"data":    data,
+		}
+		raw, _ := json.Marshal(envelope)
+		frame = fmt.Sprintf("data: %s\n\n", string(raw))
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for ch := range f.sseClients {
@@ -230,12 +372,21 @@ func (f *fakeOpenCodeServer) broadcast(eventType string, payload map[string]any)
 func (f *fakeOpenCodeServer) appendAssistantMessage(sessionID, parentPromptMsgID, text string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	now := float64(time.Now().UnixMilli())
 	f.messages[sessionID] = append(f.messages[sessionID], fakeMessage{
-		ID:       fmt.Sprintf("asst-%d", f.promptSeq.Add(1)),
+		ID:       fmt.Sprintf("asst_%d", f.promptSeq.Add(1)),
 		Role:     "assistant",
 		ParentID: parentPromptMsgID,
 		Text:     text,
+		Created:  now,
 	})
+	if !f.legacy {
+		f.messages[sessionID] = append(f.messages[sessionID], fakeMessage{
+			ID:      fmt.Sprintf("idle_%d", f.promptSeq.Add(1)),
+			Role:    "idle",
+			Created: now + 1,
+		})
+	}
 }
 
 func TestOpenCodeServeClient_PerSlotGenerationAndModelSwitchAndReconciliation(t *testing.T) {
@@ -250,15 +401,41 @@ func TestOpenCodeServeClient_PerSlotGenerationAndModelSwitchAndReconciliation(t 
 			slotID = "slot_b"
 			md = "并发模型详细说明正文，包含锁粒度分析。"
 		}
-		emit("session.step.completed", map[string]any{
-			"sessionID": sid,
-			"stepID":    fmt.Sprintf("step-%d", n),
-			"usage":     map[string]any{"input": 100, "cache_read": 40, "output": 50},
-			"toolCalls": 2,
+		// 模拟 v2.6.7 工具调用与步骤事件序列
+		for i := 1; i <= 2; i++ {
+			callID := fmt.Sprintf("call_%d_%d", n, i)
+			emit("session.tool.input.started", map[string]any{
+				"sessionID":          sid,
+				"assistantMessageID": fmt.Sprintf("asst_step_%d", n),
+				"id":                 callID,
+				"name":               "read",
+			})
+			emit("session.tool.called", map[string]any{
+				"sessionID":          sid,
+				"assistantMessageID": fmt.Sprintf("asst_step_%d", n),
+				"id":                 callID,
+				"executed":           true,
+			})
+		}
+		emit("session.step.ended", map[string]any{
+			"sessionID":          sid,
+			"assistantMessageID": fmt.Sprintf("asst_step_%d", n),
+			"finish":             "stop",
+			"tokens": map[string]any{
+				"input":     100,
+				"output":    50,
+				"reasoning": 0,
+				"cache":     map[string]any{"read": 40, "write": 0},
+			},
 		})
 		emit("session.usage.updated", map[string]any{
 			"sessionID": sid,
-			"usage":     map[string]any{"input": int(n) * 100, "cache_read": int(n) * 40, "output": int(n) * 50},
+			"tokens": map[string]any{
+				"input":     int(n) * 100,
+				"output":    int(n) * 50,
+				"reasoning": 0,
+				"cache":     map[string]any{"read": int(n) * 40, "write": 0},
+			},
 		})
 		reply := fmt.Sprintf(`{"slots": {%q: {"markdown": %q, "cited_anchors": [{"file_path": "main.go", "fq_symbol": "main", "line_start": 1, "line_end": 5}]}}}`, slotID, md)
 		fake.appendAssistantMessage(sid, promptMsgID, reply)
@@ -274,12 +451,13 @@ func TestOpenCodeServeClient_PerSlotGenerationAndModelSwitchAndReconciliation(t 
 
 	// 1. HealthCheck
 	hc := client.HealthCheck(context.Background())
-	if !hc.Available || hc.InstanceGen != 7 || hc.Version != "2.4.1" {
+	if !hc.Available || hc.InstanceGen != 7 || hc.Version != "2.6.7" {
 		t.Fatalf("HealthCheck 异常: %+v", hc)
 	}
 
 	// 2. 同会话逐槽位生成并即时回调持久化
 	var persistedSlots []string
+	var toolNames []string
 	res, err := client.RunDocument(context.Background(), agent.DocGenRequest{
 		RunAttemptID: "attempt-1",
 		WorkDir:      "/tmp/repo-alpha",
@@ -296,7 +474,11 @@ func TestOpenCodeServeClient_PerSlotGenerationAndModelSwitchAndReconciliation(t 
 			persistedSlots = append(persistedSlots, slot.SlotID)
 			return nil
 		},
-	}, nil)
+	}, func(ev agent.AgentEvent) {
+		if ev.Type == "tool" {
+			toolNames = append(toolNames, ev.ToolName)
+		}
+	})
 	if err != nil {
 		t.Fatalf("RunDocument 失败: %v", err)
 	}
@@ -306,9 +488,12 @@ func TestOpenCodeServeClient_PerSlotGenerationAndModelSwitchAndReconciliation(t 
 	if res.SessionID == "" || res.InstanceGen != 7 {
 		t.Fatalf("返回会话坐标异常: %+v", res)
 	}
-	// 用量去重防双计：2 步 × 100 = 200（绝不是 200 + 200 = 400）
-	if res.Usage.PromptTokens != 200 || res.Usage.CompletionTokens != 100 || res.Usage.ToolCalls != 4 {
+	// 用量去重防双计：2 步 × 100 = 200（绝不是 200 + 200 = 400），CachedPromptTokens=80，ToolCalls=4
+	if res.Usage.PromptTokens != 200 || res.Usage.CachedPromptTokens != 80 || res.Usage.CompletionTokens != 100 || res.Usage.ToolCalls != 4 {
 		t.Fatalf("用量去重统计异常: %+v", res.Usage)
+	}
+	if len(toolNames) == 0 || toolNames[0] != "read" {
+		t.Fatalf("期望通过 tool.input.started 解析出工具名 read，实际: %v", toolNames)
 	}
 
 	// 3. 复用同一会话切模（必须调用 POST /api/session/{id}/model）
@@ -335,6 +520,54 @@ func TestOpenCodeServeClient_PerSlotGenerationAndModelSwitchAndReconciliation(t 
 	fake.mu.Unlock()
 	if switched != "model-b" {
 		t.Fatalf("期望调用 /api/session/{id}/model 切换到 model-b，实际 %q", switched)
+	}
+}
+
+func TestOpenCodeServeClient_LegacyV241Compatibility(t *testing.T) {
+	srv, fake := newFakeOpenCodeServerWithMode(t, "secret-pass", true)
+
+	fake.onPrompt = func(sid, promptMsgID, text string, emit func(string, map[string]any)) {
+		emit("session.step.completed", map[string]any{
+			"sessionID": sid,
+			"stepID":    "step-1",
+			"usage":     map[string]any{"input": 80, "cache_read": 20, "output": 30},
+			"toolCalls": 1,
+		})
+		emit("message.delta", map[string]any{"sessionID": sid, "delta": "LEGACY_"})
+		fake.appendAssistantMessage(sid, promptMsgID, "LEGACY_REPLY_OK")
+		emit("session.execution.succeeded", map[string]any{"sessionID": sid})
+	}
+
+	client := opencode.NewServeClient(opencode.ClientConfig{
+		BaseURL:     srv.URL,
+		Password:    "secret-pass",
+		InstanceGen: 3,
+	})
+	defer client.Close()
+
+	hc := client.HealthCheck(context.Background())
+	if !hc.Available || hc.Version != "2.4.1" {
+		t.Fatalf("旧版 v2.4.1 兼容 HealthCheck 失败: %+v", hc)
+	}
+	var gotDelta string
+	res, err := client.SendChatTurn(context.Background(), agent.ChatTurnRequest{
+		RunAttemptID: "legacy-1",
+		WorkDir:      "/tmp/repo-legacy",
+		Model:        agent.ModelRef{ProviderID: "p", ModelID: "m"},
+		Prompt:       "兼容性检查",
+	}, func(ev agent.AgentEvent) {
+		if ev.Type == "delta" {
+			gotDelta += ev.DeltaText
+		}
+	})
+	if err != nil {
+		t.Fatalf("旧版 v2.4.1 SendChatTurn 失败: %v", err)
+	}
+	if res.AnswerText != "LEGACY_REPLY_OK" || gotDelta != "LEGACY_" {
+		t.Fatalf("旧版响应/事件异常: res=%+v delta=%q", res, gotDelta)
+	}
+	if res.Usage.PromptTokens != 80 || res.Usage.CachedPromptTokens != 20 || res.Usage.CompletionTokens != 30 || res.Usage.ToolCalls != 1 {
+		t.Fatalf("旧版用量异常: %+v", res.Usage)
 	}
 }
 
@@ -393,6 +626,74 @@ func TestOpenCodeServeClient_CancelDoesNotReturnPreviousTurnAnswer(t *testing.T)
 	}
 }
 
+func TestOpenCodeServeClient_StructuredFailureAndCursorPagination(t *testing.T) {
+	srv, fake := newFakeOpenCodeServer(t, "secret-pass")
+	fake.pageSize = 2
+
+	var call atomic.Int32
+	fake.onPrompt = func(sid, promptMsgID, text string, emit func(string, map[string]any)) {
+		if call.Add(1) == 1 {
+			emit("session.execution.failed", map[string]any{
+				"sessionID": sid,
+				"error": map[string]any{
+					"type":    "ProviderError",
+					"message": "upstream 502 bad gateway",
+				},
+			})
+			return
+		}
+		// 故意塞入多条无文本助手/idle 噪声，触发分页（且 cursor 查询不得带 order）
+		fake.mu.Lock()
+		base := float64(time.Now().UnixMilli())
+		fake.messages[sid] = append(fake.messages[sid],
+			fakeMessage{ID: "asst_target", Role: "assistant", Text: "PAGED_ANSWER_OK", Created: base + 1},
+			fakeMessage{ID: "idle_1", Role: "idle", Created: base + 2},
+			fakeMessage{ID: "idle_2", Role: "idle", Created: base + 3},
+		)
+		fake.mu.Unlock()
+		emit("session.execution.succeeded", map[string]any{"sessionID": sid})
+	}
+
+	client := opencode.NewServeClient(opencode.ClientConfig{
+		BaseURL:     srv.URL,
+		Password:    "secret-pass",
+		InstanceGen: 5,
+	})
+	defer client.Close()
+
+	_, err := client.SendChatTurn(context.Background(), agent.ChatTurnRequest{
+		RunAttemptID: "fail-1",
+		WorkDir:      "/tmp/repo-page",
+		Model:        agent.ModelRef{ProviderID: "p", ModelID: "m"},
+		Prompt:       "触发错误",
+	}, nil)
+	if err == nil || !strings.Contains(err.Error(), "upstream 502 bad gateway") {
+		t.Fatalf("应提取结构化 session.execution.failed 错误消息，实际: %v", err)
+	}
+
+	res, err := client.SendChatTurn(context.Background(), agent.ChatTurnRequest{
+		RunAttemptID: "page-1",
+		WorkDir:      "/tmp/repo-page",
+		Model:        agent.ModelRef{ProviderID: "p", ModelID: "m"},
+		Prompt:       "触发分页对账",
+	}, nil)
+	if err != nil {
+		t.Fatalf("分页对账失败: %v", err)
+	}
+	if res.AnswerText != "PAGED_ANSWER_OK" {
+		t.Fatalf("期望 PAGED_ANSWER_OK，实际: %q", res.AnswerText)
+	}
+	fake.mu.Lock()
+	queries := append([]string(nil), fake.lastMsgQueries...)
+	fake.mu.Unlock()
+	if len(queries) < 2 {
+		t.Fatalf("期望触发多页 cursor 查询，实际 queries=%v", queries)
+	}
+	if strings.Contains(queries[1], "order=") {
+		t.Fatalf("携带 cursor 时不得同时传递 order 参数: %q", queries[1])
+	}
+}
+
 func TestOpenCodeServeClient_IdleWatchdogTriggersInterruptAndPreservesPartialSlots(t *testing.T) {
 	srv, fake := newFakeOpenCodeServer(t, "secret-pass")
 
@@ -443,6 +744,7 @@ func TestBuildReadOnlyServeConfigDeniesSensitiveAndWriteTools(t *testing.T) {
 			ProviderID: "archdoc_ep",
 			BaseURL:    "http://10.0.0.1:8000/v1",
 			APIKey:     "sk-internal-test",
+			UserAgent:  "archdoc-ua/1.0",
 			Models:     []string{"DeepSeek-V3"},
 		},
 	}, []string{"/tmp/archdoc-ref-123"})
@@ -451,6 +753,12 @@ func TestBuildReadOnlyServeConfigDeniesSensitiveAndWriteTools(t *testing.T) {
 	}
 	raw := string(cfgBytes)
 	for _, mustContain := range []string{
+		`"agents"`,
+		`"providers"`,
+		`"aisdk:@ai-sdk/openai-compatible"`,
+		`"settings"`,
+		`"headers"`,
+		`"archdoc-ua/1.0"`,
 		"archdoc-readonly-docgen",
 		"*.env",
 		"external_directory",
@@ -460,7 +768,12 @@ func TestBuildReadOnlyServeConfigDeniesSensitiveAndWriteTools(t *testing.T) {
 		"webfetch",
 	} {
 		if !strings.Contains(raw, mustContain) {
-			t.Fatalf("opencode.json 缺少关键只读安全策略 %q:\n%s", mustContain, raw)
+			t.Fatalf("opencode.json 缺少关键 v2.6.7 配置/安全策略 %q:\n%s", mustContain, raw)
+		}
+	}
+	for _, forbidden := range []string{`"agent":`, `"provider":`, `"options":`, `"npm":`} {
+		if strings.Contains(raw, forbidden) {
+			t.Fatalf("opencode.json 不应再使用旧版 v1 键名 %q:\n%s", forbidden, raw)
 		}
 	}
 }
@@ -468,10 +781,10 @@ func TestBuildReadOnlyServeConfigDeniesSensitiveAndWriteTools(t *testing.T) {
 func TestOpenCodeServeClient_StreamSecretBlockingAndInstanceGenRebuild(t *testing.T) {
 	srv, fake := newFakeOpenCodeServer(t, "secret-pass")
 
-	// 1. 跨 SSE 分片明文凭据实时阻断：必须调用 /interrupt 并返回 ErrSecretBlocked
+	// 1. 跨 SSE 分片明文凭据实时阻断（使用 v2.6.7 session.text.delta）：必须调用 /interrupt 并返回 ErrSecretBlocked
 	fake.onPrompt = func(sid, promptMsgID, text string, emit func(string, map[string]any)) {
-		emit("message.delta", map[string]any{"sessionID": sid, "delta": "配置如下 api_key = \"sk-1234567890"})
-		emit("message.delta", map[string]any{"sessionID": sid, "delta": "abcdef1234567890abcdef\" 请保存"})
+		emit("session.text.delta", map[string]any{"sessionID": sid, "assistantMessageID": "a1", "ordinal": 0, "delta": "配置如下 api_key = \"sk-1234567890"})
+		emit("session.text.delta", map[string]any{"sessionID": sid, "assistantMessageID": "a1", "ordinal": 0, "delta": "abcdef1234567890abcdef\" 请保存"})
 		fake.appendAssistantMessage(sid, promptMsgID, "leaked")
 		emit("session.execution.succeeded", map[string]any{"sessionID": sid})
 	}
@@ -524,5 +837,73 @@ func TestOpenCodeServeClient_StreamSecretBlockingAndInstanceGenRebuild(t *testin
 	}
 	if !strings.Contains(gotPrompt, "人工基线对齐") {
 		t.Fatalf("未注入手工编辑基线对齐提示: %q", gotPrompt)
+	}
+}
+
+func TestManagedServer_EarlyExitAndProbeReasonDiagnostics(t *testing.T) {
+	tmp := t.TempDir()
+
+	// 1. 子进程带 stderr 立即退出：应立即失败（远小于 10s）并包含 stderr 信息
+	earlyBin := filepath.Join(tmp, "fake-early-exit.sh")
+	script := "#!/bin/sh\necho 'boom: bad config schema' >&2\nexit 2\n"
+	if err := os.WriteFile(earlyBin, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	msEarly := opencode.NewManagedServer(opencode.ServerOptions{
+		BinaryPath:          earlyBin,
+		RestartGraceTimeout: time.Second,
+	})
+	defer msEarly.Close()
+
+	start := time.Now()
+	err := msEarly.Start(context.Background())
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("子进程提前退出应返回错误")
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("子进程提前退出不应傻等超时，实际耗时 %v", elapsed)
+	}
+	if !strings.Contains(err.Error(), "boom: bad config schema") {
+		t.Fatalf("错误应包含子进程 stderr 摘要，实际: %v", err)
+	}
+
+	// 2. 子进程监听但 /api/agent 返回非法对象（缺少 data 数组）：ctx 到期后应保留探活失败原因
+	badAgentBin := filepath.Join(tmp, "fake-bad-agent.py")
+	pyScript := `#!/usr/bin/env python3
+import sys, json
+from http.server import HTTPServer, BaseHTTPRequestHandler
+args = sys.argv
+port = int(args[args.index("--port") + 1])
+host = args[args.index("--hostname") + 1]
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        if self.path == "/api/info":
+            self.wfile.write(b'{"version":"9.9.9"}')
+        else:
+            self.wfile.write(b'{"unexpected":true}')
+HTTPServer((host, port), H).serve_forever()
+`
+	if err := os.WriteFile(badAgentBin, []byte(pyScript), 0755); err != nil {
+		t.Fatal(err)
+	}
+	msBad := opencode.NewManagedServer(opencode.ServerOptions{
+		BinaryPath:          badAgentBin,
+		RestartGraceTimeout: time.Second,
+	})
+	defer msBad.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+	defer cancel()
+	err2 := msBad.Start(ctx)
+	if err2 == nil {
+		t.Fatal("/api/agent 响应非法应导致启动失败")
+	}
+	if !strings.Contains(err2.Error(), "探测 /api/agent 失败") {
+		t.Fatalf("超时错误应保留最后探活失败原因，实际: %v", err2)
 	}
 }

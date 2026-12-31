@@ -244,6 +244,13 @@ func (h *sseHub) dispatch(ev rawSSEEvent) {
 }
 
 func extractSessionID(payload map[string]any) string {
+	if data, ok := payload["data"].(map[string]any); ok {
+		for _, k := range []string{"sessionID", "session_id"} {
+			if v, ok := data[k].(string); ok && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+	}
 	for _, k := range []string{"sessionID", "session_id"} {
 		if v, ok := payload[k].(string); ok && strings.TrimSpace(v) != "" {
 			return strings.TrimSpace(v)

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -97,14 +98,42 @@ func (c *ServeClient) HealthCheck(ctx context.Context) agent.HealthStatus {
 		st.Reason = fmt.Sprintf("探测 /api/info 失败: %v", err)
 		return st
 	}
-	var agents []map[string]any
-	if err := c.doJSON(probeCtx, http.MethodGet, "/api/agent", nil, &agents); err != nil {
+	var rawAgents json.RawMessage
+	if err := c.doJSON(probeCtx, http.MethodGet, "/api/agent", nil, &rawAgents); err != nil {
+		st.Reason = fmt.Sprintf("探测 /api/agent 失败: %v", err)
+		return st
+	}
+	if err := validateAgentsPayload(rawAgents); err != nil {
 		st.Reason = fmt.Sprintf("探测 /api/agent 失败: %v", err)
 		return st
 	}
 	st.Available = true
 	st.Version = info.Version
 	return st
+}
+
+// validateAgentsPayload 兼容 v2.4.1 裸数组 [] 与 v2.6.7 包装对象 {"location": ..., "data": [...]}。
+func validateAgentsPayload(raw json.RawMessage) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return fmt.Errorf("响应为空")
+	}
+	if trimmed[0] == '[' {
+		var agents []map[string]any
+		return json.Unmarshal(trimmed, &agents)
+	}
+	var wrapped struct {
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(trimmed, &wrapped); err != nil {
+		return err
+	}
+	dataTrimmed := bytes.TrimSpace(wrapped.Data)
+	if len(dataTrimmed) == 0 || bytes.Equal(dataTrimmed, []byte("null")) {
+		return fmt.Errorf("响应缺少 data 数组字段")
+	}
+	var agents []map[string]any
+	return json.Unmarshal(dataTrimmed, &agents)
 }
 
 // CreateSession 调用 POST /api/session 在请求体传入 location.directory 与 model，并校验返回位置。
@@ -118,22 +147,30 @@ func (c *ServeClient) CreateSession(ctx context.Context, workDir string, model a
 	if mObj := buildModelPayload(model); mObj != nil {
 		body["model"] = mObj
 	}
-	var resp struct {
+	type sessionPayload struct {
 		ID       string `json:"id"`
 		Location struct {
 			Directory string `json:"directory"`
 		} `json:"location"`
 	}
+	var resp struct {
+		sessionPayload
+		Data *sessionPayload `json:"data"`
+	}
 	if err := c.doJSON(ctx, http.MethodPost, "/api/session", body, &resp); err != nil {
 		return "", fmt.Errorf("创建 OpenCode 会话失败: %w", err)
 	}
-	if strings.TrimSpace(resp.ID) == "" {
+	item := resp.sessionPayload
+	if resp.Data != nil && strings.TrimSpace(resp.Data.ID) != "" {
+		item = *resp.Data
+	}
+	if strings.TrimSpace(item.ID) == "" {
 		return "", fmt.Errorf("创建 OpenCode 会话返回空 session_id")
 	}
-	if resp.Location.Directory != "" && filepath.Clean(resp.Location.Directory) != filepath.Clean(workDir) {
-		return "", fmt.Errorf("会话目录校验不匹配: want=%q got=%q", workDir, resp.Location.Directory)
+	if item.Location.Directory != "" && filepath.Clean(item.Location.Directory) != filepath.Clean(workDir) {
+		return "", fmt.Errorf("会话目录校验不匹配: want=%q got=%q", workDir, item.Location.Directory)
 	}
-	return resp.ID, nil
+	return item.ID, nil
 }
 
 // SwitchModel 调用 POST /api/session/{id}/model（HTTP 204）切换既有会话的模型。
@@ -405,16 +442,29 @@ func (c *ServeClient) executePromptTurn(
 	evCh, unsub := c.hub.Subscribe(sessionID)
 	defer unsub()
 
-	var ack struct {
+	type promptAckPayload struct {
 		ID        string `json:"id"`
 		MessageID string `json:"messageID"`
+	}
+	var ack struct {
+		promptAckPayload
+		Data *promptAckPayload `json:"data"`
 	}
 	if err := c.doJSON(ctx, http.MethodPost, "/api/session/"+sessionID+"/prompt", map[string]any{
 		"text": promptText,
 	}, &ack); err != nil {
 		return "", "", fmt.Errorf("发送 /prompt 失败: %w", err)
 	}
-	promptMsgID := strings.TrimSpace(ack.MessageID)
+	var promptMsgID string
+	if ack.Data != nil {
+		promptMsgID = strings.TrimSpace(ack.Data.ID)
+		if promptMsgID == "" {
+			promptMsgID = strings.TrimSpace(ack.Data.MessageID)
+		}
+	}
+	if promptMsgID == "" {
+		promptMsgID = strings.TrimSpace(ack.MessageID)
+	}
 	if promptMsgID == "" {
 		promptMsgID = strings.TrimSpace(ack.ID)
 	}
@@ -438,6 +488,8 @@ func (c *ServeClient) executePromptTurn(
 	if scanDeltaSecrets {
 		streamScanner = verifier.NewStreamSecretScanner(c.redactor)
 	}
+	toolNames := make(map[string]string)
+	pendingStepToolCalls := 0
 
 	for {
 		select {
@@ -459,8 +511,12 @@ func (c *ServeClient) executePromptTurn(
 			resetIdle()
 
 			switch ev.EventType {
-			case "session.step.completed", "session.step.finish", "step.finish":
+			case "session.step.ended", "session.step.completed", "session.step.finish", "step.finish":
 				su := parseStepUsage(ev.Payload)
+				if su.ToolCalls == 0 && pendingStepToolCalls > 0 {
+					su.ToolCalls = pendingStepToolCalls
+				}
+				pendingStepToolCalls = 0
 				acc.RecordStep(su)
 				if onEvent != nil {
 					onEvent(agent.AgentEvent{
@@ -476,10 +532,24 @@ func (c *ServeClient) executePromptTurn(
 					})
 				}
 
-			case "session.tool.started", "session.tool.completed", "tool.call":
-				toolName, _ := ev.Payload["tool"].(string)
+			case "session.tool.input.started", "session.tool.called", "session.tool.success", "session.tool.failed", "session.tool.started", "session.tool.completed", "tool.call":
+				body := eventBody(ev.Payload)
+				callID, _ := body["id"].(string)
+				toolName, _ := body["tool"].(string)
 				if toolName == "" {
-					toolName, _ = ev.Payload["name"].(string)
+					toolName, _ = body["name"].(string)
+				}
+				if ev.EventType == "session.tool.input.started" && callID != "" && toolName != "" {
+					toolNames[callID] = toolName
+				}
+				if ev.EventType == "session.tool.called" {
+					pendingStepToolCalls++
+				}
+				if toolName == "" && callID != "" {
+					toolName = toolNames[callID]
+				}
+				if toolName == "" && callID != "" {
+					toolName = callID
 				}
 				if onEvent != nil {
 					onEvent(agent.AgentEvent{
@@ -510,7 +580,7 @@ func (c *ServeClient) executePromptTurn(
 					})
 				}
 
-			case "message.part.updated", "message.delta", "session.delta":
+			case "session.text.delta", "message.part.updated", "message.delta", "session.delta":
 				delta := extractDeltaText(ev.Payload)
 				if delta != "" {
 					if streamScanner != nil {
@@ -558,10 +628,7 @@ func (c *ServeClient) executePromptTurn(
 				return promptMsgID, answer, nil
 
 			case "session.execution.failed":
-				errMsg, _ := ev.Payload["error"].(string)
-				if errMsg == "" {
-					errMsg = "OpenCode 会话执行失败"
-				}
+				errMsg := extractErrorMessage(ev.Payload)
 				if onEvent != nil {
 					onEvent(agent.AgentEvent{
 						InstanceGen:  c.instanceGen,
@@ -596,14 +663,22 @@ func (c *ServeClient) executePromptTurn(
 
 type sessionMessageItem struct {
 	ID       string `json:"id"`
+	Type     string `json:"type"`
 	Role     string `json:"role"`
 	ParentID string `json:"parentID"`
 	Text     string `json:"text"`
-	Info     *struct {
+	Time     *struct {
+		Created float64 `json:"created"`
+	} `json:"time,omitempty"`
+	Info *struct {
 		ID       string `json:"id"`
 		Role     string `json:"role"`
 		ParentID string `json:"parentID"`
 	} `json:"info,omitempty"`
+	Content []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	} `json:"content,omitempty"`
 	Parts []struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
@@ -624,8 +699,11 @@ func (m sessionMessageItem) effectiveRole() string {
 	if m.Role != "" {
 		return m.Role
 	}
-	if m.Info != nil {
+	if m.Info != nil && m.Info.Role != "" {
 		return m.Info.Role
+	}
+	if strings.EqualFold(m.Type, "assistant") || strings.EqualFold(m.Type, "user") {
+		return m.Type
 	}
 	return ""
 }
@@ -644,6 +722,17 @@ func (m sessionMessageItem) effectiveText() string {
 	if strings.TrimSpace(m.Text) != "" {
 		return m.Text
 	}
+	if len(m.Content) > 0 {
+		var sb strings.Builder
+		for _, c := range m.Content {
+			if c.Type == "" || c.Type == "text" {
+				sb.WriteString(c.Text)
+			}
+		}
+		if sb.Len() > 0 {
+			return sb.String()
+		}
+	}
 	var sb strings.Builder
 	for _, p := range m.Parts {
 		if p.Type == "" || p.Type == "text" {
@@ -654,24 +743,86 @@ func (m sessionMessageItem) effectiveText() string {
 }
 
 // reconcileAssistantMessage 严格按 prompt_msg_id 对账最终助手消息（ADR-15 P0-2）：
+// 兼容 v2.4.1 裸数组（升序 + parentID）与 v2.6.7 {"data": [...], "cursor": {...}}（order=desc 降序 + type/content）。
 // 仅接受 parentID == promptMsgID 或顺序严格晚于 promptMsgID 的助手消息，绝不盲取历史末条成功消息。
 func (c *ServeClient) reconcileAssistantMessage(ctx context.Context, sessionID, promptMsgID string) (string, error) {
+	const (
+		pageLimit = 100
+		maxPages  = 10
+	)
 	var msgs []sessionMessageItem
-	if err := c.doJSON(ctx, http.MethodGet, "/api/session/"+sessionID+"/message", nil, &msgs); err != nil {
-		return "", fmt.Errorf("查询 /api/session/%s/message 对账失败: %w", sessionID, err)
+	descOrder := false
+	reqPath := fmt.Sprintf("/api/session/%s/message?order=desc&limit=%d", sessionID, pageLimit)
+
+	for page := 0; page < maxPages; page++ {
+		var raw json.RawMessage
+		if err := c.doJSON(ctx, http.MethodGet, reqPath, nil, &raw); err != nil {
+			return "", fmt.Errorf("查询 /api/session/%s/message 对账失败: %w", sessionID, err)
+		}
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 {
+			break
+		}
+		if trimmed[0] == '[' {
+			var list []sessionMessageItem
+			if err := json.Unmarshal(trimmed, &list); err != nil {
+				return "", fmt.Errorf("解析 /api/session/%s/message 数组失败: %w", sessionID, err)
+			}
+			msgs = list
+			if len(msgs) >= 2 && msgs[0].Time != nil && msgs[len(msgs)-1].Time != nil && msgs[0].Time.Created > msgs[len(msgs)-1].Time.Created {
+				descOrder = true
+			}
+			break
+		}
+		var wrapped struct {
+			Data   []sessionMessageItem `json:"data"`
+			Cursor *struct {
+				Previous *string `json:"previous"`
+				Next     *string `json:"next"`
+			} `json:"cursor"`
+		}
+		if err := json.Unmarshal(trimmed, &wrapped); err != nil {
+			return "", fmt.Errorf("解析 /api/session/%s/message 响应失败: %w", sessionID, err)
+		}
+		descOrder = true
+		msgs = append(msgs, wrapped.Data...)
+
+		foundAnchor := false
+		for _, m := range wrapped.Data {
+			if m.effectiveID() == promptMsgID || m.effectiveParentID() == promptMsgID {
+				foundAnchor = true
+				break
+			}
+		}
+		if foundAnchor || wrapped.Cursor == nil || wrapped.Cursor.Next == nil || strings.TrimSpace(*wrapped.Cursor.Next) == "" {
+			break
+		}
+		// v2.6.7 OpenAPI 约束：携带 cursor 分页时不得同时传递 order 参数
+		reqPath = fmt.Sprintf("/api/session/%s/message?limit=%d&cursor=%s", sessionID, pageLimit, url.QueryEscape(strings.TrimSpace(*wrapped.Cursor.Next)))
 	}
 
 	// 1. 优先精确匹配 parentID == promptMsgID 的最新助手消息
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if strings.EqualFold(msgs[i].effectiveRole(), "assistant") && msgs[i].effectiveParentID() == promptMsgID {
-			txt := strings.TrimSpace(msgs[i].effectiveText())
-			if txt != "" {
-				return txt, nil
+	if descOrder {
+		for i := 0; i < len(msgs); i++ {
+			if strings.EqualFold(msgs[i].effectiveRole(), "assistant") && msgs[i].effectiveParentID() == promptMsgID {
+				txt := strings.TrimSpace(msgs[i].effectiveText())
+				if txt != "" {
+					return txt, nil
+				}
+			}
+		}
+	} else {
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if strings.EqualFold(msgs[i].effectiveRole(), "assistant") && msgs[i].effectiveParentID() == promptMsgID {
+				txt := strings.TrimSpace(msgs[i].effectiveText())
+				if txt != "" {
+					return txt, nil
+				}
 			}
 		}
 	}
 
-	// 2. 次选定位 promptMsgID 所在索引，仅接受其之后出现的助手消息（且绝不跨到更早轮次）
+	// 2. 次选定位 promptMsgID 所在索引，仅接受时间/顺序严格晚于 promptMsgID 的助手消息（绝不跨到更早轮次）
 	promptIdx := -1
 	for i, m := range msgs {
 		if m.effectiveID() == promptMsgID {
@@ -680,11 +831,22 @@ func (c *ServeClient) reconcileAssistantMessage(ctx context.Context, sessionID, 
 		}
 	}
 	if promptIdx >= 0 {
-		for i := len(msgs) - 1; i > promptIdx; i-- {
-			if strings.EqualFold(msgs[i].effectiveRole(), "assistant") {
-				txt := strings.TrimSpace(msgs[i].effectiveText())
-				if txt != "" {
-					return txt, nil
+		if descOrder {
+			for i := 0; i < promptIdx; i++ {
+				if strings.EqualFold(msgs[i].effectiveRole(), "assistant") {
+					txt := strings.TrimSpace(msgs[i].effectiveText())
+					if txt != "" {
+						return txt, nil
+					}
+				}
+			}
+		} else {
+			for i := len(msgs) - 1; i > promptIdx; i-- {
+				if strings.EqualFold(msgs[i].effectiveRole(), "assistant") {
+					txt := strings.TrimSpace(msgs[i].effectiveText())
+					if txt != "" {
+						return txt, nil
+					}
 				}
 			}
 		}
@@ -826,28 +988,59 @@ func collectMissingSlots(active []agent.SlotPromptSpec, got map[string]agent.Slo
 	return missing
 }
 
+func eventBody(payload map[string]any) map[string]any {
+	if data, ok := payload["data"].(map[string]any); ok {
+		return data
+	}
+	return payload
+}
+
 func parseStepUsage(payload map[string]any) agent.StepUsage {
+	body := eventBody(payload)
 	su := agent.StepUsage{}
-	if id, ok := payload["stepID"].(string); ok {
-		su.StepKey = id
-	} else if id, ok := payload["step_id"].(string); ok {
-		su.StepKey = id
+	for _, src := range []map[string]any{body, payload} {
+		for _, k := range []string{"assistantMessageID", "stepID", "step_id"} {
+			if id, ok := src[k].(string); ok && strings.TrimSpace(id) != "" {
+				su.StepKey = strings.TrimSpace(id)
+				break
+			}
+		}
+		if su.StepKey != "" {
+			break
+		}
+	}
+	if su.StepKey == "" {
+		if id, ok := payload["id"].(string); ok && strings.TrimSpace(id) != "" {
+			su.StepKey = strings.TrimSpace(id)
+		}
 	}
 	su.PromptTokens, su.CachedPromptTokens, su.CompletionTokens = parseUsageNumbers(payload)
-	if tc, ok := asInt(payload["toolCalls"]); ok {
-		su.ToolCalls = tc
-	} else if tc, ok := asInt(payload["tool_calls"]); ok {
-		su.ToolCalls = tc
+	for _, src := range []map[string]any{body, payload} {
+		if tc, ok := asInt(src["toolCalls"]); ok {
+			su.ToolCalls = tc
+			break
+		}
+		if tc, ok := asInt(src["tool_calls"]); ok {
+			su.ToolCalls = tc
+			break
+		}
 	}
 	return su
 }
 
 func parseUsageNumbers(payload map[string]any) (prompt, cached, completion int) {
-	uMap := payload
-	if sub, ok := payload["usage"].(map[string]any); ok {
+	body := eventBody(payload)
+	uMap := body
+	if sub, ok := body["tokens"].(map[string]any); ok {
+		uMap = sub
+	} else if sub, ok := body["usage"].(map[string]any); ok {
+		uMap = sub
+	} else if sub, ok := payload["usage"].(map[string]any); ok {
 		uMap = sub
 	} else if props, ok := payload["properties"].(map[string]any); ok {
 		if sub, ok := props["usage"].(map[string]any); ok {
+			uMap = sub
+		} else if sub, ok := props["tokens"].(map[string]any); ok {
 			uMap = sub
 		}
 	}
@@ -860,6 +1053,10 @@ func parseUsageNumbers(payload map[string]any) (prompt, cached, completion int) 
 		cached = v
 	} else if v, ok := asInt(uMap["cached_prompt_tokens"]); ok {
 		cached = v
+	} else if cacheMap, ok := uMap["cache"].(map[string]any); ok {
+		if v, ok := asInt(cacheMap["read"]); ok {
+			cached = v
+		}
 	}
 	if v, ok := asInt(uMap["output"]); ok {
 		completion = v
@@ -870,9 +1067,12 @@ func parseUsageNumbers(payload map[string]any) (prompt, cached, completion int) 
 }
 
 func extractDeltaText(payload map[string]any) string {
-	for _, k := range []string{"delta", "text"} {
-		if v, ok := payload[k].(string); ok && v != "" {
-			return v
+	body := eventBody(payload)
+	for _, src := range []map[string]any{body, payload} {
+		for _, k := range []string{"delta", "text"} {
+			if v, ok := src[k].(string); ok && v != "" {
+				return v
+			}
 		}
 	}
 	if props, ok := payload["properties"].(map[string]any); ok {
@@ -886,6 +1086,35 @@ func extractDeltaText(payload map[string]any) string {
 		}
 	}
 	return ""
+}
+
+func extractErrorMessage(payload map[string]any) string {
+	body := eventBody(payload)
+	for _, src := range []map[string]any{body, payload} {
+		raw, exists := src["error"]
+		if !exists || raw == nil {
+			continue
+		}
+		if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+		if m, ok := raw.(map[string]any); ok {
+			errType, _ := m["type"].(string)
+			errMsg, _ := m["message"].(string)
+			errType = strings.TrimSpace(errType)
+			errMsg = strings.TrimSpace(errMsg)
+			if errType != "" && errMsg != "" {
+				return errType + ": " + errMsg
+			}
+			if errMsg != "" {
+				return errMsg
+			}
+			if errType != "" {
+				return errType
+			}
+		}
+	}
+	return "OpenCode 会话执行失败"
 }
 
 func asInt(v any) (int, bool) {
