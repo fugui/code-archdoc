@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowLeft,
-  BookOpen,
   Cpu,
   ExternalLink,
   FolderTree,
@@ -13,6 +12,7 @@ import {
   Square,
 } from 'lucide-react';
 import { Modal, StatusTag, useConfirm, useToast, type StatusType } from '@code/common';
+import RefDocFrozenSummary from './coverage/RefDocFrozenSummary';
 import RefDocSelectionTree from './coverage/RefDocSelectionTree';
 import { getOpenCodeModels } from '../api/opencode';
 import { getEffectiveRefDocs } from '../api/refDocs';
@@ -168,42 +168,105 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
   const [drilldownTaskId, setDrilldownTaskId] = useState<number | null>(null);
   const [pollError, setPollError] = useState<string>('');
   const [liveEvents, setLiveEvents] = useState<TaskEventVO[]>([]);
+  const [sseConnected, setSseConnected] = useState<boolean>(false);
 
   const monitoringTaskId = taskDetail?.id ?? null;
-  const subscribedTaskIdRef = useRef<number | null>(null);
+  const isMonitoringTerminal = taskDetail ? TERMINAL_STATUSES.has(taskDetail.status) : false;
+  const isTerminalRef = useRef<boolean>(false);
+  isTerminalRef.current = isMonitoringTerminal;
+  const seenEventKeysRef = useRef<Set<string>>(new Set());
+  const sseListRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = sseListRef.current;
+    if (!el || liveEvents.length === 0) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 36) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [liveEvents]);
 
   useEffect(() => {
     if (!open || !monitoringTaskId) {
-      subscribedTaskIdRef.current = null;
       setLiveEvents([]);
+      setSseConnected(false);
+      seenEventKeysRef.current.clear();
       return;
     }
-    if (subscribedTaskIdRef.current === monitoringTaskId) {
-      return;
-    }
-    subscribedTaskIdRef.current = monitoringTaskId;
+
+    let disposed = false;
+    let reconnectTimer: number | null = null;
     const ctrl = new AbortController();
     setLiveEvents([]);
-    void streamTaskEvents({
-      taskId: monitoringTaskId,
-      signal: ctrl.signal,
-      onSnapshot: (snap) => {
-        setTaskDetail(snap);
-      },
-      onEvent: (ev) => {
-        setLiveEvents((prev) => [...prev.slice(-19), ev]);
-        if (ev.type === 'slot_done' || ev.type === 'succeeded' || ev.type === 'failed' || ev.type === 'interrupted') {
-          void getTaskDetail(monitoringTaskId)
-            .then((fresh) => setTaskDetail(fresh))
-            .catch(() => {});
-        }
-      },
-    }).catch(() => {
-      // SSE 断开或不支持时由既有定时轮询兜底
-    });
+    setSseConnected(false);
+    seenEventKeysRef.current.clear();
+
+    const makeEventKey = (ev: TaskEventVO): string =>
+      typeof ev.seq === 'number' && ev.seq > 0
+        ? `seq:${ev.seq}`
+        : `k:${ev.timestamp}|${ev.type}|${ev.slot_id ?? ''}|${ev.tool_name ?? ''}|${ev.summary ?? ''}`;
+
+    const appendEvent = (ev: TaskEventVO) => {
+      if (ev.type === 'delta' || ev.type === 'usage') {
+        return;
+      }
+      const key = makeEventKey(ev);
+      if (seenEventKeysRef.current.has(key)) {
+        return;
+      }
+      seenEventKeysRef.current.add(key);
+      setLiveEvents((prev) => [...prev.slice(-99), ev]);
+    };
+
+    const connect = () => {
+      if (disposed || ctrl.signal.aborted) return;
+      setSseConnected(true);
+      let sawTaskTerminal = false;
+      void streamTaskEvents({
+        taskId: monitoringTaskId,
+        signal: ctrl.signal,
+        onSnapshot: (snap) => {
+          setTaskDetail(snap);
+          if (TERMINAL_STATUSES.has(snap.status)) {
+            isTerminalRef.current = true;
+            sawTaskTerminal = true;
+          }
+        },
+        onEvent: (ev) => {
+          appendEvent(ev);
+          if (ev.type === 'slot_done' || ev.type === 'succeeded' || ev.type === 'failed' || ev.type === 'interrupted') {
+            if (ev.type === 'succeeded' || ev.type === 'failed' || ev.type === 'interrupted') {
+              sawTaskTerminal = true;
+              isTerminalRef.current = true;
+            }
+            void getTaskDetail(monitoringTaskId)
+              .then((fresh) => setTaskDetail(fresh))
+              .catch(() => {});
+          }
+        },
+      })
+        .catch(() => {
+          // SSE 异常断开时由定时轮询兜底并在非终态下自动重连
+        })
+        .finally(() => {
+          if (disposed || ctrl.signal.aborted) return;
+          setSseConnected(false);
+          if (!sawTaskTerminal && !isTerminalRef.current) {
+            reconnectTimer = window.setTimeout(() => {
+              connect();
+            }, 2000);
+          }
+        });
+    };
+
+    connect();
+
     return () => {
+      disposed = true;
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+      }
       ctrl.abort();
-      subscribedTaskIdRef.current = null;
+      setSseConnected(false);
     };
   }, [open, monitoringTaskId]);
 
@@ -1230,16 +1293,47 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
 
             {liveEvents.length > 0 && (
               <div className="code-archdoc-sse-panel">
-                <span className="text-secondary">实时执行流（OpenCode SSE，最近 {liveEvents.length} 条）：</span>
-                <div className="code-archdoc-sse-list">
-                  {liveEvents.map((ev, i) => (
-                    <div key={`${ev.timestamp}-${i}`} className="code-archdoc-mono code-archdoc-sse-row">
-                      <span className="code-badge code-badge--muted">{ev.type}</span>{' '}
-                      {ev.tool_name ? `[${ev.tool_name}] ` : ''}
-                      {ev.slot_id ? `(${ev.slot_id}) ` : ''}
-                      {ev.summary || (ev.completed_slots && ev.total_slots ? `已完成 ${ev.completed_slots}/${ev.total_slots}` : '')}
-                    </div>
-                  ))}
+                <div className="code-archdoc-sse-head">
+                  <span className="text-secondary">
+                    实时执行流（OpenCode SSE，最近 {liveEvents.length} 条）
+                  </span>
+                  <span
+                    className={`code-badge ${
+                      isMonitoringTerminal
+                        ? 'code-badge--muted'
+                        : sseConnected
+                          ? 'code-badge--success'
+                          : 'code-badge--warning'
+                    }`}
+                  >
+                    {isMonitoringTerminal ? '已结束' : sseConnected ? '实时连接中' : '重连中'}
+                  </span>
+                </div>
+                <div ref={sseListRef} className="code-archdoc-sse-list">
+                  {liveEvents.map((ev, i) => {
+                    const timeLabel = ev.timestamp
+                      ? new Date(ev.timestamp).toLocaleTimeString('zh-CN', { hour12: false })
+                      : '';
+                    const text =
+                      ev.summary ||
+                      (ev.completed_slots && ev.total_slots
+                        ? `已完成 ${ev.completed_slots}/${ev.total_slots}`
+                        : ev.tool_name
+                          ? `调用工具 ${ev.tool_name}`
+                          : ev.type);
+                    return (
+                      <div
+                        key={ev.seq ? `seq-${ev.seq}` : `${ev.timestamp}-${i}`}
+                        className="code-archdoc-mono code-archdoc-sse-row"
+                      >
+                        {timeLabel && <span className="code-archdoc-sse-time">{timeLabel}</span>}{' '}
+                        <span className="code-badge code-badge--muted">{ev.type}</span>{' '}
+                        {ev.tool_name ? `[${ev.tool_name}] ` : ''}
+                        {ev.slot_id ? `(${ev.slot_id}) ` : ''}
+                        {text}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -1262,15 +1356,7 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
             )}
 
             {taskDetail.reference_docs && taskDetail.reference_docs.length > 0 && (
-              <div className="code-archdoc-refdoc-snapshot-bar">
-                <BookOpen size={13} />
-                <span className="text-secondary">本次冻结参考文档：</span>
-                {taskDetail.reference_docs.map((rd) => (
-                  <span key={`${rd.doc_id}-${rd.version_no}`} className="code-badge code-badge--info">
-                    {rd.title} v{rd.version_no}
-                  </span>
-                ))}
-              </div>
+              <RefDocFrozenSummary key={taskDetail.id} docs={taskDetail.reference_docs} />
             )}
 
             {/* 批量父任务聚合摘要与子任务列表（F-31） */}

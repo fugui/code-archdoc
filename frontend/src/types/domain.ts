@@ -180,6 +180,7 @@ export type TaskStreamEventType =
 
 export interface TaskEventVO {
   task_id: number;
+  seq?: number;
   type: TaskStreamEventType;
   slot_id?: string;
   tool_name?: string;
@@ -1437,6 +1438,7 @@ export interface TaskReferenceDocSnapshotVO {
   summary_md: string;
   scope_level: RefDocScopeLevel;
   source_scope_label: string;
+  source_path?: string;
   estimated_tokens: number;
   is_inherited: boolean;
 }

@@ -129,6 +129,7 @@ export async function streamTaskEvents(options: StreamTaskEventsOptions): Promis
         const rec = parsed as Partial<TaskEventVO>;
         onEvent({
           task_id: typeof rec.task_id === 'number' ? rec.task_id : taskId,
+          seq: typeof rec.seq === 'number' ? rec.seq : undefined,
           type: (rec.type ?? eventName) as TaskStreamEventType,
           slot_id: rec.slot_id,
           tool_name: rec.tool_name,

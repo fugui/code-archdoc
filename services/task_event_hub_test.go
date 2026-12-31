@@ -3,6 +3,8 @@ package services
 import (
 	"strings"
 	"testing"
+
+	"code-archdoc/pkg/agent"
 )
 
 func TestTaskEventHubBlocksCrossChunkSecret(t *testing.T) {
@@ -132,5 +134,76 @@ func TestTaskEventHubBlocksRepeatedSecretAndCleansScannerOnTerminal(t *testing.T
 	}
 	if recentCount == 0 {
 		t.Fatal("终态事件后应保留 recent 历史供晚到 SSE 客户端回放")
+	}
+}
+
+func TestTaskEventHub_PublishFromAgentEventIsolatesTurnLifecycleAndFiltersNoise(t *testing.T) {
+	hub := NewTaskEventHub()
+	_, ch, unsub := hub.Subscribe(99)
+	defer unsub()
+
+	// 先向 scanners 写入一段敏感前缀，确认单轮 succeeded 不会误清任务级扫描器
+	hub.Publish(TaskEventVO{TaskID: 99, Type: "step", Summary: "prefix ghp_1234567890"})
+	first := <-ch
+	if first.Seq != 1 {
+		t.Fatalf("期望首条事件 Seq=1，实际 %d", first.Seq)
+	}
+
+	// 高频 delta 与 usage 碎片事件应被过滤，不冲刷缓冲也不推送给任务监控 SSE
+	hub.PublishFromAgentEvent(99, 0, 3, agent.AgentEvent{Type: "delta", DeltaText: "chunk-1"})
+	hub.PublishFromAgentEvent(99, 0, 3, agent.AgentEvent{Type: "usage"})
+	select {
+	case ev := <-ch:
+		t.Fatalf("delta/usage 噪音事件不应推送给任务监控订阅者: %+v", ev)
+	default:
+	}
+
+	// 单轮 step / tool / succeeded 事件应保留有效摘要、递增 Seq，且单轮 succeeded 降级为 step 不关闭流
+	hub.PublishFromAgentEvent(99, 0, 3, agent.AgentEvent{Type: "step", SlotID: "s1", Usage: &agent.StepUsage{ToolCalls: 2}})
+	hub.PublishFromAgentEvent(99, 0, 3, agent.AgentEvent{Type: "tool", SlotID: "s1", ToolName: "read"})
+	hub.PublishFromAgentEvent(99, 0, 3, agent.AgentEvent{Type: "succeeded", SlotID: "s1"})
+	hub.PublishFromAgentEvent(99, 1, 3, agent.AgentEvent{Type: "slot_done", SlotID: "s1", Summary: "章节 s1 完成"})
+	// 模拟第 2 轮事件仍正常推送
+	hub.PublishFromAgentEvent(99, 1, 3, agent.AgentEvent{Type: "tool", SlotID: "s2", ToolName: "grep"})
+
+	var received []TaskEventVO
+	for i := 0; i < 5; i++ {
+		received = append(received, <-ch)
+	}
+	if received[0].Type != "step" || !strings.Contains(received[0].Summary, "2") || received[0].Seq != 2 {
+		t.Fatalf("step 事件摘要或序号异常: %+v", received[0])
+	}
+	if received[1].Type != "tool" || received[1].Summary != "调用只读工具: read" || received[1].Seq != 3 {
+		t.Fatalf("tool 事件摘要或序号异常: %+v", received[1])
+	}
+	if received[2].Type != "step" || !strings.Contains(received[2].Summary, "单轮生成完成") || received[2].Seq != 4 {
+		t.Fatalf("单轮 succeeded 必须降级为 step 防止中断 SSE: %+v", received[2])
+	}
+	if received[3].Type != "slot_done" || received[3].Seq != 5 {
+		t.Fatalf("slot_done 事件异常: %+v", received[3])
+	}
+	if received[4].Type != "tool" || received[4].SlotID != "s2" || received[4].Seq != 6 {
+		t.Fatalf("第 2 轮 tool 事件必须继续送达: %+v", received[4])
+	}
+
+	// 单轮 succeeded 后任务级 scanners 必须仍存在
+	hub.mu.RLock()
+	_, stillHasScanner := hub.scanners[99]
+	hub.mu.RUnlock()
+	if !stillHasScanner {
+		t.Fatal("单轮 succeeded 不应清理任务级 scanners")
+	}
+
+	// 只有编排器显式发布的任务级 succeeded 才应清理 scanners
+	hub.Publish(TaskEventVO{TaskID: 99, Type: "succeeded", Summary: "全部完成"})
+	term := <-ch
+	if term.Type != "succeeded" || term.Seq != 7 {
+		t.Fatalf("任务级终态事件异常: %+v", term)
+	}
+	hub.mu.RLock()
+	_, hasScannerAfterTerm := hub.scanners[99]
+	hub.mu.RUnlock()
+	if hasScannerAfterTerm {
+		t.Fatal("任务级终态事件后应清理 scanners")
 	}
 }

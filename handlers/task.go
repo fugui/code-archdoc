@@ -547,7 +547,7 @@ func (h *AppHandlers) StreamTaskEvents(c *gin.Context) {
 		return
 	}
 
-	heartbeat := time.NewTicker(20 * time.Second)
+	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
 
 	for {

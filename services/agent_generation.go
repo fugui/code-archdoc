@@ -284,6 +284,12 @@ func (o *GenerationOrchestrator) executeGenerateTaskWithAgentRunner(
 	defer releaseRepoLease()
 
 	// 1. 同步沙箱、构建纯 Go RepoMap 并导出无 .git 子模块只读视图
+	o.EventHub().Publish(TaskEventVO{
+		TaskID:    taskID,
+		Type:      "step",
+		Summary:   "正在同步代码仓并构建轻量代码地图...",
+		Timestamp: time.Now(),
+	})
 	repoRoot, viewDir, commitSHA, rm, cleanupView, prepErr := o.prepareAgentWorkspace(ctx, dbCtx, repo, task.Subdirectory, task.RefName)
 	if cleanupView != nil {
 		defer cleanupView()
@@ -483,6 +489,13 @@ func (o *GenerationOrchestrator) executeGenerateTaskWithAgentRunner(
 		var docRes *agent.DocGenResult
 		var runErr error
 		if len(promptSlots) > 0 {
+			o.EventHub().Publish(TaskEventVO{
+				TaskID:     taskID,
+				Type:       "step",
+				TotalSlots: totalActive,
+				Summary:    fmt.Sprintf("工作区与参考文档目录就绪，开始生成 %d 个章节槽位", len(promptSlots)),
+				Timestamp:  time.Now(),
+			})
 			docRes, runErr = o.agentRunner.RunDocument(ctx, agent.DocGenRequest{
 				RunAttemptID:         runAttemptID,
 				BaseRevisionNo:       baseRevNo,
@@ -606,6 +619,14 @@ func (o *GenerationOrchestrator) executeGenerateTaskWithAgentRunner(
 		}); err != nil {
 			return
 		}
+		o.EventHub().Publish(TaskEventVO{
+			TaskID:         taskID,
+			Type:           "step",
+			CompletedSlots: int(completedCount.Load()),
+			TotalSlots:     totalActive,
+			Summary:        "全部章节生成完成，正在执行四级证据校验与落盘...",
+			Timestamp:      time.Now(),
+		})
 
 		docID, pErr := o.persistAgentGeneratedDocument(
 			dbCtx, taskID, repo, task.Subdirectory, task.RefName, snapID, commitSHA,
@@ -681,6 +702,12 @@ func (o *GenerationOrchestrator) executeIncrementalRefreshWithAgentRunner(
 	refSnaps := o.resolveTaskRefDocSnapshots(taskRow)
 	wholeRepoRollup := o.isWholeRepoRollup(dbCtx, repo.ID, latestDoc.Subdirectory)
 
+	o.EventHub().Publish(TaskEventVO{
+		TaskID:    taskID,
+		Type:      "step",
+		Summary:   "正在同步代码仓并构建轻量代码地图...",
+		Timestamp: time.Now(),
+	})
 	repoRoot, viewDir, commitSHA, rm, cleanupView, prepErr := o.prepareAgentWorkspace(ctx, dbCtx, repo, latestDoc.Subdirectory, latestDoc.RefName)
 	if cleanupView != nil {
 		defer cleanupView()
@@ -834,6 +861,13 @@ func (o *GenerationOrchestrator) executeIncrementalRefreshWithAgentRunner(
 	var docRes *agent.DocGenResult
 	var runErr error
 	if len(promptSlots) > 0 {
+		o.EventHub().Publish(TaskEventVO{
+			TaskID:     taskID,
+			Type:       "step",
+			TotalSlots: totalActive,
+			Summary:    fmt.Sprintf("工作区与参考文档目录就绪，开始增量刷新 %d 个章节槽位", len(promptSlots)),
+			Timestamp:  time.Now(),
+		})
 		incRefDir, incRefCtx := o.prepareAgentRefDocs(refSnaps)
 		docRes, runErr = o.agentRunner.RunDocument(ctx, agent.DocGenRequest{
 			RunAttemptID:         runAttemptID,
@@ -928,6 +962,14 @@ func (o *GenerationOrchestrator) executeIncrementalRefreshWithAgentRunner(
 	}); err != nil {
 		return
 	}
+	o.EventHub().Publish(TaskEventVO{
+		TaskID:         taskID,
+		Type:           "step",
+		CompletedSlots: int(completedCount.Load()),
+		TotalSlots:     totalActive,
+		Summary:        "增量刷新生成完成，正在执行四级证据校验与落盘...",
+		Timestamp:      time.Now(),
+	})
 
 	generated := map[string]agent.SlotOutput{}
 	if docRes != nil {
