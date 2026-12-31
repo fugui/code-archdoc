@@ -150,6 +150,10 @@ func main() {
 		config.AppConfig.Storage.SandboxDir(),
 		config.AppConfig.Storage.MaxFileBytes,
 	).WithLeaseManager(leaseMgr).
+		WithSharedCodesDir(
+			config.AppConfig.Storage.SharedCodesDir(),
+			config.AppConfig.Storage.IsSharedWriteEnabled(),
+		).
 		WithExtractLimits(
 			config.AppConfig.Extract.MaxRepoFiles,
 			time.Duration(config.AppConfig.Extract.MaxRepoDurationSeconds)*time.Second,
@@ -251,6 +255,7 @@ func main() {
 		PublishDir:      config.AppConfig.Storage.EffectivePublishDir(),
 		SandboxMaxBytes: config.AppConfig.Storage.SandboxMaxMB * 1024 * 1024,
 		ReapInterval:    time.Duration(config.AppConfig.Storage.ReapIntervalMins) * time.Minute,
+		SharedCodesMode: config.AppConfig.Storage.IsSharedCodesEnabled(),
 	}, snapStore, govStore, leaseMgr, taskScheduler)
 	reaperSvc.Start(bgCtx)
 

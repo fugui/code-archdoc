@@ -83,12 +83,32 @@ type AuthSection struct {
 // StorageSection 定义本地受控存储目录、磁盘配额与文件大小阈值配置
 type StorageSection struct {
 	DataDir             string `yaml:"data_dir"`                // 统一根数据目录，默认 "./data"
+	CodesDir            string `yaml:"codes_dir"`               // 可选：指向 code-shield 的共享 codes 目录以复用克隆缓存；留空则使用独立 <data_dir>/sandbox_dir
+	SharedWriteEnabled  *bool  `yaml:"shared_write_enabled"`    // 共享 codes_dir 模式下是否允许拉取最新代码及缺失时完整克隆至私有 ref，默认 true；false 时纯只读复用缓存
 	PublishDir          string `yaml:"publish_dir"`             // 可选独立覆盖 publish_dir 路径，默认 "<data_dir>/publish_dir"
 	SandboxMaxMB        int64  `yaml:"sandbox_max_mb"`          // 默认 20480 (20 GB)
 	MaxFileBytes        int64  `yaml:"max_file_bytes"`          // L1 降噪单文件上限，默认 1048576 (1 MB)
 	RefDocMaxBytes      int64  `yaml:"ref_doc_max_bytes"`       // 架构参考 Markdown 单篇体积上限，默认 524288 (512 KB)
 	DocRepoMaxSyncFiles int    `yaml:"doc_repo_max_sync_files"` // 文档仓单次同步 Markdown 文件数量上限，默认 1000
 	ReapIntervalMins    int    `yaml:"reap_interval_mins"`      // LRU 回收周期，默认 10 分钟
+}
+
+// SharedCodesDir 返回可选的共享 code-shield codes 目录（留空表示使用独立 sandbox_dir）。
+func (s StorageSection) SharedCodesDir() string {
+	return strings.TrimSpace(s.CodesDir)
+}
+
+// IsSharedCodesEnabled 判断是否启用了共享 codes_dir 模式。
+func (s StorageSection) IsSharedCodesEnabled() bool {
+	return s.SharedCodesDir() != ""
+}
+
+// IsSharedWriteEnabled 返回共享 codes_dir 模式下是否允许通过 FetchBranchToRef 拉取最新代码与冷启动克隆（默认 true）。
+func (s StorageSection) IsSharedWriteEnabled() bool {
+	if s.SharedWriteEnabled == nil {
+		return true
+	}
+	return *s.SharedWriteEnabled
 }
 
 // SandboxDir 返回 Git 沙箱根目录。

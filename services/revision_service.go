@@ -1068,7 +1068,12 @@ func (s *RevisionService) verifyAndAppend(
 
 	var repoRoot, scopeRoot string
 	if s.snapSvc != nil {
-		if rRoot, sRoot, ok := s.snapSvc.ResolveSandboxScope(doc.RepoID, doc.Subdirectory); ok {
+		if s.snapSvc.IsSharedCodesMode() {
+			if rRoot, sRoot, ok := s.snapSvc.ResolveExportedViewScope(doc.RepoID, commitSHA, doc.Subdirectory); ok {
+				repoRoot = rRoot
+				scopeRoot = sRoot
+			}
+		} else if rRoot, sRoot, ok := s.snapSvc.ResolveSandboxScope(doc.RepoID, doc.Subdirectory); ok {
 			repoRoot = rRoot
 			scopeRoot = sRoot
 		}

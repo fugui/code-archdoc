@@ -230,20 +230,33 @@ func (o *GenerationOrchestrator) prepareAgentWorkspace(
 		return "", "", "", nil, nil, snapErr
 	}
 	repoRoot = snapReady.RepoRoot
+	gitSrcDir := snapReady.GitRepoDir
+	if gitSrcDir == "" {
+		gitSrcDir = repoRoot
+	}
 	rm = snapReady.RepoMap
 	if snapReady.Snapshot != nil {
 		commitSHA = snapReady.Snapshot.CommitSHA
 	}
-	lockErr := o.snapSvc.WithRepoReadLock(repo.ID, func() error {
-		var vErr error
-		viewDir, cleanup, vErr = o.snapSvc.ExportReadOnlySubmoduleView(ctx, repo.ID, repoRoot, commitSHA, subdir)
-		return vErr
-	})
-	if lockErr != nil {
+	var vErr error
+	if o.snapSvc.IsSharedCodesMode() {
+		// 共享模式：ExportReadOnlySubmoduleView 内部仅在秒级 git archive 阶段持两层共享读锁
+		viewDir, cleanup, vErr = o.snapSvc.ExportReadOnlySubmoduleView(ctx, repo.ID, gitSrcDir, commitSHA, subdir)
+	} else {
+		vErr = o.snapSvc.WithRepoReadLock(repo.ID, func() error {
+			var innerErr error
+			viewDir, cleanup, innerErr = o.snapSvc.ExportReadOnlySubmoduleView(ctx, repo.ID, gitSrcDir, commitSHA, subdir)
+			return innerErr
+		})
+	}
+	if vErr != nil {
 		if cleanup != nil {
 			cleanup()
 		}
-		return "", "", "", nil, nil, lockErr
+		return "", "", "", nil, nil, vErr
+	}
+	if repoRoot == "" && o.snapSvc.IsSharedCodesMode() {
+		repoRoot = viewDir
 	}
 	if cleanup == nil {
 		cleanup = func() {}

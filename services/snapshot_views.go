@@ -22,9 +22,9 @@ import (
 )
 
 // ExportReadOnlySubmoduleView 为单常驻 opencode serve 提供安全的目标工作目录（ADR-15 P0-1）：
-//   - 整仓模式（subdir == ""）：直接返回受管只读工作树路径；
-//   - Monorepo 子模块模式（subdir != ""）：基于固定提交导出不含顶层 .git 的纯只读子目录至 sandbox_views，
-//     利用无 .git 自然收敛 OpenCode 原生文件访问边界，彻底阻断兄弟子模块串读与路径漂移。
+//   - 独立模式整仓（subdir == ""）：直接返回受管只读工作树路径；
+//   - 共享 codes_dir 模式（整仓或子模块）与独立模式子模块：基于固定提交通过 git archive 导出不含顶层 .git 与 .env* 的纯只读目录至 sandbox_views，
+//     彻底阻断兄弟子模块串读、工作树竞态与路径漂移；共享模式下严禁降级拷贝 code-shield 工作树。
 func (s *SnapshotService) ExportReadOnlySubmoduleView(
 	ctx context.Context,
 	repoID uint,
@@ -43,7 +43,7 @@ func (s *SnapshotService) ExportReadOnlySubmoduleView(
 	if err != nil {
 		return "", nil, err
 	}
-	if normSub == "" {
+	if normSub == "" && !s.IsSharedCodesMode() {
 		return repoRoot, func() {}, nil
 	}
 
@@ -52,22 +52,15 @@ func (s *SnapshotService) ExportReadOnlySubmoduleView(
 		return "", nil, fmt.Errorf("创建只读视图根目录失败: %w", err)
 	}
 
-	shaShort := commitSHA
-	if len(shaShort) > 12 {
-		shaShort = shaShort[:12]
-	}
-	if shaShort == "" {
-		shaShort = "head"
-	}
-	subSum := sha256.Sum256([]byte(normSub))
+	shaShort := shortCommitSHA(commitSHA)
 	// 升级目录前缀为 v2_repo_，使历史并发竞态可能遗留的残缺旧视图自动失效
-	viewName := fmt.Sprintf("v2_repo_%d_%s_%s", repoID, shaShort, hex.EncodeToString(subSum[:])[:10])
+	viewName := viewDirName(repoID, commitSHA, normSub)
 	targetDir, err := sandbox.SafeJoin(viewsBase, viewName)
 	if err != nil {
 		return "", nil, err
 	}
 
-	// 快路径：同一提交同一子模块视图已存在且不含 .git，续期 mtime 后直接复用
+	// 快路径：同一提交同一范围视图已存在且不含 .git，续期 mtime 后直接复用
 	if reuseReadyView(targetDir) {
 		return targetDir, func() {}, nil
 	}
@@ -76,11 +69,10 @@ func (s *SnapshotService) ExportReadOnlySubmoduleView(
 		if reuseReadyView(targetDir) {
 			return targetDir, nil
 		}
-		if st, statErr := os.Stat(targetDir); statErr == nil {
+		if _, statErr := os.Stat(targetDir); statErr == nil {
 			if err := os.RemoveAll(targetDir); err != nil {
 				return nil, fmt.Errorf("清理无效只读视图目录失败: %w", err)
 			}
-			_ = st
 		}
 
 		stageDir, mkErr := os.MkdirTemp(viewsBase, "."+viewName+".tmp-*")
@@ -106,17 +98,35 @@ func (s *SnapshotService) ExportReadOnlySubmoduleView(
 		exportCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 		defer cancel()
 
-		// 优先通过 git archive <sha> -- <subdir> 从固定提交无损导出（天然不含 .git）
+		// 优先通过 git archive <sha> [-- <subdir>] 从固定提交无损导出（天然不含 .git）
 		archived := false
+		var lastArchErr error
 		if strings.TrimSpace(commitSHA) != "" {
-			if archErr := exportViaGitArchive(exportCtx, repoRoot, commitSHA, normSub, stageDir); archErr == nil {
-				archived = true
+			runArchive := func() error {
+				return exportViaGitArchive(exportCtx, repoRoot, commitSHA, normSub, stageDir)
+			}
+			if s.IsSharedCodesMode() {
+				lastArchErr = s.WithRepoSharedReadLock(exportCtx, repoID, repoRoot, runArchive)
 			} else {
-				log.Printf("[%s] git archive 导出子模块只读视图失败，降级为受限只读复制 (repo=%d, subdir=%q, sha=%s): %v",
-					config.ServiceName, repoID, normSub, shaShort, archErr)
+				lastArchErr = runArchive()
+			}
+			if lastArchErr == nil {
+				archived = true
 			}
 		}
 		if !archived {
+			// 共享模式下严禁降级拷贝 code-shield 工作树（可能处于其他分支或 --no-checkout 空工作树）
+			if s.IsSharedCodesMode() {
+				if lastArchErr != nil {
+					return nil, fmt.Errorf("共享模式 git archive 导出只读视图失败 (repo=%d, subdir=%q, sha=%s): %w",
+						repoID, normSub, shaShort, lastArchErr)
+				}
+				return nil, fmt.Errorf("共享模式导出只读视图缺少有效 commitSHA (repo=%d, subdir=%q)", repoID, normSub)
+			}
+			if lastArchErr != nil {
+				log.Printf("[%s] git archive 导出子模块只读视图失败，降级为受限只读复制 (repo=%d, subdir=%q, sha=%s): %v",
+					config.ServiceName, repoID, normSub, shaShort, lastArchErr)
+			}
 			// 重建独占暂存目录，防止 git archive 半写残留的 0440 文件导致降级复制 permission denied
 			if rmErr := os.RemoveAll(stageDir); rmErr != nil && !os.IsNotExist(rmErr) {
 				return nil, fmt.Errorf("重建暂存目录失败: %w", rmErr)
@@ -164,12 +174,37 @@ func (s *SnapshotService) ExportReadOnlySubmoduleView(
 	return val.(string), func() {}, nil
 }
 
-func reuseReadyView(targetDir string) bool {
+func shortCommitSHA(commitSHA string) string {
+	shaShort := strings.TrimSpace(commitSHA)
+	if len(shaShort) > 12 {
+		shaShort = shaShort[:12]
+	}
+	if shaShort == "" {
+		shaShort = "head"
+	}
+	return shaShort
+}
+
+func viewDirName(repoID uint, commitSHA, normSub string) string {
+	shaShort := shortCommitSHA(commitSHA)
+	if normSub == "" {
+		return fmt.Sprintf("v2_repo_%d_%s_root", repoID, shaShort)
+	}
+	subSum := sha256.Sum256([]byte(normSub))
+	return fmt.Sprintf("v2_repo_%d_%s_%s", repoID, shaShort, hex.EncodeToString(subSum[:])[:10])
+}
+
+func isReadyViewDir(targetDir string) bool {
 	st, statErr := os.Stat(targetDir)
 	if statErr != nil || !st.IsDir() {
 		return false
 	}
-	if _, gitErr := os.Stat(filepath.Join(targetDir, ".git")); !os.IsNotExist(gitErr) {
+	_, gitErr := os.Stat(filepath.Join(targetDir, ".git"))
+	return os.IsNotExist(gitErr)
+}
+
+func reuseReadyView(targetDir string) bool {
+	if !isReadyViewDir(targetDir) {
 		return false
 	}
 	touchViewDir(targetDir)
@@ -184,7 +219,13 @@ func touchViewDir(dir string) {
 }
 
 func exportViaGitArchive(ctx context.Context, repoRoot, commitSHA, normSub, destDir string) error {
-	cmd := exec.CommandContext(ctx, "git", "-C", repoRoot, "archive", "--format=tar", commitSHA, "--", normSub)
+	args := []string{"-C", repoRoot, "archive", "--format=tar", commitSHA}
+	prefix := ""
+	if normSub != "" {
+		args = append(args, "--", normSub)
+		prefix = strings.TrimRight(normSub, "/") + "/"
+	}
+	cmd := exec.CommandContext(ctx, "git", args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -193,7 +234,6 @@ func exportViaGitArchive(ctx context.Context, repoRoot, commitSHA, normSub, dest
 	}
 
 	tr := tar.NewReader(&stdout)
-	prefix := strings.TrimRight(normSub, "/") + "/"
 	extractedAny := false
 	for {
 		hdr, err := tr.Next()
@@ -204,10 +244,13 @@ func exportViaGitArchive(ctx context.Context, repoRoot, commitSHA, normSub, dest
 			return err
 		}
 		cleanName := strings.TrimPrefix(filepath.ToSlash(hdr.Name), "./")
-		if !strings.HasPrefix(cleanName, prefix) {
-			continue
+		rel := cleanName
+		if prefix != "" {
+			if !strings.HasPrefix(cleanName, prefix) {
+				continue
+			}
+			rel = strings.TrimPrefix(cleanName, prefix)
 		}
-		rel := strings.TrimPrefix(cleanName, prefix)
 		if rel == "" || rel == "." {
 			continue
 		}
@@ -386,5 +429,41 @@ func (s *SnapshotService) BuildRepoMapForScope(
 		SkippedFiles:        walkRes.Stats.SkippedFiles,
 		SkippedNoiseSummary: walkRes.Stats.SkippedByRule,
 		Reader:              reader,
+	})
+}
+
+// buildRepoMapFromExportedSubdir 直接对已导出的无 .git 子模块只读视图构图，避免共享模式下为单一子模块重复导出整仓。
+func (s *SnapshotService) buildRepoMapFromExportedSubdir(
+	ctx context.Context,
+	subViewDir string,
+	normSub string,
+) (*repomap.RepoMap, error) {
+	walker := sandbox.NewFileWalker()
+	walkOpts := sandbox.WalkOptions{MaxFileBytes: s.maxFileBytes}
+	subWalk, subErr := walker.Walk(ctx, subViewDir, "", walkOpts)
+	if subErr != nil {
+		return nil, fmt.Errorf("遍历子模块只读视图失败: %w", subErr)
+	}
+	subInputs := make([]repomap.FileInput, 0, len(subWalk.Files))
+	for _, f := range subWalk.Files {
+		subInputs = append(subInputs, repomap.FileInput{
+			RelPath:  f.RelPath,
+			Language: repomap.DetectLanguage(f.RelPath),
+			Size:     f.Size,
+		})
+	}
+	subReader := func(relPath string) ([]byte, error) {
+		safeAbs, jErr := sandbox.SafeJoin(subViewDir, relPath)
+		if jErr != nil {
+			return nil, jErr
+		}
+		return os.ReadFile(safeAbs)
+	}
+	return repomap.BuildRepoMap(ctx, repomap.BuildOptions{
+		ScopePath:           normSub,
+		Files:               subInputs,
+		SkippedFiles:        subWalk.Stats.SkippedFiles,
+		SkippedNoiseSummary: subWalk.Stats.SkippedByRule,
+		Reader:              subReader,
 	})
 }

@@ -53,6 +53,8 @@ auth:
 # ── 本地受控存储与磁盘配额治理配置 ──
 storage:
   data_dir: "./data"                    # 统一根数据目录（生产推荐 /var/lib/code-archdoc，自动划分 sandbox_dir/ sandbox_views/ doc_types/ publish_dir/）
+  codes_dir: ""                         # 可选：同机部署指向 code-shield 的 codes 目录以复用克隆缓存（留空则使用独立 <data_dir>/sandbox_dir）
+  shared_write_enabled: true            # 共享 codes_dir 模式下允许拉取最新代码及缺失时完整克隆至私有 refs/archdoc/heads/*（默认 true；false 为纯只读复用缓存）
   publish_dir: ""                       # 可选覆盖已审批定稿 Markdown 发布目录（留空默认 <data_dir>/publish_dir；需与 code-bench 同机或共享挂载并保证目录 0755 可读）
   sandbox_max_mb: 20480                 # Git 沙箱磁盘上限（生产推荐 20480 MB = 20 GB，超出触发受活跃租约保护的 LRU 回收）
   max_file_bytes: 1048576               # 代码静态分析单文件体积上限（默认 1 MB，过滤超大单文件与二进制）

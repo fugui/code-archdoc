@@ -34,9 +34,10 @@ func NormalizeSubdir(raw string) (string, error)
 func SafeJoin(sandboxRoot, relPath string) (string, error)
 ```
 
-> **符号链接防逃逸与子模块无 `.git` 只读视图隔离（ADR-15 `P0-1`）**：
+> **符号链接防逃逸、只读视图隔离与共享 `code-shield` 缓存模式（ADR-15 `P0-1`）**：
 > 1. 遍历代码仓文件树与提供源码证据预览时，**禁止跟随指向沙箱外的符号链接**；发现外部符号链接记录为警告并跳过，源码预览接口直接返回 `403 Forbidden`（满足 `SC-06` 与 NFR-3）。
-> 2. **Monorepo 子模块视图隔离**：由于 `opencode v2.4.1+` `file-access.ts` 将同一 Git 仓工作树内的兄弟子模块视为内部路径，整仓模式可直接复用受管只读工作树快照；**子模块模式（`subdir != ""`）**或需排除敏感目录时，由 `SnapshotService` 基于固定提交通过 `git archive <sha> -- <subdir>`（或受限拷贝）导出**不含顶层 `.git` 的纯只读子目录** `<data_dir>/sandbox_views/repo_<id>_<sha12>_<subdir_hash>/`，将其作为 `POST /api/session` 的 `location.directory`，利用无 `.git` 自然收敛 OpenCode 原生工具边界，彻底阻断兄弟子模块串读与路径漂移。
+> 2. **Monorepo 与共享模式统一只读视图隔离**：由于 `opencode v2.4.1+` `file-access.ts` 将同一 Git 仓工作树内的兄弟子模块视为内部路径，独立整仓模式可直接复用受管只读工作树快照；**子模块模式（`subdir != ""`）**及**共享 `storage.codes_dir` 模式（整仓与子模块）**均由 `SnapshotService` 基于固定提交通过 `git archive <sha> [-- <subdir>]` 导出**不含顶层 `.git` 与 `.env*` 的 `0440` 纯只读目录** `<data_dir>/sandbox_views/v2_repo_<id>_<sha12>_(root|<subdir_hash>)/`，将其作为 `POST /api/session` 的 `location.directory`，利用无 `.git` 自然收敛 OpenCode 原生工具边界，彻底阻断兄弟子模块串读、工作树竞态与路径漂移。
+> 3. **复用 `code-shield` 共享 `codes_dir`（可选配置）**：同机同用户部署时，配置 `storage.codes_dir` 指向 `code-shield` 的 `codes` 目录即可复用克隆对象库并消除重复 clone；`storage.shared_write_enabled` 默认 `true`，通过 `gitsync.FetchBranchToRef` 将最新提交拉取至私有 `refs/archdoc/heads/*`（本地缺失时自动执行完整 `git clone --no-checkout`），**绝不修改 `code-shield` 工作树、index 或 `refs/remotes/origin/*`**。共享模式下 `git archive`、`ShowFileAtCommit`、`DiffNameStatus` 等秒级操作使用「进程内 `RWMutex` + 跨进程 `flock`」两层共享读锁（`LockShared`），**严禁包裹 OpenCode 执行期，严禁在 `git archive` 失败时降级拷贝工作树，也严禁 `SourcePreviewService` 回退读取物理工作树**。纯文档仓（`DocRepoService`）仍独立存放在 `<data_dir>/sandbox_dir`。
 
 ### 1.2 三层降噪规则引擎（`F-02`、`SC-09`）
 
@@ -219,7 +220,8 @@ stateDiagram-v2
 后台回收协程按配置周期监控 `storage.sandbox_dir` 与子模块只读导出目录 `storage.sandbox_views` 磁盘占用（**按 ADR-15 已彻底移除 `ir_cache` 与 `archdoc_code_ir_facets` 回收逻辑**）：
 
 1. **运行中任务硬保护（Lease Lock）**：`ActiveLeaseManager` 维护 `repo_id -> refCount`、`snapshot_id -> refCount` 与视图路径租约，回收器严格跳过所有活跃租约目录。
-2. **沙箱工作区与子模块只读视图回收**：总占用超过高水位（90%）时按最后访问时间从旧到新回收至低水位（75%）；已发布快照的本地工作区回收后，源码预览按 `commit_sha` 透明重拉；子模块无 `.git` 导出视图按 TTL 与 LRU 自动清理。
+2. **沙箱工作区与只读视图回收**：总占用超过高水位（90%）时按最后访问时间从旧到新回收至低水位（75%）；已发布快照的本地工作区回收后，源码预览按 `commit_sha` 透明重拉；`v2_repo_*` 无 `.git` 导出视图按 TTL 与活跃租约（`parseRepoIDFromSandboxName` 兼容新旧前缀及 `.tmp-*` 残留目录）自动清理。
+3. **共享 `codes_dir` 硬熔断**：当启用 `storage.codes_dir` 复用 `code-shield` 仓库缓存时，`ResourceReaper` 硬熔断跳过 `reapSandboxes`，**绝不删除共享代码仓目录**，仅回收 `code-archdoc` 自身的 `sandbox_views/` 与 `ref_views/`。
 
 ### 5.2 双优先级调度队列与多维并发限流 (`TaskScheduler`)
 

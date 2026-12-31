@@ -648,7 +648,11 @@ func (s *ChatService) PrepareRefine(
 
 	var repoRoot, scopeRoot string
 	if s.snapSvc != nil {
-		repoRoot, scopeRoot, _ = s.snapSvc.ResolveSandboxScope(doc.RepoID, doc.Subdirectory)
+		if s.snapSvc.IsSharedCodesMode() {
+			repoRoot, scopeRoot, _ = s.snapSvc.ResolveExportedViewScope(doc.RepoID, curRev.CommitSHA, doc.Subdirectory)
+		} else {
+			repoRoot, scopeRoot, _ = s.snapSvc.ResolveSandboxScope(doc.RepoID, doc.Subdirectory)
+		}
 	}
 
 	return &PreparedChatRefine{

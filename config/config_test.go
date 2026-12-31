@@ -31,6 +31,10 @@ func TestLoadConfigDefaultsAndOverrides(t *testing.T) {
 	if AppConfig.Storage.RefDocsDir() != filepath.Join("./data", "ref_docs") {
 		t.Fatalf("期望默认 RefDocsDir=./data/ref_docs，实际为 %q", AppConfig.Storage.RefDocsDir())
 	}
+	if AppConfig.Storage.SharedCodesDir() != "" || AppConfig.Storage.IsSharedCodesEnabled() || !AppConfig.Storage.IsSharedWriteEnabled() {
+		t.Fatalf("期望默认关闭共享 codes_dir 且 SharedWriteEnabled=true，实际 codes=%q enabled=%v write=%v",
+			AppConfig.Storage.SharedCodesDir(), AppConfig.Storage.IsSharedCodesEnabled(), AppConfig.Storage.IsSharedWriteEnabled())
+	}
 	if AppConfig.Scheduler.MaxLLMConcurrency != 8 || AppConfig.Scheduler.MaxUserConcurrency != 2 || AppConfig.Scheduler.InteractiveQueueCap != 64 || AppConfig.Scheduler.BatchQueueCap != 256 {
 		t.Fatalf("Scheduler 默认值异常: %+v", AppConfig.Scheduler)
 	}
@@ -58,6 +62,8 @@ func TestLoadConfigDefaultsAndOverrides(t *testing.T) {
 	customYAML := `
 storage:
   data_dir: "/tmp/archdoc-data"
+  codes_dir: "/srv/code-shield/codes"
+  shared_write_enabled: false
   publish_dir: "/tmp/archdoc-pub"
   max_file_bytes: 524288
 drift:
@@ -96,6 +102,10 @@ opencode:
 	}
 	if AppConfig.Storage.EffectivePublishDir() != "/tmp/archdoc-pub" {
 		t.Fatalf("自定义 PublishDir 未生效: %q", AppConfig.Storage.EffectivePublishDir())
+	}
+	if AppConfig.Storage.SharedCodesDir() != "/srv/code-shield/codes" || !AppConfig.Storage.IsSharedCodesEnabled() || AppConfig.Storage.IsSharedWriteEnabled() {
+		t.Fatalf("自定义共享 codes_dir 配置未生效: codes=%q enabled=%v write=%v",
+			AppConfig.Storage.SharedCodesDir(), AppConfig.Storage.IsSharedCodesEnabled(), AppConfig.Storage.IsSharedWriteEnabled())
 	}
 	if AppConfig.Storage.SandboxDir() != "/tmp/archdoc-data/sandbox_dir" ||
 		AppConfig.Storage.SandboxViewsDir() != "/tmp/archdoc-data/sandbox_views" ||

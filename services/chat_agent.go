@@ -128,15 +128,26 @@ func (s *ChatService) executeRefineStreamWithAgentRunner(
 	if s.snapSvc != nil && s.masterRepo != nil {
 		if repo, rErr := s.masterRepo.GetRepository(ctx, prep.Doc.RepoID); rErr == nil && repo != nil {
 			if repoRoot, commitSHA, sErr := s.snapSvc.EnsureSandboxSynced(ctx, repo, prep.Doc.RefName); sErr == nil {
-				lockErr := s.snapSvc.WithRepoReadLock(prep.Doc.RepoID, func() error {
+				var lockErr error
+				if s.snapSvc.IsSharedCodesMode() {
 					vDir, cleanFn, vErr := s.snapSvc.ExportReadOnlySubmoduleView(ctx, prep.Doc.RepoID, repoRoot, commitSHA, prep.Doc.Subdirectory)
 					if vErr != nil {
-						return vErr
+						lockErr = vErr
+					} else {
+						workDir = vDir
+						cleanupView = cleanFn
 					}
-					workDir = vDir
-					cleanupView = cleanFn
-					return nil
-				})
+				} else {
+					lockErr = s.snapSvc.WithRepoReadLock(prep.Doc.RepoID, func() error {
+						vDir, cleanFn, vErr := s.snapSvc.ExportReadOnlySubmoduleView(ctx, prep.Doc.RepoID, repoRoot, commitSHA, prep.Doc.Subdirectory)
+						if vErr != nil {
+							return vErr
+						}
+						workDir = vDir
+						cleanupView = cleanFn
+						return nil
+					})
+				}
 				if lockErr != nil {
 					log.Printf("[%s] Canvas Studio 导出子模块只读视图失败 (repo=%d, subdir=%q): %v",
 						config.ServiceName, prep.Doc.RepoID, prep.Doc.Subdirectory, lockErr)

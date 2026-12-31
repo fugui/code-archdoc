@@ -29,6 +29,7 @@ type ReaperConfig struct {
 	ReapInterval    time.Duration
 	HighWatermark   float64 // 默认 0.90
 	LowWatermark    float64 // 默认 0.75
+	SharedCodesMode bool    // 启用共享 code-shield codes_dir 模式时硬熔断，严禁删除任何仓库目录
 }
 
 // ReapResultVO 对应 POST /api/admin/storage/reap 响应。
@@ -185,6 +186,10 @@ func (r *ResourceReaper) Reap(ctx context.Context) (*ReapResultVO, error) {
 }
 
 func (r *ResourceReaper) reapSandboxes(ctx context.Context) (reaped int, freed int64, skipped int, err error) {
+	// 共享 code-shield codes_dir 模式硬熔断：严禁回收或删除共享代码仓目录
+	if r.cfg.SharedCodesMode {
+		return 0, 0, 0, nil
+	}
 	root := strings.TrimSpace(r.cfg.SandboxDir)
 	if root == "" {
 		return 0, 0, 0, nil

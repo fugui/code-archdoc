@@ -149,75 +149,136 @@ func (s *SourcePreviewService) GetSourcePreview(ctx context.Context, req SourceP
 	releaseRepoLease := s.leaseMgr.AcquireRepo(doc.RepoID)
 	defer releaseRepoLease()
 
-	// 定位本地沙箱目录；若已被 LRU 回收缺失，则按仓库配置通过 SnapshotService 持写锁自动重新拉取
-	repoDir := filepath.Join(s.sandboxDir, fmt.Sprintf("repo_%d", doc.RepoID))
-	if _, statErr := os.Stat(repoDir); os.IsNotExist(statErr) {
-		if repo != nil && strings.TrimSpace(repo.URL) != "" {
-			if s.snapSvc != nil {
-				syncedPath, _, syncErr := s.snapSvc.EnsureSandboxSynced(ctx, repo, doc.RefName)
-				if syncErr != nil {
-					return nil, fmt.Errorf("自动重拉代码沙箱失败: %w", syncErr)
+	var contentBytes []byte
+	if s.snapSvc != nil && s.snapSvc.IsSharedCodesMode() {
+		if repo == nil || strings.TrimSpace(repo.URL) == "" {
+			return nil, models.ErrNotFound
+		}
+		repoDir, rErr := s.snapSvc.ResolveRepoLocalPath(doc.RepoID, repo.URL)
+		if rErr != nil {
+			return nil, fmt.Errorf("解析共享代码仓路径失败: %w", rErr)
+		}
+		_, gitStatErr := os.Stat(filepath.Join(repoDir, ".git"))
+		if os.IsNotExist(gitStatErr) || commit == "" {
+			syncedPath, syncedSHA, syncErr := s.snapSvc.EnsureSandboxSynced(ctx, repo, doc.RefName)
+			if syncErr != nil {
+				return nil, fmt.Errorf("同步共享代码仓失败: %w", syncErr)
+			}
+			if syncedPath != "" {
+				repoDir = syncedPath
+			}
+			if commit == "" {
+				commit = syncedSHA
+			}
+		}
+		if commit == "" {
+			return nil, models.ErrNotFound
+		}
+
+		gitRelPath := cleanRelFile
+		if !isRepoScope && doc.Subdirectory != "" {
+			gitRelPath = path.Join(doc.Subdirectory, cleanRelFile)
+		}
+		gitRelPath = path.Clean(strings.TrimPrefix(gitRelPath, "./"))
+		if isLexicalPathEscape(gitRelPath) {
+			return nil, sandbox.ErrPathEscape
+		}
+
+		var readErr error
+		showFn := func() error {
+			data, sErr := gitsync.ShowFileAtCommit(ctx, repoDir, commit, gitRelPath)
+			if sErr != nil {
+				return sErr
+			}
+			contentBytes = data
+			return nil
+		}
+		readErr = s.snapSvc.WithRepoSharedReadLock(ctx, doc.RepoID, repoDir, showFn)
+		if readErr != nil && s.snapSvc.IsSharedWriteEnabled() {
+			// 先释放读锁再持独占写锁补拉缺失提交对象，严禁锁嵌套死锁
+			lock, lockErr := gitsync.AcquireRepoLock(ctx, s.snapSvc.SharedCodesDir(), repoDir, gitsync.LockExclusive)
+			if lockErr == nil {
+				fetchErr := gitsync.FetchCommitMetadata(ctx, repoDir, repo.URL, commit)
+				_ = lock.Release()
+				if fetchErr == nil {
+					readErr = s.snapSvc.WithRepoSharedReadLock(ctx, doc.RepoID, repoDir, showFn)
 				}
-				if syncedPath != "" {
-					repoDir = syncedPath
-				}
-			} else if s.gitSyncer != nil {
-				syncRes, syncErr := s.gitSyncer.Sync(ctx, gitsync.SyncOptions{
-					RepoURL:        repo.URL,
-					LocalPath:      repoDir,
-					Branch:         doc.RefName,
-					Depth:          1,
-					AutoHealCache:  true,
-					CleanUntracked: true,
-				})
-				if syncErr != nil {
-					return nil, fmt.Errorf("自动重拉代码沙箱失败: %w", syncErr)
-				}
-				if syncRes != nil && syncRes.LocalPath != "" {
-					repoDir = syncRes.LocalPath
+			}
+		}
+		if readErr != nil {
+			// 共享模式下严禁回退读取 code-shield 物理工作树文件
+			return nil, models.ErrNotFound
+		}
+	} else {
+		// 独立模式：定位本地沙箱目录；若已被 LRU 回收缺失，则按仓库配置通过 SnapshotService 持写锁自动重新拉取
+		repoDir := filepath.Join(s.sandboxDir, fmt.Sprintf("repo_%d", doc.RepoID))
+		if _, statErr := os.Stat(repoDir); os.IsNotExist(statErr) {
+			if repo != nil && strings.TrimSpace(repo.URL) != "" {
+				if s.snapSvc != nil {
+					syncedPath, _, syncErr := s.snapSvc.EnsureSandboxSynced(ctx, repo, doc.RefName)
+					if syncErr != nil {
+						return nil, fmt.Errorf("自动重拉代码沙箱失败: %w", syncErr)
+					}
+					if syncedPath != "" {
+						repoDir = syncedPath
+					}
+				} else if s.gitSyncer != nil {
+					syncRes, syncErr := s.gitSyncer.Sync(ctx, gitsync.SyncOptions{
+						RepoURL:        repo.URL,
+						LocalPath:      repoDir,
+						Branch:         doc.RefName,
+						Depth:          1,
+						AutoHealCache:  true,
+						CleanUntracked: true,
+					})
+					if syncErr != nil {
+						return nil, fmt.Errorf("自动重拉代码沙箱失败: %w", syncErr)
+					}
+					if syncRes != nil && syncRes.LocalPath != "" {
+						repoDir = syncRes.LocalPath
+					}
+				} else {
+					return nil, models.ErrNotFound
 				}
 			} else {
 				return nil, models.ErrNotFound
 			}
-		} else {
-			return nil, models.ErrNotFound
 		}
-	}
 
-	var contentBytes []byte
-	readFn := func() error {
-		scopeRoot := repoDir
-		readSubdir := doc.Subdirectory
-		if isRepoScope {
-			readSubdir = ""
-		} else if doc.Subdirectory != "" {
-			joinedScope, sErr := sandbox.SafeJoin(repoDir, doc.Subdirectory)
-			if sErr != nil {
+		readFn := func() error {
+			scopeRoot := repoDir
+			readSubdir := doc.Subdirectory
+			if isRepoScope {
+				readSubdir = ""
+			} else if doc.Subdirectory != "" {
+				joinedScope, sErr := sandbox.SafeJoin(repoDir, doc.Subdirectory)
+				if sErr != nil {
+					return sandbox.ErrPathEscape
+				}
+				scopeRoot = joinedScope
+			}
+
+			// 强制经 SafeJoin + EvalSymlinks 阻断目录穿越与仓库内指向沙箱外文件的符号链接逃逸（SC-06）
+			targetPath, safeErr := sandbox.SafeJoin(scopeRoot, fileRaw)
+			if safeErr != nil {
 				return sandbox.ErrPathEscape
 			}
-			scopeRoot = joinedScope
-		}
 
-		// 强制经 SafeJoin + EvalSymlinks 阻断目录穿越与仓库内指向沙箱外文件的符号链接逃逸（SC-06）
-		targetPath, safeErr := sandbox.SafeJoin(scopeRoot, fileRaw)
-		if safeErr != nil {
-			return sandbox.ErrPathEscape
+			data, rErr := s.readSourceBytes(ctx, repoDir, repo, readSubdir, commit, cleanRelFile, targetPath)
+			if rErr != nil {
+				return rErr
+			}
+			contentBytes = data
+			return nil
 		}
-
-		data, rErr := s.readSourceBytes(ctx, repoDir, repo, readSubdir, commit, cleanRelFile, targetPath)
-		if rErr != nil {
-			return rErr
+		if s.snapSvc != nil {
+			err = s.snapSvc.WithRepoReadLock(doc.RepoID, readFn)
+		} else {
+			err = readFn()
 		}
-		contentBytes = data
-		return nil
-	}
-	if s.snapSvc != nil {
-		err = s.snapSvc.WithRepoReadLock(doc.RepoID, readFn)
-	} else {
-		err = readFn()
-	}
-	if err != nil {
-		return nil, err
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	lang := detectSourceLanguage(cleanRelFile)

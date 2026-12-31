@@ -149,6 +149,9 @@ func (s *DriftOrchestrator) EvaluateRepoCodeDrift(
 	releaseRepoLease := s.leaseMgr.AcquireRepo(repo.RepoID)
 	defer releaseRepoLease()
 
+	if s.snapSvc != nil && s.snapSvc.IsSharedCodesMode() {
+		return s.evaluateRepoCodeDriftLocked(ctx, repo, docs, remoteHeadSHA, resolvedBranch)
+	}
 	evalFn := func() error {
 		return s.evaluateRepoCodeDriftLocked(ctx, repo, docs, remoteHeadSHA, resolvedBranch)
 	}
@@ -165,11 +168,22 @@ func (s *DriftOrchestrator) evaluateRepoCodeDriftLocked(
 	remoteHeadSHA string,
 	resolvedBranch string,
 ) error {
+	sharedMode := s.snapSvc != nil && s.snapSvc.IsSharedCodesMode()
 	localPath := filepath.Join(s.sandboxDir, fmt.Sprintf("repo_%d", repo.RepoID))
+	if sharedMode {
+		resolved, rErr := s.snapSvc.ResolveRepoLocalPath(repo.RepoID, repo.RepoURL)
+		if rErr != nil {
+			log.Printf("[%s] 解析共享代码仓路径失败 (repo=%d): %v", config.ServiceName, repo.RepoID, rErr)
+			localPath = ""
+		} else {
+			localPath = resolved
+		}
+	}
 	gitDir, cleanupTmp, repoReady := s.ensureMetadataGitDir(ctx, localPath, repo.RepoURL, remoteHeadSHA)
 	if cleanupTmp != nil {
 		defer cleanupTmp()
 	}
+	usingSharedGit := sharedMode && gitDir != "" && gitDir == localPath
 
 	// 按 publishedCommitSHA 缓存 DiffNameStatus，避免同仓库多 DocType 重复调用 git diff
 	diffCache := make(map[string][]gitsync.ChangedFile)
@@ -215,13 +229,45 @@ func (s *DriftOrchestrator) evaluateRepoCodeDriftLocked(
 		changedFiles, cached := diffCache[pubSHA]
 		if !cached && !diffErrCache[pubSHA] {
 			// 确保 base 与 head 两个提交对象都存在后再做零签出 diff
-			if fetchErr := gitsync.FetchCommitMetadata(ctx, gitDir, repo.RepoURL, pubSHA); fetchErr != nil {
-				log.Printf("[%s] 预拉取基线提交 %s 失败（后续仍尝试 diff）: %v", config.ServiceName, pubSHA, fetchErr)
+			if !usingSharedGit {
+				if fetchErr := gitsync.FetchCommitMetadata(ctx, gitDir, repo.RepoURL, pubSHA); fetchErr != nil {
+					log.Printf("[%s] 预拉取基线提交 %s 失败（后续仍尝试 diff）: %v", config.ServiceName, pubSHA, fetchErr)
+				}
+				if fetchErr := gitsync.FetchCommitMetadata(ctx, gitDir, repo.RepoURL, remoteHeadSHA); fetchErr != nil {
+					log.Printf("[%s] 预拉取远端提交 %s 失败（后续仍尝试 diff）: %v", config.ServiceName, remoteHeadSHA, fetchErr)
+				}
+			} else if s.snapSvc.IsSharedWriteEnabled() {
+				// 共享模式下仅在允许写入时持独占写锁预拉取元数据对象，且绝不嵌套读锁
+				if lock, lockErr := gitsync.AcquireRepoLock(ctx, s.snapSvc.SharedCodesDir(), gitDir, gitsync.LockExclusive); lockErr == nil {
+					if fetchErr := gitsync.FetchCommitMetadata(ctx, gitDir, repo.RepoURL, pubSHA); fetchErr != nil {
+						log.Printf("[%s] 共享仓预拉取基线提交 %s 失败（后续仍尝试 diff）: %v", config.ServiceName, pubSHA, fetchErr)
+					}
+					if fetchErr := gitsync.FetchCommitMetadata(ctx, gitDir, repo.RepoURL, remoteHeadSHA); fetchErr != nil {
+						log.Printf("[%s] 共享仓预拉取远端提交 %s 失败（后续仍尝试 diff）: %v", config.ServiceName, remoteHeadSHA, fetchErr)
+					}
+					if relErr := lock.Release(); relErr != nil {
+						log.Printf("[%s] 释放共享仓写锁失败: %v", config.ServiceName, relErr)
+					}
+				} else {
+					log.Printf("[%s] 获取共享仓写锁预拉取元数据失败: %v", config.ServiceName, lockErr)
+				}
 			}
-			if fetchErr := gitsync.FetchCommitMetadata(ctx, gitDir, repo.RepoURL, remoteHeadSHA); fetchErr != nil {
-				log.Printf("[%s] 预拉取远端提交 %s 失败（后续仍尝试 diff）: %v", config.ServiceName, remoteHeadSHA, fetchErr)
+
+			var (
+				cfs  []gitsync.ChangedFile
+				dErr error
+			)
+			diffFn := func() error {
+				cfs, dErr = gitsync.DiffNameStatus(ctx, gitDir, pubSHA, remoteHeadSHA)
+				return dErr
 			}
-			cfs, dErr := gitsync.DiffNameStatus(ctx, gitDir, pubSHA, remoteHeadSHA)
+			if usingSharedGit {
+				if lockErr := s.snapSvc.WithRepoSharedReadLock(ctx, repo.RepoID, gitDir, diffFn); lockErr != nil && dErr == nil {
+					dErr = lockErr
+				}
+			} else {
+				_ = diffFn()
+			}
 			if dErr != nil {
 				log.Printf("[%s] 计算仓库 #%d (%s..%s) DiffNameStatus 失败，降级为 repo_level: %v",
 					config.ServiceName, repo.RepoID, pubSHA, remoteHeadSHA, dErr)
@@ -252,11 +298,35 @@ func (s *DriftOrchestrator) evaluateRepoCodeDriftLocked(
 			ChangedFiles:       changedFiles,
 			Sections:           sectionsInput,
 			ReadBlob: func(rCtx context.Context, commitSHA, repoRelPath string) ([]byte, error) {
-				return gitsync.ShowFileAtCommit(rCtx, gitDir, commitSHA, repoRelPath)
+				if !usingSharedGit {
+					return gitsync.ShowFileAtCommit(rCtx, gitDir, commitSHA, repoRelPath)
+				}
+				var data []byte
+				var sErr error
+				lockErr := s.snapSvc.WithRepoSharedReadLock(rCtx, repo.RepoID, gitDir, func() error {
+					data, sErr = gitsync.ShowFileAtCommit(rCtx, gitDir, commitSHA, repoRelPath)
+					return sErr
+				})
+				if sErr != nil {
+					return nil, sErr
+				}
+				return data, lockErr
 			},
 			ReadDiffU0: func(rCtx context.Context, oldSHA, newSHA, repoRelPath string) (string, error) {
-				out, _, diffErr := gitsync.ExecCommandWithProcessGroup(rCtx, gitDir, "git", "diff", "-U0", oldSHA, newSHA, "--", repoRelPath)
-				return string(out), diffErr
+				if !usingSharedGit {
+					out, _, diffErr := gitsync.ExecCommandWithProcessGroup(rCtx, gitDir, "git", "diff", "-U0", oldSHA, newSHA, "--", repoRelPath)
+					return string(out), diffErr
+				}
+				var out []byte
+				var diffErr error
+				lockErr := s.snapSvc.WithRepoSharedReadLock(rCtx, repo.RepoID, gitDir, func() error {
+					out, _, diffErr = gitsync.ExecCommandWithProcessGroup(rCtx, gitDir, "git", "diff", "-U0", oldSHA, newSHA, "--", repoRelPath)
+					return diffErr
+				})
+				if diffErr != nil {
+					return "", diffErr
+				}
+				return string(out), lockErr
 			},
 			ExtractSymbols: s.extractSingleFileFingerprints,
 		})
