@@ -168,6 +168,201 @@ func TestExportReadOnlySubmoduleView_StripsGitEnvAndSiblings(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(subView, "billing")); !os.IsNotExist(err) {
 		t.Fatalf("子模块视图严禁泄露兄弟模块")
 	}
+	if !strings.HasPrefix(filepath.Base(subView), "v2_repo_10_") {
+		t.Fatalf("子模块视图目录应使用 v2_repo_ 版本前缀，got %q", filepath.Base(subView))
+	}
+}
+
+func TestExportReadOnlySubmoduleView_ConcurrentNoRaceAndCompleteFiles(t *testing.T) {
+	repoDir := t.TempDir()
+	expected := map[string]string{
+		".clang-format":       "BasedOnStyle: Google\nColumnLimit: 120\n",
+		"CMakeLists.txt":      "cmake_minimum_required(VERSION 3.16)\nproject(mmsx)\n",
+		"src/core/engine.cpp": "int run() { return 0; }\n",
+		"src/core/engine.hpp": "#pragma once\nint run();\n",
+		"include/api.h":       "#pragma once\n",
+	}
+	mustWrite := func(rel, content string) {
+		p := filepath.Join(repoDir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0750); err != nil {
+			t.Fatalf("mkdir %s: %v", p, err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0640); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+	}
+	for rel, content := range expected {
+		mustWrite(filepath.Join("mmsx", rel), content)
+	}
+	mustWrite("mmsx/.env.secret", "TOKEN=abc\n")
+	mustWrite("other/skip.txt", "sibling")
+
+	runGit := func(args ...string) string {
+		cmd := exec.Command("git", append([]string{"-C", repoDir}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %v (%s)", args, err, string(out))
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runGit("init")
+	runGit("config", "user.email", "test@archdoc.local")
+	runGit("config", "user.name", "Archdoc Tester")
+	runGit("add", ".")
+	runGit("commit", "-m", "init mmsx")
+	sha := runGit("rev-parse", "HEAD")
+
+	baseDir := t.TempDir()
+	sandboxDir := filepath.Join(baseDir, "sandbox_dir")
+	if err := os.MkdirAll(sandboxDir, 0750); err != nil {
+		t.Fatal(err)
+	}
+	snapSvc := NewSnapshotService(nil, stubGitSyncer{repoPath: repoDir, commitSHA: sha}, sandboxDir, 1024*1024)
+
+	const workers = 12
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	results := make([]string, workers)
+	errs := make([]error, workers)
+
+	for i := 0; i < workers; i++ {
+		idx := i
+		go func() {
+			defer wg.Done()
+			<-start
+			v, cleanup, err := snapSvc.ExportReadOnlySubmoduleView(context.Background(), 520, repoDir, sha, "mmsx")
+			if cleanup != nil {
+				defer cleanup()
+			}
+			results[idx] = v
+			errs[idx] = err
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	var first string
+	for i := 0; i < workers; i++ {
+		if errs[i] != nil {
+			t.Fatalf("worker %d 并发导出失败: %v", i, errs[i])
+		}
+		if i == 0 {
+			first = results[i]
+		} else if results[i] != first {
+			t.Fatalf("worker %d 返回视图路径不一致: %q vs %q", i, results[i], first)
+		}
+	}
+	if !strings.HasPrefix(filepath.Base(first), "v2_repo_520_") {
+		t.Fatalf("视图目录前缀应为 v2_repo_520_，got %q", filepath.Base(first))
+	}
+
+	for rel, want := range expected {
+		got, err := os.ReadFile(filepath.Join(first, rel))
+		if err != nil {
+			t.Fatalf("期望导出文件 %s 存在: %v", rel, err)
+		}
+		if string(got) != want {
+			t.Fatalf("文件 %s 内容不一致: got %q want %q", rel, string(got), want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(first, ".git")); !os.IsNotExist(err) {
+		t.Fatalf("导出视图不应包含 .git")
+	}
+	if _, err := os.Stat(filepath.Join(first, ".env.secret")); !os.IsNotExist(err) {
+		t.Fatalf("导出视图不应包含 .env.secret")
+	}
+	if _, err := os.Stat(filepath.Join(first, "other")); !os.IsNotExist(err) {
+		t.Fatalf("导出视图不应包含兄弟目录")
+	}
+
+	viewsBase := filepath.Join(baseDir, "sandbox_views")
+	entries, err := os.ReadDir(viewsBase)
+	if err != nil {
+		t.Fatalf("读取 sandbox_views 失败: %v", err)
+	}
+	for _, ent := range entries {
+		if strings.Contains(ent.Name(), ".tmp") {
+			t.Fatalf("sandbox_views 不应残留临时目录: %s", ent.Name())
+		}
+	}
+}
+
+func TestExportReadOnlySubmoduleView_FallbackCleansPartialStageDir(t *testing.T) {
+	repoDir, _ := createTempGitRepoWithModules(t)
+	baseDir := t.TempDir()
+	sandboxDir := filepath.Join(baseDir, "sandbox_dir")
+	if err := os.MkdirAll(sandboxDir, 0750); err != nil {
+		t.Fatal(err)
+	}
+	snapSvc := NewSnapshotService(nil, stubGitSyncer{repoPath: repoDir}, sandboxDir, 1024*1024)
+
+	// 传入不存在的 commitSHA 触发 git archive 失败并降级到 copySubmoduleReadOnly
+	subView, cleanup, err := snapSvc.ExportReadOnlySubmoduleView(
+		context.Background(),
+		521,
+		repoDir,
+		"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+		"modules/order",
+	)
+	if err != nil {
+		t.Fatalf("降级导出失败: %v", err)
+	}
+	defer cleanup()
+
+	if _, err := os.Stat(filepath.Join(subView, "main.go")); err != nil {
+		t.Fatalf("降级导出期望 main.go 存在: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(subView, ".env.local")); !os.IsNotExist(err) {
+		t.Fatalf("降级导出不应包含 .env.local")
+	}
+	entries, err := os.ReadDir(filepath.Join(baseDir, "sandbox_views"))
+	if err != nil {
+		t.Fatalf("读取 sandbox_views 失败: %v", err)
+	}
+	for _, ent := range entries {
+		if strings.Contains(ent.Name(), ".tmp") {
+			t.Fatalf("降级导出后不应残留临时目录: %s", ent.Name())
+		}
+	}
+}
+
+func TestExportReadOnlySubmoduleView_ReuseRefreshesModTime(t *testing.T) {
+	repoDir, sha := createTempGitRepoWithModules(t)
+	baseDir := t.TempDir()
+	sandboxDir := filepath.Join(baseDir, "sandbox_dir")
+	if err := os.MkdirAll(sandboxDir, 0750); err != nil {
+		t.Fatal(err)
+	}
+	snapSvc := NewSnapshotService(nil, stubGitSyncer{repoPath: repoDir, commitSHA: sha}, sandboxDir, 1024*1024)
+
+	viewDir, cleanup, err := snapSvc.ExportReadOnlySubmoduleView(context.Background(), 522, repoDir, sha, "modules/order")
+	if err != nil {
+		t.Fatalf("首次导出失败: %v", err)
+	}
+	cleanup()
+
+	oldTime := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(viewDir, oldTime, oldTime); err != nil {
+		t.Fatalf("回拨视图 mtime 失败: %v", err)
+	}
+
+	reusedDir, cleanup2, err := snapSvc.ExportReadOnlySubmoduleView(context.Background(), 522, repoDir, sha, "modules/order")
+	if err != nil {
+		t.Fatalf("复用导出失败: %v", err)
+	}
+	cleanup2()
+	if reusedDir != viewDir {
+		t.Fatalf("复用路径不一致: %q vs %q", reusedDir, viewDir)
+	}
+
+	st, err := os.Stat(viewDir)
+	if err != nil {
+		t.Fatalf("stat 视图目录失败: %v", err)
+	}
+	if time.Since(st.ModTime()) > time.Minute {
+		t.Fatalf("复用后视图 mtime 未被刷新: %v", st.ModTime())
+	}
 }
 
 func TestDecideChatSessionHandoff_ReuseAlignAndRebuild(t *testing.T) {

@@ -121,13 +121,29 @@ func (s *ChatService) executeRefineStreamWithAgentRunner(
 
 	workDir := prep.ScopeRoot
 	var cleanupView func()
+	if s.snapSvc != nil && prep.Doc.RepoID > 0 {
+		releaseRepoLease := s.snapSvc.AcquireRepoLease(prep.Doc.RepoID)
+		defer releaseRepoLease()
+	}
 	if s.snapSvc != nil && s.masterRepo != nil {
 		if repo, rErr := s.masterRepo.GetRepository(ctx, prep.Doc.RepoID); rErr == nil && repo != nil {
 			if repoRoot, commitSHA, sErr := s.snapSvc.EnsureSandboxSynced(ctx, repo, prep.Doc.RefName); sErr == nil {
-				if vDir, cleanFn, vErr := s.snapSvc.ExportReadOnlySubmoduleView(ctx, prep.Doc.RepoID, repoRoot, commitSHA, prep.Doc.Subdirectory); vErr == nil {
+				lockErr := s.snapSvc.WithRepoReadLock(prep.Doc.RepoID, func() error {
+					vDir, cleanFn, vErr := s.snapSvc.ExportReadOnlySubmoduleView(ctx, prep.Doc.RepoID, repoRoot, commitSHA, prep.Doc.Subdirectory)
+					if vErr != nil {
+						return vErr
+					}
 					workDir = vDir
 					cleanupView = cleanFn
+					return nil
+				})
+				if lockErr != nil {
+					log.Printf("[%s] Canvas Studio 导出子模块只读视图失败 (repo=%d, subdir=%q): %v",
+						config.ServiceName, prep.Doc.RepoID, prep.Doc.Subdirectory, lockErr)
 				}
+			} else {
+				log.Printf("[%s] Canvas Studio 同步沙箱仓库失败 (repo=%d, ref=%q): %v",
+					config.ServiceName, prep.Doc.RepoID, prep.Doc.RefName, sErr)
 			}
 		}
 	}

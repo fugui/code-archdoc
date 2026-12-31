@@ -434,3 +434,72 @@ func TestSchedulerReserveSlotsAtomicAndStopOnDrop(t *testing.T) {
 		t.Fatalf("停机后 commit 期望全部执行 OnDrop (2)，实际: %d", dropped.Load())
 	}
 }
+
+func TestResourceReaper_SandboxViewsLeaseProtectionAndStaleTmpCleanup(t *testing.T) {
+	baseDir := t.TempDir()
+	sandboxDir := filepath.Join(baseDir, "sandbox_dir")
+	viewsDir := filepath.Join(baseDir, "sandbox_views")
+	for _, d := range []string{sandboxDir, viewsDir} {
+		if err := os.MkdirAll(d, 0o750); err != nil {
+			t.Fatalf("mkdir %s failed: %v", d, err)
+		}
+	}
+
+	mkViewDir := func(name string, age time.Duration) string {
+		dir := filepath.Join(viewsDir, name)
+		file := filepath.Join(dir, "main.go")
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatalf("mkdir %s failed: %v", dir, err)
+		}
+		if err := os.WriteFile(file, []byte("package main\n"), 0o440); err != nil {
+			t.Fatalf("write %s failed: %v", file, err)
+		}
+		ts := time.Now().Add(-age)
+		if err := os.Chtimes(file, ts, ts); err != nil {
+			t.Fatalf("chtimes %s failed: %v", file, err)
+		}
+		if err := os.Chtimes(dir, ts, ts); err != nil {
+			t.Fatalf("chtimes %s failed: %v", dir, err)
+		}
+		return dir
+	}
+
+	// 1-2. 超过 24h 但持有 repo 520 活跃租约的新旧正式视图 -> 必须保留
+	activeV2 := mkViewDir("v2_repo_520_9cb5d5fa76c3_e977bf5b27", 48*time.Hour)
+	activeOld := mkViewDir("repo_520_9cb5d5fa76c3_e977bf5b27", 48*time.Hour)
+	// 3. 超过 24h 且无租约的新旧过期视图 -> 必须回收
+	expiredV2 := mkViewDir("v2_repo_521_111111111111_aaaaaaaaaa", 48*time.Hour)
+	expiredOld := mkViewDir("repo_521_111111111111_aaaaaaaaaa", 48*time.Hour)
+	// 4. 超过 1h 且无租约的僵尸临时目录（新 MkdirTemp 与旧 .tmp）-> 必须回收
+	staleTmpV2 := mkViewDir(".v2_repo_522_222222222222_bbbbbbbbbb.tmp-abc123", 2*time.Hour)
+	staleTmpOld := mkViewDir("repo_522_222222222222_bbbbbbbbbb.tmp", 2*time.Hour)
+	// 5. 未满 1h 的新建临时目录 -> 必须保留
+	freshTmpV2 := mkViewDir(".v2_repo_523_333333333333_cccccccccc.tmp-xyz789", 10*time.Minute)
+
+	leaseMgr := services.NewActiveLeaseManager()
+	release520 := leaseMgr.AcquireRepo(520)
+	defer release520()
+
+	reaper := services.NewResourceReaper(services.ReaperConfig{
+		SandboxDir: sandboxDir,
+	}, nil, nil, leaseMgr, nil)
+
+	res, err := reaper.Reap(context.Background())
+	if err != nil {
+		t.Fatalf("执行 Reap 失败: %v", err)
+	}
+	if res.SkippedActiveLeases < 2 {
+		t.Fatalf("期望至少跳过 2 个活跃租约视图 (repo_520 新旧前缀)，got %+v", res)
+	}
+
+	for _, keep := range []string{activeV2, activeOld, freshTmpV2} {
+		if _, err := os.Stat(keep); err != nil {
+			t.Fatalf("期望保留目录 %s，但检查失败: %v", keep, err)
+		}
+	}
+	for _, gone := range []string{expiredV2, expiredOld, staleTmpV2, staleTmpOld} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("期望回收目录 %s，但仍存在 (err=%v)", gone, err)
+		}
+	}
+}

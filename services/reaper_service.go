@@ -306,7 +306,9 @@ func (r *ResourceReaper) reapSandboxViews(ctx context.Context) (reaped int, free
 		return 0, 0, 0, readErr
 	}
 	rootPrefix := absViews + string(os.PathSeparator)
-	cutoff := time.Now().Add(-draftPriorityAgeWindow)
+	now := time.Now()
+	viewCutoff := now.Add(-draftPriorityAgeWindow)
+	tmpCutoff := now.Add(-time.Hour)
 	for _, ent := range entries {
 		if ctx.Err() != nil {
 			break
@@ -314,9 +316,21 @@ func (r *ResourceReaper) reapSandboxViews(ctx context.Context) (reaped int, free
 		if !ent.IsDir() {
 			continue
 		}
-		dirPath := filepath.Join(absViews, ent.Name())
+		name := ent.Name()
+		var cutoff time.Time
+		switch {
+		case (strings.HasPrefix(name, ".v2_repo_") || strings.HasPrefix(name, ".repo_")) && strings.Contains(name, ".tmp-"):
+			cutoff = tmpCutoff
+		case strings.HasPrefix(name, "repo_") && strings.HasSuffix(name, ".tmp"):
+			cutoff = tmpCutoff
+		case strings.HasPrefix(name, "v2_repo_") || strings.HasPrefix(name, "repo_"):
+			cutoff = viewCutoff
+		default:
+			continue
+		}
+		dirPath := filepath.Join(absViews, name)
 		sz, modTime, _ := dirUsageStats(dirPath)
-		repoID := parseRepoIDFromSandboxName(ent.Name())
+		repoID := parseRepoIDFromSandboxName(name)
 		if repoID > 0 && r.leaseMgr.IsRepoActive(repoID) {
 			skipped++
 			continue
@@ -329,6 +343,7 @@ func (r *ResourceReaper) reapSandboxViews(ctx context.Context) (reaped int, free
 			continue
 		}
 		if rmErr := os.RemoveAll(cleanTarget); rmErr != nil && !os.IsNotExist(rmErr) {
+			log.Printf("[%s] 回收子模块只读视图 %s 失败: %v", config.ServiceName, cleanTarget, rmErr)
 			continue
 		}
 		reaped++
@@ -424,10 +439,19 @@ func (r *ResourceReaper) GetStorageStats(ctx context.Context) (*StorageStatsVO, 
 }
 
 func parseRepoIDFromSandboxName(name string) uint {
-	if !strings.HasPrefix(name, "repo_") {
+	trimmed := strings.TrimPrefix(name, ".")
+	trimmed = strings.TrimPrefix(trimmed, "v2_")
+	if !strings.HasPrefix(trimmed, "repo_") {
 		return 0
 	}
-	v, err := strconv.ParseUint(strings.TrimPrefix(name, "repo_"), 10, 64)
+	rest := strings.TrimPrefix(trimmed, "repo_")
+	if idx := strings.IndexAny(rest, "_."); idx >= 0 {
+		rest = rest[:idx]
+	}
+	if rest == "" {
+		return 0
+	}
+	v, err := strconv.ParseUint(rest, 10, 64)
 	if err != nil {
 		return 0
 	}

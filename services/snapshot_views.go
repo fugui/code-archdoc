@@ -9,11 +9,14 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"code-archdoc/config"
 	"code-archdoc/pkg/repomap"
 	"code-archdoc/pkg/sandbox"
 )
@@ -29,6 +32,13 @@ func (s *SnapshotService) ExportReadOnlySubmoduleView(
 	commitSHA string,
 	subdir string,
 ) (viewDir string, cleanup func(), err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+
 	normSub, err := sandbox.NormalizeSubdir(subdir)
 	if err != nil {
 		return "", nil, err
@@ -50,55 +60,127 @@ func (s *SnapshotService) ExportReadOnlySubmoduleView(
 		shaShort = "head"
 	}
 	subSum := sha256.Sum256([]byte(normSub))
-	viewName := fmt.Sprintf("repo_%d_%s_%s", repoID, shaShort, hex.EncodeToString(subSum[:])[:10])
+	// 升级目录前缀为 v2_repo_，使历史并发竞态可能遗留的残缺旧视图自动失效
+	viewName := fmt.Sprintf("v2_repo_%d_%s_%s", repoID, shaShort, hex.EncodeToString(subSum[:])[:10])
 	targetDir, err := sandbox.SafeJoin(viewsBase, viewName)
 	if err != nil {
 		return "", nil, err
 	}
 
-	// 若同一提交同一子模块视图已存在且不含 .git，直接复用
-	if st, statErr := os.Stat(targetDir); statErr == nil && st.IsDir() {
-		if _, gitErr := os.Stat(filepath.Join(targetDir, ".git")); os.IsNotExist(gitErr) {
-			return targetDir, func() {}, nil
-		}
-		_ = os.RemoveAll(targetDir)
+	// 快路径：同一提交同一子模块视图已存在且不含 .git，续期 mtime 后直接复用
+	if reuseReadyView(targetDir) {
+		return targetDir, func() {}, nil
 	}
 
-	stageDir := targetDir + ".tmp"
-	_ = os.RemoveAll(stageDir)
-	if err := os.MkdirAll(stageDir, 0750); err != nil {
+	val, exportErr, _ := s.viewExportSF.Do(targetDir, func() (any, error) {
+		if reuseReadyView(targetDir) {
+			return targetDir, nil
+		}
+		if st, statErr := os.Stat(targetDir); statErr == nil {
+			if err := os.RemoveAll(targetDir); err != nil {
+				return nil, fmt.Errorf("清理无效只读视图目录失败: %w", err)
+			}
+			_ = st
+		}
+
+		stageDir, mkErr := os.MkdirTemp(viewsBase, "."+viewName+".tmp-*")
+		if mkErr != nil {
+			return nil, fmt.Errorf("创建只读视图暂存目录失败: %w", mkErr)
+		}
+		if chmodErr := os.Chmod(stageDir, 0750); chmodErr != nil {
+			if rmErr := os.RemoveAll(stageDir); rmErr != nil {
+				log.Printf("[%s] 清理暂存目录 %s 失败: %v", config.ServiceName, stageDir, rmErr)
+			}
+			return nil, fmt.Errorf("设置暂存目录权限失败: %w", chmodErr)
+		}
+		cleanupStage := true
+		defer func() {
+			if cleanupStage {
+				if rmErr := os.RemoveAll(stageDir); rmErr != nil && !os.IsNotExist(rmErr) {
+					log.Printf("[%s] 清理暂存目录 %s 失败: %v", config.ServiceName, stageDir, rmErr)
+				}
+			}
+		}()
+
+		// 独立派生超时上下文，避免单个调用方取消误伤 singleflight 共享等待者
+		exportCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+		defer cancel()
+
+		// 优先通过 git archive <sha> -- <subdir> 从固定提交无损导出（天然不含 .git）
+		archived := false
+		if strings.TrimSpace(commitSHA) != "" {
+			if archErr := exportViaGitArchive(exportCtx, repoRoot, commitSHA, normSub, stageDir); archErr == nil {
+				archived = true
+			} else {
+				log.Printf("[%s] git archive 导出子模块只读视图失败，降级为受限只读复制 (repo=%d, subdir=%q, sha=%s): %v",
+					config.ServiceName, repoID, normSub, shaShort, archErr)
+			}
+		}
+		if !archived {
+			// 重建独占暂存目录，防止 git archive 半写残留的 0440 文件导致降级复制 permission denied
+			if rmErr := os.RemoveAll(stageDir); rmErr != nil && !os.IsNotExist(rmErr) {
+				return nil, fmt.Errorf("重建暂存目录失败: %w", rmErr)
+			}
+			if mkErr := os.MkdirAll(stageDir, 0750); mkErr != nil {
+				return nil, fmt.Errorf("重建暂存目录失败: %w", mkErr)
+			}
+			// 兜底：从沙箱受管子目录安全只读复制（严格跳过 .git 与 *.env*，阻断符号链接逃逸）
+			srcSub, joinErr := sandbox.SafeJoin(repoRoot, normSub)
+			if joinErr != nil {
+				return nil, joinErr
+			}
+			if cpErr := copySubmoduleReadOnly(srcSub, stageDir); cpErr != nil {
+				return nil, cpErr
+			}
+		}
+
+		if err := os.Rename(stageDir, targetDir); err != nil {
+			// 跨进程/实例并发场景下若其他进程已成功落位且不含 .git，直接复用
+			if reuseReadyView(targetDir) {
+				return targetDir, nil
+			}
+			// 目标仍存在且含 .git 时清理后重试一次原子落位
+			if _, gitErr := os.Stat(filepath.Join(targetDir, ".git")); gitErr == nil {
+				if rmErr := os.RemoveAll(targetDir); rmErr == nil {
+					if retryErr := os.Rename(stageDir, targetDir); retryErr == nil {
+						cleanupStage = false
+						touchViewDir(targetDir)
+						return targetDir, nil
+					}
+				}
+			}
+			return nil, fmt.Errorf("原子落位子模块只读视图失败: %w", err)
+		}
+		cleanupStage = false
+		touchViewDir(targetDir)
+		return targetDir, nil
+	})
+	if exportErr != nil {
+		return "", nil, exportErr
+	}
+	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
+	return val.(string), func() {}, nil
+}
 
-	// 优先通过 git archive <sha> -- <subdir> 从固定提交无损导出（天然不含 .git）
-	archived := false
-	if strings.TrimSpace(commitSHA) != "" {
-		if archErr := exportViaGitArchive(ctx, repoRoot, commitSHA, normSub, stageDir); archErr == nil {
-			archived = true
-		}
+func reuseReadyView(targetDir string) bool {
+	st, statErr := os.Stat(targetDir)
+	if statErr != nil || !st.IsDir() {
+		return false
 	}
-	if !archived {
-		// 兜底：从沙箱受管子目录安全只读复制（严格跳过 .git 与 *.env*，阻断符号链接逃逸）
-		srcSub, joinErr := sandbox.SafeJoin(repoRoot, normSub)
-		if joinErr != nil {
-			_ = os.RemoveAll(stageDir)
-			return "", nil, joinErr
-		}
-		if cpErr := copySubmoduleReadOnly(srcSub, stageDir); cpErr != nil {
-			_ = os.RemoveAll(stageDir)
-			return "", nil, cpErr
-		}
+	if _, gitErr := os.Stat(filepath.Join(targetDir, ".git")); !os.IsNotExist(gitErr) {
+		return false
 	}
+	touchViewDir(targetDir)
+	return true
+}
 
-	if err := os.Rename(stageDir, targetDir); err != nil {
-		_ = os.RemoveAll(stageDir)
-		// 并发情况下若其他协程已成功落位，复用即可
-		if st, statErr := os.Stat(targetDir); statErr == nil && st.IsDir() {
-			return targetDir, func() {}, nil
-		}
-		return "", nil, fmt.Errorf("原子落位子模块只读视图失败: %w", err)
+func touchViewDir(dir string) {
+	now := time.Now()
+	if err := os.Chtimes(dir, now, now); err != nil && !os.IsNotExist(err) {
+		log.Printf("[%s] 刷新只读视图访问时间 %s 失败: %v", config.ServiceName, dir, err)
 	}
-	return targetDir, func() {}, nil
 }
 
 func exportViaGitArchive(ctx context.Context, repoRoot, commitSHA, normSub, destDir string) error {

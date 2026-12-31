@@ -54,6 +54,7 @@ type SnapshotService struct {
 
 	syncSF        singleflight.Group
 	syncExtractSF singleflight.Group
+	viewExportSF  singleflight.Group
 }
 
 // WithLeaseManager 注入活跃租约管理器，在 Git 同步与快照读取期间保护目录不被 LRU 回收（F-27）。
