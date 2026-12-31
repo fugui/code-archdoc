@@ -25,7 +25,7 @@ func TestLoadConfigDefaultsAndOverrides(t *testing.T) {
 	if AppConfig.Storage.EffectivePublishDir() != filepath.Join("./data", "publish_dir") {
 		t.Fatalf("期望默认 PublishDir=./data/publish_dir，实际为 %q", AppConfig.Storage.EffectivePublishDir())
 	}
-	if AppConfig.Storage.SandboxMaxMB != 20480 || AppConfig.Storage.MaxFileBytes != 1048576 || AppConfig.Storage.ReapIntervalMins != 10 || AppConfig.Storage.EffectiveRefDocMaxBytes() != 524288 {
+	if AppConfig.Storage.SandboxMaxMB != 20480 || AppConfig.Storage.MaxFileBytes != 1048576 || AppConfig.Storage.ReapIntervalMins != 10 || AppConfig.Storage.EffectiveRefDocMaxBytes() != 524288 || AppConfig.Storage.EffectiveDocRepoMaxSyncFiles() != 1000 {
 		t.Fatalf("Storage 默认值异常: %+v", AppConfig.Storage)
 	}
 	if AppConfig.Storage.RefDocsDir() != filepath.Join("./data", "ref_docs") {

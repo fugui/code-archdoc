@@ -92,6 +92,8 @@ func (h *AppHandlers) ListRefDocs(c *gin.Context) {
 		pageSizeRaw = strings.TrimSpace(c.Query("pageSize"))
 	}
 	pageSize, _ := strconv.Atoi(pageSizeRaw)
+	allRaw := strings.ToLower(strings.TrimSpace(c.Query("all")))
+	fetchAll := allRaw == "true" || allRaw == "1"
 
 	resp, err := h.refDocSvc.ListRefDocs(c.Request.Context(), services.RefDocListQuery{
 		Search:        c.Query("search"),
@@ -101,6 +103,7 @@ func (h *AppHandlers) ListRefDocs(c *gin.Context) {
 		Status:        c.DefaultQuery("status", models.RefDocStatusActive),
 		Page:          page,
 		PageSize:      pageSize,
+		All:           fetchAll,
 	}, user)
 	if err != nil {
 		writeRefDocServiceError(c, "检索参考文档", err)

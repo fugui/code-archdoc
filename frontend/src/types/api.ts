@@ -353,6 +353,7 @@ export interface RefDocListQuery {
   scope_level?: string;
   arch_element_id?: number;
   status?: 'active' | 'archived' | 'all';
+  all?: boolean;
 }
 
 export interface EffectiveRefDocsQuery {

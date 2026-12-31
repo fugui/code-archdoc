@@ -526,3 +526,85 @@ func TestSyncScopeDocRepoLifecycleAndSubmitMR(t *testing.T) {
 		t.Fatalf("期望远端删除触发归档 1 篇，实际 %+v err=%v", res4, err)
 	}
 }
+
+func TestDocRepoMaxSyncFilesAndRefDocListAllAndSourcePathSearch(t *testing.T) {
+	ctx := context.Background()
+	_, docRepoSvc, refDocSvc, _, fakeSync, _, admin, _, ids, _ := setupDocRepoTestEnv(t)
+	prodID := ids["prod"]
+
+	if _, _, err := docRepoSvc.UpsertScopeDocRepo(ctx, admin, UpsertScopeDocRepoRequest{
+		ScopeLevel:    models.RefDocScopeProduct,
+		ArchElementID: &prodID,
+		RepoID:        ids["docs_repo"],
+		DocRootPath:   "docs",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 验证 WithMaxSyncFiles 可配置并正确生成 SYNC_LIMIT_REACHED 跳过记录
+	docRepoSvc.WithMaxSyncFiles(3)
+	fakeSync.commitSHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	fakeSync.files = map[string]string{
+		"docs/adr/001.md":   "# ADR 001\n\n架构决策一\n",
+		"docs/adr/002.md":   "# ADR 002\n\n架构决策二\n",
+		"docs/guide/003.md": "# Guide 003\n\n使用指南三\n",
+		"docs/extra/004.md": "# Extra 004\n\n超出上限的第四篇\n",
+	}
+	resLimit, _, err := docRepoSvc.SyncScopeDocRepo(ctx, admin, models.RefDocScopeProduct, &prodID)
+	if err != nil {
+		t.Fatalf("限流同步失败: %v", err)
+	}
+	if resLimit.CreatedCount != 3 || len(resLimit.SkippedFiles) != 1 || resLimit.SkippedFiles[0].Code != "SYNC_LIMIT_REACHED" {
+		t.Fatalf("期望创建 3 篇且触发 SYNC_LIMIT_REACHED，实际 %+v", resLimit)
+	}
+
+	// 2. 放开上限并同步超过 100 篇，验证 ListRefDocs All=true 可完整拉取并携带 summary_md/summary_stale 与按 source_path 检索
+	docRepoSvc.WithMaxSyncFiles(150)
+	manyFiles := make(map[string]string, 105)
+	for i := 1; i <= 105; i++ {
+		dir := "arch"
+		if i%2 == 0 {
+			dir = "adr-special"
+		}
+		manyFiles[fmt.Sprintf("docs/%s/doc-%03d.md", dir, i)] = fmt.Sprintf("# 参考文档 %03d\n\n第 %d 篇架构说明正文。\n", i, i)
+	}
+	fakeSync.commitSHA = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	fakeSync.files = manyFiles
+	resAllSync, _, err := docRepoSvc.SyncScopeDocRepo(ctx, admin, models.RefDocScopeProduct, &prodID)
+	if err != nil {
+		t.Fatalf("大批量同步失败: %v", err)
+	}
+	if resAllSync.CreatedCount != 105 {
+		t.Fatalf("期望同步创建 105 篇，实际 %+v", resAllSync)
+	}
+
+	// 默认分页仍为 25
+	paged, err := refDocSvc.ListRefDocs(ctx, RefDocListQuery{Status: models.RefDocStatusActive}, admin)
+	if err != nil {
+		t.Fatalf("默认分页查询失败: %v", err)
+	}
+	if len(paged.Items) != 25 || paged.Total != 105 {
+		t.Fatalf("默认分页期望 items=25 total=105，实际 items=%d total=%d", len(paged.Items), paged.Total)
+	}
+
+	// All=true 返回全部 105 篇，且包含 SummaryMD
+	allResp, err := refDocSvc.ListRefDocs(ctx, RefDocListQuery{Status: models.RefDocStatusActive, All: true}, admin)
+	if err != nil {
+		t.Fatalf("All=true 查询失败: %v", err)
+	}
+	if len(allResp.Items) != 105 || allResp.Total != 105 || allResp.Page != 1 || allResp.PageSize != 105 {
+		t.Fatalf("All=true 期望返回全部 105 篇，实际 items=%d total=%d page=%d pageSize=%d", len(allResp.Items), allResp.Total, allResp.Page, allResp.PageSize)
+	}
+	if strings.TrimSpace(allResp.Items[0].SummaryMD) == "" {
+		t.Fatalf("期望 ListRefDocs 返回 SummaryMD，实际为空: %+v", allResp.Items[0])
+	}
+
+	// 按 source_path 目录名关键词检索
+	pathHit, err := refDocSvc.ListRefDocs(ctx, RefDocListQuery{Status: models.RefDocStatusActive, Search: "adr-special", All: true}, admin)
+	if err != nil {
+		t.Fatalf("按 source_path 检索失败: %v", err)
+	}
+	if pathHit.Total != 52 || len(pathHit.Items) != 52 {
+		t.Fatalf("按 source_path=adr-special 检索期望 52 篇，实际 total=%d items=%d", pathHit.Total, len(pathHit.Items))
+	}
+}

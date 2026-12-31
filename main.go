@@ -114,6 +114,7 @@ func main() {
 		rbacSvc,
 		config.AppConfig.Storage.SandboxDir(),
 	).WithMaxDocBytes(config.AppConfig.Storage.EffectiveRefDocMaxBytes()).
+		WithMaxSyncFiles(config.AppConfig.Storage.EffectiveDocRepoMaxSyncFiles()).
 		WithIndexStore(indexStore)
 	repoSvc := services.NewRepoService(masterStore, docStore, snapStore, taskStore, driftStore, rbacSvc).
 		WithModuleRepo(moduleStore).

@@ -26,6 +26,7 @@ import (
 const (
 	maxWholeRepoRollupRefDocs = 12
 	maxArchAncestorDepth      = 16
+	maxRefDocListAll          = 2000
 )
 
 var (
@@ -108,6 +109,7 @@ type RefDocListQuery struct {
 	Status        string
 	Page          int
 	PageSize      int
+	All           bool
 }
 
 // ReferenceDocSummaryVO 参考文档列表视图对象。
@@ -119,6 +121,8 @@ type ReferenceDocSummaryVO struct {
 	OwnerScopeKey   string     `json:"owner_scope_key"`
 	OwnerScopeLevel string     `json:"owner_scope_level"`
 	OwnerScopeLabel string     `json:"owner_scope_label"`
+	SummaryMD       string     `json:"summary_md"`
+	SummaryStale    bool       `json:"summary_stale"`
 	CurrentVersion  int        `json:"current_version"`
 	EstimatedTokens int        `json:"estimated_tokens"`
 	Status          string     `json:"status"`
@@ -907,9 +911,17 @@ func (s *RefDocService) UpdateRefDoc(
 	return detail, beforeAudit, afterAudit, nil
 }
 
-// ListRefDocs 分页检索参考文档库。
+// ListRefDocs 分页检索参考文档库（All=true 时按安全上限 2000 返回完整目录列表）。
 func (s *RefDocService) ListRefDocs(ctx context.Context, query RefDocListQuery, user *commonModels.User) (*ReferenceDocListResponse, error) {
-	page, pageSize := NormalizePagination(query.Page, query.PageSize)
+	var page, pageSize, offset int
+	if query.All {
+		page = 1
+		pageSize = maxRefDocListAll
+		offset = 0
+	} else {
+		page, pageSize = NormalizePagination(query.Page, query.PageSize)
+		offset = (page - 1) * pageSize
+	}
 	status := strings.TrimSpace(query.Status)
 	if status == "" {
 		status = models.RefDocStatusActive
@@ -920,7 +932,7 @@ func (s *RefDocService) ListRefDocs(ctx context.Context, query RefDocListQuery, 
 		ScopeLevel:    strings.TrimSpace(query.ScopeLevel),
 		ArchElementID: query.ArchElementID,
 		Status:        status,
-		Offset:        (page - 1) * pageSize,
+		Offset:        offset,
 		Limit:         pageSize,
 	})
 	if err != nil {
@@ -962,6 +974,8 @@ func (s *RefDocService) ListRefDocs(ctx context.Context, query RefDocListQuery, 
 			OwnerScopeKey:   d.OwnerScopeKey,
 			OwnerScopeLevel: d.OwnerScopeLevel,
 			OwnerScopeLabel: labels.resolve(d.OwnerScopeLevel, d.OwnerArchElementID, d.OwnerRepoID, d.OwnerSubdirectory),
+			SummaryMD:       d.SummaryMD,
+			SummaryStale:    d.SummaryForVersion < d.CurrentVersion,
 			CurrentVersion:  d.CurrentVersion,
 			EstimatedTokens: d.EstimatedTokens,
 			Status:          d.Status,
@@ -981,11 +995,15 @@ func (s *RefDocService) ListRefDocs(ctx context.Context, query RefDocListQuery, 
 		})
 	}
 
+	respPageSize := pageSize
+	if query.All && len(items) > 0 {
+		respPageSize = len(items)
+	}
 	return &ReferenceDocListResponse{
 		Items:    items,
 		Total:    total,
 		Page:     page,
-		PageSize: pageSize,
+		PageSize: respPageSize,
 	}, nil
 }
 

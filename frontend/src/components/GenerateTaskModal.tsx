@@ -13,6 +13,7 @@ import {
   Square,
 } from 'lucide-react';
 import { Modal, StatusTag, useConfirm, useToast, type StatusType } from '@code/common';
+import RefDocSelectionTree from './coverage/RefDocSelectionTree';
 import { getEffectiveRefDocs } from '../api/refDocs';
 import { listRepoModules, refreshRepoModules } from '../api/repos';
 import {
@@ -37,13 +38,7 @@ import type {
 } from '../types';
 import { formatApiError, formatTaskErrorCode } from '../utils/errorMessages';
 import { isBatchTaskKind } from '../utils/moduleUtils';
-import {
-  buildExcludedRefDocIds,
-  computeIncludedRefDocStats,
-  formatRefDocScopeLabel,
-  formatRefDocTokenBadge,
-  groupEffectiveRefDocsByScope,
-} from '../utils/refDocUtils';
+import { buildExcludedRefDocIds } from '../utils/refDocUtils';
 import {
   formatEngineLabel,
   getNonTerminalTaskIds,
@@ -988,70 +983,13 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
               </label>
             </div>
 
-            <div className="code-archdoc-refdoc-panel">
-              <div className="code-archdoc-refdoc-panel-head">
-                <span className="code-archdoc-field-label">
-                  <BookOpen size={13} className="code-archdoc-inline-icon" /> 生效架构参考文档（背景注入）
-                </span>
-                {loadingRefDocs ? (
-                  <span className="text-muted">加载中...</span>
-                ) : (
-                  <span className="code-badge code-badge--info">
-                    已选 {computeIncludedRefDocStats(effectiveRefDocs, checkedRefDocIds).includedCount}/
-                    {effectiveRefDocs.length} 篇 · 约{' '}
-                    {formatRefDocTokenBadge(
-                      computeIncludedRefDocStats(effectiveRefDocs, checkedRefDocIds).includedTokens,
-                    )}
-                  </span>
-                )}
-              </div>
-              {refDocsRollup && (
-                <div className="text-muted">
-                  整仓汇总模式下仅保留系统/子系统/功能组/仓库级上位背景（上限 12 篇）。
-                </div>
-              )}
-              {!loadingRefDocs && effectiveRefDocs.length === 0 ? (
-                <div className="text-muted">当前作用域未绑定生效架构参考文档</div>
-              ) : (
-                <div className="code-archdoc-refdoc-groups">
-                  {groupEffectiveRefDocsByScope(effectiveRefDocs).map((grp) => (
-                    <div key={grp.level} className="code-archdoc-refdoc-group">
-                      <div className="code-archdoc-refdoc-group-label">{grp.label}</div>
-                      <div className="code-archdoc-refdoc-group-items">
-                        {grp.items.map((item) => {
-                          const checked = checkedRefDocIds.has(item.doc_id);
-                          return (
-                            <label key={item.doc_id} className="code-archdoc-refdoc-check-item">
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() =>
-                                  setCheckedRefDocIds((prev) => {
-                                    const next = new Set(prev);
-                                    if (checked) {
-                                      next.delete(item.doc_id);
-                                    } else {
-                                      next.add(item.doc_id);
-                                    }
-                                    return next;
-                                  })
-                                }
-                              />
-                              <span>{item.title}</span>
-                              <span className="code-archdoc-mono">v{item.current_version}</span>
-                              <span className="text-muted">
-                                ({formatRefDocScopeLabel(item.effective_scope_level)} ·{' '}
-                                {formatRefDocTokenBadge(item.estimated_tokens)})
-                              </span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+            <RefDocSelectionTree
+              docs={effectiveRefDocs}
+              checkedIds={checkedRefDocIds}
+              loading={loadingRefDocs}
+              isWholeRepoRollup={refDocsRollup}
+              onChangeCheckedIds={setCheckedRefDocIds}
+            />
 
             <div className="code-archdoc-doctype-grid">
               {activeDocTypes.map((dt) => {

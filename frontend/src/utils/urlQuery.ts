@@ -251,10 +251,12 @@ export interface SafeStudioBackTarget {
   label: string;
 }
 
-const SAFE_STUDIO_BACK_RE = /^(?:\/archdoc)?\/(arch-tree|repos|tasks|drift|overview)(\?[^#]*)?$/;
+const SAFE_STUDIO_BACK_RE = /^(?:\/archdoc)?\/(arch-tree|ref-docs|repos|tasks|drift|overview)(\?[^#]*)?$/;
 
 function defaultLabelForRouteSegment(segment: string): string {
   switch (segment) {
+    case 'ref-docs':
+      return '参考文档库';
     case 'repos':
       return '未关联代码仓';
     case 'tasks':
@@ -653,6 +655,43 @@ export function buildStudioPath(
  */
 export function buildRefDocStudioPath(isEmbedded: boolean, docId: number): string {
   return buildModulePath(isEmbedded, `/ref-docs/${docId}/studio`);
+}
+
+export interface RefDocLibraryPathOptions {
+  scope?: 'system' | 'arch';
+  archElementId?: number;
+  tab?: 'direct' | 'inherited';
+  docId?: number;
+  dir?: string;
+}
+
+/**
+ * 生成兼顾独立态与门户嵌入态的独立全屏参考文档库 (/ref-docs) 路由路径。
+ */
+export function buildRefDocLibraryPath(
+  isEmbedded: boolean,
+  options?: RefDocLibraryPathOptions,
+): string {
+  const base = buildModulePath(isEmbedded, '/ref-docs');
+  if (!options) return base;
+  const qs = new URLSearchParams();
+  if (options.scope) {
+    qs.set('scope', options.scope);
+  }
+  if (options.scope !== 'system' && options.archElementId && options.archElementId > 0) {
+    qs.set('arch_element_id', String(options.archElementId));
+  }
+  if (options.tab) {
+    qs.set('tab', options.tab);
+  }
+  if (options.docId && options.docId > 0) {
+    qs.set('doc', String(options.docId));
+  }
+  if (options.dir && options.dir.trim()) {
+    qs.set('dir', options.dir.trim());
+  }
+  const str = qs.toString();
+  return str ? `${base}?${str}` : base;
 }
 
 /**

@@ -30,7 +30,7 @@ import (
 )
 
 const (
-	maxDocRepoSyncFiles = 200
+	defaultDocRepoMaxSyncFiles = 1000
 )
 
 var (
@@ -265,6 +265,7 @@ type DocRepoService struct {
 	worktreeLocker    *RepoWorktreeLocker
 	sandboxDir        string
 	maxDocBytes       int64
+	maxSyncFiles      int
 	codeartsCfgGetter func() config.CodeArtsSection
 	encKeyGetter      func() []byte
 	providerFactory   DocRepoProviderFactory
@@ -290,6 +291,7 @@ func NewDocRepoService(
 		worktreeLocker: NewRepoWorktreeLocker(),
 		sandboxDir:     strings.TrimSpace(sandboxDir),
 		maxDocBytes:    refdoc.DefaultMaxDocBytes,
+		maxSyncFiles:   defaultDocRepoMaxSyncFiles,
 		codeartsCfgGetter: func() config.CodeArtsSection {
 			return config.AppConfig.CodeArts
 		},
@@ -348,6 +350,21 @@ func (s *DocRepoService) WithMaxDocBytes(maxBytes int64) *DocRepoService {
 		s.maxDocBytes = maxBytes
 	}
 	return s
+}
+
+// WithMaxSyncFiles 设置单次文档仓同步允许处理的 Markdown 文件数量上限。
+func (s *DocRepoService) WithMaxSyncFiles(limit int) *DocRepoService {
+	if limit > 0 {
+		s.maxSyncFiles = limit
+	}
+	return s
+}
+
+func (s *DocRepoService) effectiveMaxSyncFiles() int {
+	if s.maxSyncFiles > 0 {
+		return s.maxSyncFiles
+	}
+	return defaultDocRepoMaxSyncFiles
 }
 
 // ListScopeDocRepos 返回全部显式作用域文档仓绑定。
@@ -1269,13 +1286,14 @@ func (s *DocRepoService) pullAndSyncMarkdownDocs(
 		return commitSHA, nil, fmt.Errorf("扫描文档仓目录失败: %w", walkErr)
 	}
 	sort.Slice(mdFiles, func(i, j int) bool { return mdFiles[i].relPath < mdFiles[j].relPath })
-	if len(mdFiles) > maxDocRepoSyncFiles {
+	maxFiles := s.effectiveMaxSyncFiles()
+	if len(mdFiles) > maxFiles {
 		result.SkippedFiles = append(result.SkippedFiles, DocRepoSkippedFileVO{
 			Path:   eff.EffectiveRootPath,
-			Reason: fmt.Sprintf("目录内 Markdown 数量 %d 超出单次同步上限 %d，仅处理前 %d 篇", len(mdFiles), maxDocRepoSyncFiles, maxDocRepoSyncFiles),
+			Reason: fmt.Sprintf("目录内 Markdown 数量 %d 超出单次同步上限 %d，仅处理前 %d 篇", len(mdFiles), maxFiles, maxFiles),
 			Code:   "SYNC_LIMIT_REACHED",
 		})
-		mdFiles = mdFiles[:maxDocRepoSyncFiles]
+		mdFiles = mdFiles[:maxFiles]
 	}
 
 	var operatorID uint

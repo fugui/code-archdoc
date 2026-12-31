@@ -1694,3 +1694,160 @@ body {
     grid-template-columns: 1fr;
   }
 }
+
+/* ── RefDocSelectionTree 折叠目录树勾选面板 ── */
+.code-archdoc-reftree-summary {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.code-archdoc-reftree-breakdown {
+  font-size: 0.74rem;
+  color: var(--color-text-muted);
+  margin-top: 0.25rem;
+}
+
+.code-archdoc-reftree-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.code-archdoc-reftree-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.code-archdoc-reftree-search-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 1;
+  min-width: 180px;
+}
+
+.code-archdoc-reftree-search-icon {
+  position: absolute;
+  left: 0.55rem;
+  color: var(--color-text-muted);
+  pointer-events: none;
+}
+
+.code-archdoc-reftree-search-input {
+  padding-left: 1.75rem;
+  height: 28px;
+  font-size: 0.78rem;
+  width: 100%;
+}
+
+.code-archdoc-reftree-scroll {
+  max-height: 280px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.35rem;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-app);
+}
+
+.code-archdoc-reftree-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.code-archdoc-reftree-group-head,
+.code-archdoc-reftree-row {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.25rem 0.4rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.78rem;
+}
+
+.code-archdoc-reftree-group-head:hover,
+.code-archdoc-reftree-row:hover {
+  background: var(--color-bg-hover);
+}
+
+.code-archdoc-reftree-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border: none;
+  background: transparent;
+  color: var(--color-text-muted);
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.code-archdoc-reftree-icon {
+  color: var(--color-text-muted);
+  flex-shrink: 0;
+}
+
+.code-archdoc-reftree-group-title {
+  flex: 1;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  cursor: pointer;
+}
+
+.code-archdoc-reftree-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-primary);
+  cursor: pointer;
+}
+
+.code-archdoc-reftree-count {
+  font-size: 0.7rem;
+  font-family: var(--font-family-mono);
+  color: var(--color-text-muted);
+  flex-shrink: 0;
+}
+
+.code-archdoc-reftree-children {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.code-archdoc-reftree-leaf {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.2rem 0.4rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.76rem;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.code-archdoc-reftree-leaf:hover {
+  background: var(--color-bg-hover);
+}
+
+.code-archdoc-reftree-leaf-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-primary);
+}

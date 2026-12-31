@@ -82,12 +82,13 @@ type AuthSection struct {
 
 // StorageSection 定义本地受控存储目录、磁盘配额与文件大小阈值配置
 type StorageSection struct {
-	DataDir          string `yaml:"data_dir"`           // 统一根数据目录，默认 "./data"
-	PublishDir       string `yaml:"publish_dir"`        // 可选独立覆盖 publish_dir 路径，默认 "<data_dir>/publish_dir"
-	SandboxMaxMB     int64  `yaml:"sandbox_max_mb"`     // 默认 20480 (20 GB)
-	MaxFileBytes     int64  `yaml:"max_file_bytes"`     // L1 降噪单文件上限，默认 1048576 (1 MB)
-	RefDocMaxBytes   int64  `yaml:"ref_doc_max_bytes"`  // 架构参考 Markdown 单篇体积上限，默认 524288 (512 KB)
-	ReapIntervalMins int    `yaml:"reap_interval_mins"` // LRU 回收周期，默认 10 分钟
+	DataDir             string `yaml:"data_dir"`                // 统一根数据目录，默认 "./data"
+	PublishDir          string `yaml:"publish_dir"`             // 可选独立覆盖 publish_dir 路径，默认 "<data_dir>/publish_dir"
+	SandboxMaxMB        int64  `yaml:"sandbox_max_mb"`          // 默认 20480 (20 GB)
+	MaxFileBytes        int64  `yaml:"max_file_bytes"`          // L1 降噪单文件上限，默认 1048576 (1 MB)
+	RefDocMaxBytes      int64  `yaml:"ref_doc_max_bytes"`       // 架构参考 Markdown 单篇体积上限，默认 524288 (512 KB)
+	DocRepoMaxSyncFiles int    `yaml:"doc_repo_max_sync_files"` // 文档仓单次同步 Markdown 文件数量上限，默认 1000
+	ReapIntervalMins    int    `yaml:"reap_interval_mins"`      // LRU 回收周期，默认 10 分钟
 }
 
 // SandboxDir 返回 Git 沙箱根目录。
@@ -116,6 +117,14 @@ func (s StorageSection) EffectiveRefDocMaxBytes() int64 {
 		return 524288
 	}
 	return s.RefDocMaxBytes
+}
+
+// EffectiveDocRepoMaxSyncFiles 返回文档仓单次同步 Markdown 文件数量上限（默认 1000）。
+func (s StorageSection) EffectiveDocRepoMaxSyncFiles() int {
+	if s.DocRepoMaxSyncFiles <= 0 {
+		return 1000
+	}
+	return s.DocRepoMaxSyncFiles
 }
 
 // EffectivePublishDir 返回已审批定稿 Markdown 原子发布根目录。
@@ -374,6 +383,9 @@ func applyDefaults() error {
 	}
 	if AppConfig.Storage.RefDocMaxBytes <= 0 {
 		AppConfig.Storage.RefDocMaxBytes = 524288
+	}
+	if AppConfig.Storage.DocRepoMaxSyncFiles <= 0 {
+		AppConfig.Storage.DocRepoMaxSyncFiles = 1000
 	}
 	if AppConfig.Storage.ReapIntervalMins <= 0 {
 		AppConfig.Storage.ReapIntervalMins = 10

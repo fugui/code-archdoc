@@ -28,6 +28,7 @@ export async function listRefDocs(
   if (query.scope_level?.trim()) qs.set('scope_level', query.scope_level.trim());
   if (query.arch_element_id) qs.set('arch_element_id', String(query.arch_element_id));
   if (query.status) qs.set('status', query.status);
+  if (query.all) qs.set('all', 'true');
 
   const suffix = qs.toString() ? `?${qs.toString()}` : '';
   return apiRequest<PaginatedResponse<ReferenceDocSummaryVO>>(`/ref-docs${suffix}`);

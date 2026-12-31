@@ -2359,7 +2359,7 @@ func (s *ReferenceDocStore) ListDocs(ctx context.Context, filter RefDocListFilte
 	}
 	if search := strings.TrimSpace(filter.Search); search != "" {
 		like := "%" + search + "%"
-		q = q.Where("LOWER(title) LIKE LOWER(?) OR LOWER(description) LIKE LOWER(?) OR LOWER(summary_md) LIKE LOWER(?)", like, like, like)
+		q = q.Where("LOWER(title) LIKE LOWER(?) OR LOWER(description) LIKE LOWER(?) OR LOWER(summary_md) LIKE LOWER(?) OR LOWER(source_path) LIKE LOWER(?)", like, like, like, like)
 	}
 
 	var total int64

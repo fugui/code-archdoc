@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import {
+  BookOpen,
   Cpu,
   FileText,
   FolderGit2,
@@ -39,6 +40,7 @@ import ArchTreeCoveragePage from './pages/ArchTreeCoveragePage';
 import CanvasStudioPage from './pages/CanvasStudioPage';
 import DriftRadarPage from './pages/DriftRadarPage';
 import QualityMetricsPage from './pages/QualityMetricsPage';
+import RefDocLibraryPage from './pages/RefDocLibraryPage';
 import RefDocStudioPage from './pages/RefDocStudioPage';
 import RepoCoveragePage from './pages/RepoCoveragePage';
 import TaskCenterPage from './pages/TaskCenterPage';
@@ -71,6 +73,9 @@ const EmbeddedRoutes: React.FC = () => {
 
       <Route path="/arch-tree" element={<ArchTreeCoveragePage />} />
       <Route path={`${MODULE_BASE_PATH}/arch-tree`} element={<ArchTreeCoveragePage />} />
+
+      <Route path="/ref-docs" element={<RefDocLibraryPage />} />
+      <Route path={`${MODULE_BASE_PATH}/ref-docs`} element={<RefDocLibraryPage />} />
 
       <Route path="/ref-docs/:docId/studio" element={<RefDocStudioPage />} />
       <Route path={`${MODULE_BASE_PATH}/ref-docs/:docId/studio`} element={<RefDocStudioPage />} />
@@ -145,6 +150,7 @@ const StandaloneShell: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
   const isArchTree = pathname.startsWith('/arch-tree');
   const isTasks = pathname.startsWith('/tasks');
   const isRefDocStudio = /^\/ref-docs\/\d+\/studio(?:\/|$)/.test(pathname);
+  const isRefDocLibrary = pathname === '/ref-docs' || pathname === '/ref-docs/' || (pathname.startsWith('/ref-docs') && !isRefDocStudio);
   const isStudio = pathname.startsWith('/studio') || pathname.startsWith('/docs/');
   const isDrift = pathname.startsWith('/drift');
   const isAdminLLM = pathname.startsWith('/admin/llm');
@@ -159,8 +165,10 @@ const StandaloneShell: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
         ? 'LLM 模型配置'
         : isTasks
           ? '反推任务中心'
-          : isArchTree
-            ? '架构文档全景'
+          : isRefDocLibrary
+            ? '参考文档库 · 目录树与预览工作台'
+            : isArchTree
+              ? '架构文档全景'
             : isDrift
               ? '章节级双维漂移雷达'
               : isOverview
@@ -197,11 +205,20 @@ const StandaloneShell: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
             <Link
               to="/arch-tree"
               className={`code-archdoc-nav-link ${
-                isArchTree || isStudio || isRefDocStudio ? 'code-archdoc-nav-link--active' : ''
+                isArchTree || isStudio ? 'code-archdoc-nav-link--active' : ''
               }`}
             >
               <ListTree size={17} />
               <span>架构文档全景</span>
+            </Link>
+            <Link
+              to="/ref-docs"
+              className={`code-archdoc-nav-link ${
+                isRefDocLibrary || isRefDocStudio ? 'code-archdoc-nav-link--active' : ''
+              }`}
+            >
+              <BookOpen size={17} />
+              <span>参考文档库</span>
             </Link>
             <Link
               to="/repos"
@@ -302,6 +319,7 @@ const StandaloneShell: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
             <Route path="/overview" element={<QualityMetricsPage />} />
             <Route path="/repos" element={<RepoCoveragePage />} />
             <Route path="/arch-tree" element={<ArchTreeCoveragePage />} />
+            <Route path="/ref-docs" element={<RefDocLibraryPage />} />
             <Route path="/ref-docs/:docId/studio" element={<RefDocStudioPage />} />
             <Route path="/tasks" element={<TaskCenterPage />} />
             <Route path="/drift" element={<DriftRadarPage />} />

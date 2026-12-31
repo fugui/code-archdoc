@@ -7,7 +7,6 @@ import { getArchTree, listDocTypes } from '../api/repos';
 import GenerateTaskModal, { type GenerateTaskScope } from '../components/GenerateTaskModal';
 import OverviewMicroPills, { buildArchTreeMicroPills } from '../components/OverviewMicroPills';
 import ArchTreeView from '../components/coverage/ArchTreeView';
-import RefDocDrawer, { type RefDocDrawerTarget } from '../components/coverage/RefDocDrawer';
 import { useModuleUser } from '../context/ModuleUserContext';
 import type {
   ArchTreeNodeVO,
@@ -25,6 +24,7 @@ import { groupDocTypesByCategory } from '../utils/docTypeUtils';
 import { formatApiError } from '../utils/errorMessages';
 import {
   buildModulePath,
+  buildRefDocLibraryPath,
   buildStudioPath,
   parseArchTreeFilterParams,
   serializeArchTreeFilterParams,
@@ -70,10 +70,6 @@ export const ArchTreeCoveragePage: React.FC = () => {
     open: false,
     scope: null,
   });
-  const [refDocDrawer, setRefDocDrawer] = useState<{
-    open: boolean;
-    target: RefDocDrawerTarget | null;
-  }>({ open: false, target: null });
 
   useEffect(() => {
     setSearchInput(filterState.search);
@@ -294,9 +290,11 @@ export const ArchTreeCoveragePage: React.FC = () => {
             type="button"
             className="code-archdoc-ghost-btn"
             onClick={() =>
-              setRefDocDrawer({
-                open: true,
-                target: { mode: 'system', label: '全系统全局参考文档库' },
+              navigate(buildRefDocLibraryPath(isEmbedded, { scope: 'system' }), {
+                state: {
+                  from: `${location.pathname}${location.search}`,
+                  fromLabel: '架构文档全景',
+                },
               })
             }
           >
@@ -447,16 +445,20 @@ export const ArchTreeCoveragePage: React.FC = () => {
         }
         onExportZip={(r, rowKey) => void handleExportRowZip(r, rowKey)}
         onOpenRefDocs={(node: ArchTreeNodeVO) =>
-          setRefDocDrawer({ open: true, target: { mode: 'arch', node } })
+          navigate(
+            buildRefDocLibraryPath(isEmbedded, {
+              scope: 'arch',
+              archElementId: node.id,
+              tab: 'direct',
+            }),
+            {
+              state: {
+                from: `${location.pathname}${location.search}`,
+                fromLabel: '架构文档全景',
+              },
+            },
+          )
         }
-      />
-
-      <RefDocDrawer
-        open={refDocDrawer.open}
-        target={refDocDrawer.target}
-        docTypes={docTypes}
-        onClose={() => setRefDocDrawer({ open: false, target: null })}
-        onChanged={() => void fetchArchTree()}
       />
 
       <GenerateTaskModal
