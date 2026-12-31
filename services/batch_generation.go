@@ -155,6 +155,13 @@ func (o *GenerationOrchestrator) SubmitBatchGenerateTask(
 		return nil, err
 	}
 
+	modelOverride := strings.TrimSpace(req.Model)
+	if modelOverride != "" && strings.Contains(modelOverride, "/") {
+		if err := ValidateOpenCodeModelID(modelOverride); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidTaskParam, err)
+		}
+	}
+
 	var operatorID uint
 	if operator != nil {
 		operatorID = operator.ID
@@ -167,6 +174,7 @@ func (o *GenerationOrchestrator) SubmitBatchGenerateTask(
 		RefName:         refName,
 		TaskKind:        models.TaskKindBatch,
 		Engine:          engine,
+		ModelOverride:   modelOverride,
 		Priority:        models.TaskPriorityBatch,
 		DocTypesJSON:    datatypes.JSON(docTypesJSON),
 		Status:          models.TaskStatusPending,
@@ -185,7 +193,7 @@ func (o *GenerationOrchestrator) SubmitBatchGenerateTask(
 	go func() {
 		defer o.wg.Done()
 		defer o.unregisterCancel(parentTask.ID)
-		o.executeBatchGenerateTask(parentCtx, parentTask.ID, repo, targetSubdirs, req.IncludeRepoScope, dedupSlugs, childMode, engine, refName, req.ExcludeRefDocIDs, operatorID)
+		o.executeBatchGenerateTask(parentCtx, parentTask.ID, repo, targetSubdirs, req.IncludeRepoScope, dedupSlugs, childMode, engine, modelOverride, refName, req.ExcludeRefDocIDs, operatorID)
 	}()
 
 	vo := toGenTaskDetailVO(parentTask, repo.Name, "", nil)
@@ -201,6 +209,7 @@ func (o *GenerationOrchestrator) executeBatchGenerateTask(
 	slugs []string,
 	childMode string,
 	engine string,
+	modelOverride string,
 	refName string,
 	excludeRefDocIDs []uint,
 	operatorID uint,
@@ -262,7 +271,7 @@ func (o *GenerationOrchestrator) executeBatchGenerateTask(
 			o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusExtracting, "DOC_TYPE_INVALID", loadErr.Error())
 			return
 		}
-		if _, mErr := o.buildAgentModelRef(dbCtx, asset.Meta.PreferredModel); mErr != nil {
+		if _, mErr := o.buildAgentModelRef(dbCtx, modelOverride, asset.Meta.PreferredModel); mErr != nil {
 			o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusExtracting, "LLM_CONFIG_INVALID", mErr.Error())
 			return
 		}
@@ -302,7 +311,7 @@ func (o *GenerationOrchestrator) executeBatchGenerateTask(
 				o.markBatchTaskCanceled(dbCtx, parentTaskID, models.TaskStatusGenerating)
 				return
 			}
-			childID, subErr := o.submitBatchChildTask(dbCtx, parentTaskID, repo, sub, resolvedRefName, []string{slug}, childMode, engine, excludeRefDocIDs, operatorID)
+			childID, subErr := o.submitBatchChildTask(dbCtx, parentTaskID, repo, sub, resolvedRefName, []string{slug}, childMode, engine, modelOverride, excludeRefDocIDs, operatorID)
 			if subErr != nil {
 				// 队列满等错误记录在父任务并跳过后续创建
 				o.cancelChildTasksByIDs(dbCtx, stage1IDs)
@@ -331,7 +340,7 @@ func (o *GenerationOrchestrator) executeBatchGenerateTask(
 				o.markBatchTaskCanceled(dbCtx, parentTaskID, models.TaskStatusGenerating)
 				return
 			}
-			repoChildID, subErr := o.submitBatchChildTask(dbCtx, parentTaskID, repo, "", resolvedRefName, []string{slug}, childMode, engine, excludeRefDocIDs, operatorID)
+			repoChildID, subErr := o.submitBatchChildTask(dbCtx, parentTaskID, repo, "", resolvedRefName, []string{slug}, childMode, engine, modelOverride, excludeRefDocIDs, operatorID)
 			if subErr != nil {
 				o.cancelChildTasksByIDs(dbCtx, stage2IDs)
 				o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusGenerating, "BATCH_CHILD_DISPATCH_FAILED", subErr.Error())
@@ -390,6 +399,7 @@ func (o *GenerationOrchestrator) submitBatchChildTask(
 	slugs []string,
 	childMode string,
 	engine string,
+	modelOverride string,
 	excludeRefDocIDs []uint,
 	operatorID uint,
 ) (uint, error) {
@@ -415,6 +425,7 @@ func (o *GenerationOrchestrator) submitBatchChildTask(
 		RefName:                  refName,
 		TaskKind:                 childMode,
 		Engine:                   models.NormalizeEngine(engine),
+		ModelOverride:            modelOverride,
 		Priority:                 models.TaskPriorityBatch,
 		DocTypesJSON:             datatypes.JSON(docTypesJSON),
 		ReferenceDocSnapshotJSON: refSnapJSON,

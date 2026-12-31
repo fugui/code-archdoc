@@ -6,8 +6,8 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import type {
-  LLMConfigVO,
   ModuleDigestSourceConfig,
+  OpenCodeAvailableModelVO,
   ScopeProfileConfig,
   VerifyPolicyConfig,
 } from '../../types';
@@ -27,7 +27,7 @@ export interface DocTypePolicyPanelProps {
   category: string;
   description: string;
   preferredModel: string;
-  llmConfigs: LLMConfigVO[];
+  opencodeModels: OpenCodeAvailableModelVO[];
   timeoutSeconds: number;
   maxOutputTokens: string;
   isActive: boolean;
@@ -61,7 +61,7 @@ export const DocTypePolicyPanel: React.FC<DocTypePolicyPanelProps> = ({
   category,
   description,
   preferredModel,
-  llmConfigs,
+  opencodeModels,
   timeoutSeconds,
   maxOutputTokens,
   isActive,
@@ -182,16 +182,16 @@ export const DocTypePolicyPanel: React.FC<DocTypePolicyPanelProps> = ({
             value={preferredModel}
             onChange={(e) => onPreferredModelChange(e.target.value)}
           >
-            <option value="">跟随系统默认模型</option>
-            {llmConfigs.map((cfg) => (
-              <option key={cfg.id} value={cfg.name}>
-                {cfg.name}
-                {cfg.is_default ? '（当前默认）' : ''}
-                {!cfg.is_active ? ' [已停用]' : ''}
+            <option value="">跟随平台/系统默认模型</option>
+            {opencodeModels.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.id}
+                {m.name && m.name !== m.model_id ? ` — ${m.name}` : ''}
+                {m.is_default ? '（系统默认）' : ''}
               </option>
             ))}
-            {preferredModel && !llmConfigs.some((cfg) => cfg.name === preferredModel) && (
-              <option value={preferredModel}>{preferredModel}（未在模型池中找到）</option>
+            {preferredModel && !opencodeModels.some((m) => m.id === preferredModel) && (
+              <option value={preferredModel}>{preferredModel}（未在当前探测列表中）</option>
             )}
           </select>
         </div>

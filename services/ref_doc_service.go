@@ -14,6 +14,7 @@ import (
 
 	"code-archdoc/config"
 	"code-archdoc/models"
+	"code-archdoc/pkg/agent"
 	"code-archdoc/pkg/llm"
 	"code-archdoc/pkg/refdoc"
 	"code-archdoc/pkg/sandbox"
@@ -285,20 +286,29 @@ type RefDocBindingAuditSnapshot struct {
 
 // RefDocService 编排架构参考文档的门禁校验、乐观锁原子落盘、归属 RBAC 与四层继承解析。
 type RefDocService struct {
-	refDocRepo ReferenceDocRepo
-	masterRepo SharedMasterRepo
-	rbacSvc    *RBACService
-	govRepo    GovernanceRepo
-	llmClient  *llm.Client
-	refDocsDir string
-	maxBytes   int64
-	docLocks   sync.Map // docID(uint) -> *sync.Mutex
+	refDocRepo  ReferenceDocRepo
+	masterRepo  SharedMasterRepo
+	rbacSvc     *RBACService
+	govRepo     GovernanceRepo
+	llmClient   *llm.Client
+	agentRunner agent.AgentRunner
+	ocModelSvc  *OpenCodeModelService
+	refDocsDir  string
+	maxBytes    int64
+	docLocks    sync.Map // docID(uint) -> *sync.Mutex
 }
 
 // WithRefineEngine 注入无状态 AI 精修提案所需的模型配置仓储与 LLM 客户端（M17 / ADR-11）。
 func (s *RefDocService) WithRefineEngine(govRepo GovernanceRepo, llmClient *llm.Client) *RefDocService {
 	s.govRepo = govRepo
 	s.llmClient = llmClient
+	return s
+}
+
+// WithOpenCodeRefine 注入托管 OpenCode AgentRunner 与模型服务，使参考文档 AI 精修统一复用宿主机 opencode.json。
+func (s *RefDocService) WithOpenCodeRefine(runner agent.AgentRunner, ocModelSvc *OpenCodeModelService) *RefDocService {
+	s.agentRunner = runner
+	s.ocModelSvc = ocModelSvc
 	return s
 }
 

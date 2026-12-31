@@ -98,6 +98,7 @@ type BatchGenerateRequest struct {
 	DocTypes         []string `json:"doc_types"`
 	Mode             string   `json:"mode"` // generate | regenerate
 	Engine           string   `json:"engine"`
+	Model            string   `json:"model,omitempty"`
 	ExcludeRefDocIDs []uint   `json:"exclude_ref_doc_ids,omitempty"`
 }
 
@@ -119,6 +120,7 @@ type GenerateTaskRequest struct {
 	DocTypes         []string `json:"doc_types"`
 	Mode             string   `json:"mode"` // generate | regenerate
 	Engine           string   `json:"engine"`
+	Model            string   `json:"model,omitempty"`
 	ArchElementID    *uint    `json:"arch_element_id,omitempty"`
 	ExcludeRefDocIDs []uint   `json:"exclude_ref_doc_ids,omitempty"`
 }
@@ -165,6 +167,7 @@ type GenTaskDetailVO struct {
 	CommitSHA        string                            `json:"commit_sha,omitempty"`
 	TaskKind         string                            `json:"task_kind"`
 	Engine           string                            `json:"engine"`
+	ModelOverride    string                            `json:"model_override,omitempty"`
 	RunAttemptID     string                            `json:"run_attempt_id,omitempty"`
 	AgentSessionID   string                            `json:"agent_session_id,omitempty"`
 	PromptMsgID      string                            `json:"prompt_msg_id,omitempty"`
@@ -227,6 +230,7 @@ type GenerationOrchestrator struct {
 	moduleSvc   *ModuleService
 	rbacSvc     *RBACService
 	refDocSvc   *RefDocService
+	ocModelSvc  *OpenCodeModelService
 	agentRunner agent.AgentRunner
 	eventHub    *TaskEventHub
 	verifier    *verifier.Verifier
@@ -536,6 +540,13 @@ func (o *GenerationOrchestrator) SubmitGenerateTask(
 		return nil, err
 	}
 
+	modelOverride := strings.TrimSpace(req.Model)
+	if modelOverride != "" && strings.Contains(modelOverride, "/") {
+		if err := ValidateOpenCodeModelID(modelOverride); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidTaskParam, err)
+		}
+	}
+
 	// 步骤 1：两阶段队列容量预留（队列余量不足 N 时立刻返 429 QUEUE_FULL，零 DB 写入）
 	var (
 		commitSlots   func([]ScheduledJob) error
@@ -579,6 +590,7 @@ func (o *GenerationOrchestrator) SubmitGenerateTask(
 			RefName:                  refName,
 			TaskKind:                 taskKind,
 			Engine:                   engine,
+			ModelOverride:            modelOverride,
 			Priority:                 models.TaskPriorityInteractive,
 			DocTypesJSON:             datatypes.JSON(docTypesJSON),
 			ReferenceDocSnapshotJSON: refSnapJSON,
@@ -652,6 +664,7 @@ type IncrementalRefreshTaskInput struct {
 	NeedSyncCode       bool
 	Priority           string
 	Engine             string
+	Model              string
 	ExcludeRefDocIDs   []uint
 }
 
@@ -687,6 +700,13 @@ func (o *GenerationOrchestrator) SubmitIncrementalRefreshTask(
 		return nil, engErr
 	}
 
+	modelOverride := strings.TrimSpace(in.Model)
+	if modelOverride != "" && strings.Contains(modelOverride, "/") {
+		if err := ValidateOpenCodeModelID(modelOverride); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidTaskParam, err)
+		}
+	}
+
 	docTypesJSON, _ := json.Marshal([]string{in.Document.DocTypeSlug})
 	targetSlotsJSON, _ := json.Marshal(in.TargetSlots)
 	var refSnapJSON datatypes.JSON
@@ -709,6 +729,7 @@ func (o *GenerationOrchestrator) SubmitIncrementalRefreshTask(
 		RefName:                  in.Document.RefName,
 		TaskKind:                 models.TaskKindIncrementalRefresh,
 		Engine:                   engine,
+		ModelOverride:            modelOverride,
 		Priority:                 priority,
 		DocTypesJSON:             datatypes.JSON(docTypesJSON),
 		ReferenceDocSnapshotJSON: refSnapJSON,
@@ -1130,6 +1151,7 @@ func (o *GenerationOrchestrator) RetryTask(
 			DocTypes:     docTypes,
 			Mode:         mode,
 			Engine:       engineInput,
+			Model:        task.ModelOverride,
 		}, operatorID)
 	}
 }
@@ -1570,6 +1592,7 @@ func toGenTaskDetailVO(t *models.GenTask, repoName, commitSHA string, slots []mo
 		CommitSHA:        commitSHA,
 		TaskKind:         t.TaskKind,
 		Engine:           models.NormalizeEngine(t.Engine),
+		ModelOverride:    t.ModelOverride,
 		RunAttemptID:     t.RunAttemptID,
 		AgentSessionID:   t.AgentSessionID,
 		PromptMsgID:      t.PromptMsgID,

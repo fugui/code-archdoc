@@ -116,6 +116,11 @@ func (s StorageSection) RefViewsDir() string {
 	return filepath.Join(s.effectiveDataDir(), "ref_views")
 }
 
+// OpenCodeSettingsPath 返回平台级 OpenCode 全局默认模型配置文件路径。
+func (s StorageSection) OpenCodeSettingsPath() string {
+	return filepath.Join(s.effectiveDataDir(), "opencode_model_settings.json")
+}
+
 // EffectiveRefDocMaxBytes 返回单篇参考文档体积上限（默认 524288 字节 / 512 KB）。
 func (s StorageSection) EffectiveRefDocMaxBytes() int64 {
 	if s.RefDocMaxBytes <= 0 {

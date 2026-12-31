@@ -6,7 +6,6 @@ import (
 	"flag"
 	"log"
 	"os"
-	"strings"
 	"time"
 
 	"code-archdoc/config"
@@ -215,65 +214,33 @@ func main() {
 		WithModuleContext(moduleStore, masterStore).
 		WithRefDocService(refDocSvc)
 
-	// ADR-15：装配并启动单常驻托管 opencode serve 守护实例（不可用时不阻断服务启动，降级为浏览/编辑/发布/无仓 RefDoc 精修）
+	// ADR-15：装配并启动单常驻托管 opencode serve 守护实例（直接复用宿主机 ~/.config/opencode/opencode.json 与 auth.json）
 	var managedOC *agentoc.ManagedServer
+	var ocModelSvc *services.OpenCodeModelService
 	if config.AppConfig.OpenCode.IsEnabled() {
-		loadProviders := func(ctx context.Context) []agentoc.ProviderBridgeConfig {
-			cfgs, err := govStore.ListLLMConfigs(ctx)
-			if err != nil {
-				return nil
-			}
-			byBaseURL := make(map[string]*agentoc.ProviderBridgeConfig)
-			var order []string
-			for _, c := range cfgs {
-				if !c.IsActive || strings.TrimSpace(c.BaseURL) == "" || strings.TrimSpace(c.ModelName) == "" {
-					continue
-				}
-				base := strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
-				key := base + "\x00" + c.APIKey
-				pb, ok := byBaseURL[key]
-				if !ok {
-					pb = &agentoc.ProviderBridgeConfig{
-						ProviderID: "archdoc_ep",
-						BaseURL:    base,
-						APIKey:     c.APIKey,
-						UserAgent:  llmUserAgent,
-					}
-					byBaseURL[key] = pb
-					order = append(order, key)
-				}
-				pb.Models = append(pb.Models, strings.TrimSpace(c.ModelName))
-			}
-			out := make([]agentoc.ProviderBridgeConfig, 0, len(order))
-			for _, k := range order {
-				out = append(out, *byBaseURL[k])
-			}
-			return out
-		}
 		refViewsDir := config.AppConfig.Storage.RefViewsDir()
 		if mkErr := os.MkdirAll(refViewsDir, 0o750); mkErr != nil {
 			log.Printf("[%s] 警告: 初始化 ref_views 目录失败（OpenCode 检索参考文档可能受影响）: %v", config.ServiceName, mkErr)
 		}
-		allowedRefDirs := []string{refViewsDir}
 		managedOC = agentoc.NewManagedServer(agentoc.ServerOptions{
 			BinaryPath:          config.AppConfig.OpenCode.EffectiveBinaryPath(),
 			Hostname:            config.AppConfig.OpenCode.EffectiveHostname(),
 			Port:                config.AppConfig.OpenCode.Port,
 			HealthInterval:      time.Duration(config.AppConfig.OpenCode.EffectiveHealthIntervalSeconds()) * time.Second,
 			RestartGraceTimeout: time.Duration(config.AppConfig.OpenCode.EffectiveRestartGraceSeconds()) * time.Second,
-			AllowedRefDirs:      allowedRefDirs,
-			Providers:           loadProviders(bgCtx),
+			AllowedRefDirs:      []string{refViewsDir},
 		})
 		if startErr := managedOC.Start(bgCtx); startErr != nil {
-			log.Printf("[%s] 警告: 单常驻 opencode serve 启动降级（文档浏览/编辑/发布与 RefDoc 精修仍正常可用）: %v", config.ServiceName, startErr)
+			log.Printf("[%s] 警告: 单常驻 opencode serve 启动降级（文档浏览/编辑/发布仍正常可用）: %v", config.ServiceName, startErr)
 		}
-		genSvc.WithAgentRunner(managedOC, config.AppConfig.OpenCode.EffectiveMaxConcurrency())
-		chatSvc.WithAgentRunner(managedOC)
-		llmSvc.WithOnConfigChanged(func(ctx context.Context) {
-			if rErr := managedOC.ReloadConfig(ctx, loadProviders(ctx), allowedRefDirs); rErr != nil {
-				log.Printf("[%s] LLM 配置变更后重建 opencode serve 配置失败: %v", config.ServiceName, rErr)
-			}
-		})
+		ocModelSvc = services.NewOpenCodeModelService(managedOC, config.AppConfig.Storage.OpenCodeSettingsPath(), govStore)
+		genSvc.WithAgentRunner(managedOC, config.AppConfig.OpenCode.EffectiveMaxConcurrency()).
+			WithOpenCodeModelService(ocModelSvc)
+		chatSvc.WithAgentRunner(managedOC).
+			WithOpenCodeModelService(ocModelSvc)
+		refDocSvc.WithOpenCodeRefine(managedOC, ocModelSvc)
+	} else {
+		ocModelSvc = services.NewOpenCodeModelService(nil, config.AppConfig.Storage.OpenCodeSettingsPath(), govStore)
 	}
 	reviewSvc := services.NewReviewCommentService(reviewStore, docStore)
 	metricsSvc := services.NewQualityMetricsService(govStore, docTypeStore)
@@ -314,7 +281,8 @@ func main() {
 		WithDocumentServices(revSvc, previewSvc, publishSvc).
 		WithChatService(chatSvc).
 		WithReviewCommentService(reviewSvc).
-		WithGovernanceServices(driftSvc, pollerSvc, metricsSvc, reaperSvc)
+		WithGovernanceServices(driftSvc, pollerSvc, metricsSvc, reaperSvc).
+		WithOpenCodeModelService(ocModelSvc)
 
 	// 8. 基于 code-common/backend/server 启动服务（自动处理 /<ModuleKey> 网关前缀剥离与前端静态产物内嵌托管）
 	// TODO(security): 若独立直接暴露于公网环境，请在网关层配置严格 CORS 白名单与全局 API 速率限制

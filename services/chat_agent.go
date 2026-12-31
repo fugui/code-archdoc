@@ -135,12 +135,15 @@ func (s *ChatService) executeRefineStreamWithAgentRunner(
 		defer cleanupView()
 	}
 
-	modelRef := agent.ModelRef{
-		ProviderID: "archdoc_ep",
-		ModelID:    strings.TrimSpace(prep.Endpoint.ModelName),
-		BaseURL:    strings.TrimSpace(prep.Endpoint.BaseURL),
-		APIKey:     prep.Endpoint.APIKey,
-		Label:      truncateRunes("[opencode] "+prep.ModelName, 128),
+	modelRef := prep.AgentModelRef
+	if modelRef.OpenCodeModel == "" && modelRef.ModelID == "" && modelRef.Label == "" {
+		modelRef = agent.ModelRef{
+			ProviderID: "archdoc_ep",
+			ModelID:    strings.TrimSpace(prep.Endpoint.ModelName),
+			BaseURL:    strings.TrimSpace(prep.Endpoint.BaseURL),
+			APIKey:     prep.Endpoint.APIKey,
+			Label:      truncateRunes("[opencode] "+prep.ModelName, 128),
+		}
 	}
 
 	var (

@@ -23,15 +23,15 @@ import {
   createDocType,
   getDocTypeDetail,
   listDocTypeRevisions,
-  listLLMConfigs,
   updateDocType,
 } from '../../api/admin';
+import { getOpenCodeModels } from '../../api/opencode';
 import type {
   DocTypeDetailVO,
   DocTypeMeta,
   DocTypeRevisionSummaryVO,
-  LLMConfigVO,
   ModuleDigestSourceConfig,
+  OpenCodeAvailableModelVO,
   ScopeProfileConfig,
   SlotDefinition,
   VerifyPolicyConfig,
@@ -122,7 +122,7 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
   const [category, setCategory] = useState<string>('');
   const [description, setDescription] = useState<string>('');
   const [preferredModel, setPreferredModel] = useState<string>('');
-  const [llmConfigs, setLLMConfigs] = useState<LLMConfigVO[]>([]);
+  const [opencodeModels, setOpenCodeModels] = useState<OpenCodeAvailableModelVO[]>([]);
   const [timeoutSeconds, setTimeoutSeconds] = useState<number>(7200);
   const [maxOutputTokens, setMaxOutputTokens] = useState<string>('');
   const [isActive, setIsActive] = useState<boolean>(true);
@@ -184,16 +184,16 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
     [currentSlots],
   );
 
-  // 抽屉打开时拉取最新平等模型池列表用于指定可选模型
+  // 抽屉打开时拉取宿主机 OpenCode 可用模型列表用于指定可选模型
   useEffect(() => {
     if (!open) return;
     let active = true;
-    void listLLMConfigs()
-      .then((items) => {
-        if (active) setLLMConfigs(items);
+    void getOpenCodeModels()
+      .then((catalog) => {
+        if (active) setOpenCodeModels(catalog.models ?? []);
       })
       .catch(() => {
-        if (active) setLLMConfigs([]);
+        if (active) setOpenCodeModels([]);
       });
     return () => {
       active = false;
@@ -1115,7 +1115,7 @@ export const DocTypeEditorDrawer: React.FC<DocTypeEditorDrawerProps> = ({
               category={category}
               description={description}
               preferredModel={preferredModel}
-              llmConfigs={llmConfigs}
+              opencodeModels={opencodeModels}
               timeoutSeconds={timeoutSeconds}
               maxOutputTokens={maxOutputTokens}
               isActive={isActive}

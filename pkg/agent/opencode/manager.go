@@ -205,6 +205,28 @@ func (m *ManagedServer) Interrupt(ctx context.Context, sessionID string) error {
 	return cli.Interrupt(ctx, sessionID)
 }
 
+// ListAvailableModels 代理查询常驻 opencode serve 当前合并宿主机配置后的可用模型目录。
+func (m *ManagedServer) ListAvailableModels(ctx context.Context) (*agent.ModelCatalog, error) {
+	cli, err := m.acquireClient()
+	if err != nil {
+		return &agent.ModelCatalog{
+			Available: false,
+			Models:    []agent.AvailableModel{},
+			Reason:    err.Error(),
+		}, nil
+	}
+	return cli.ListAvailableModels(ctx)
+}
+
+// ReloadRuntime 使用当前选项优雅重启托管 opencode serve，以重新加载宿主机 ~/.config/opencode/opencode.json。
+func (m *ManagedServer) ReloadRuntime(ctx context.Context) error {
+	m.mu.RLock()
+	providers := append([]ProviderBridgeConfig(nil), m.opts.Providers...)
+	allowedRefs := append([]string(nil), m.opts.AllowedRefDirs...)
+	m.mu.RUnlock()
+	return m.ReloadConfig(ctx, providers, allowedRefs)
+}
+
 func (m *ManagedServer) acquireClient() (*ServeClient, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -246,17 +268,17 @@ func (m *ManagedServer) startProcessLocked(ctx context.Context) error {
 	}
 	_ = os.Chmod(tempRoot, 0700)
 
-	xdgConfig := filepath.Join(tempRoot, "xdg_config")
 	xdgData := filepath.Join(tempRoot, "xdg_data")
+	ocDataDir := filepath.Join(xdgData, "opencode")
 	xdgCache := filepath.Join(tempRoot, "xdg_cache")
 	xdgState := filepath.Join(tempRoot, "xdg_state")
-	ocCfgDir := filepath.Join(xdgConfig, "opencode")
-	for _, d := range []string{xdgConfig, xdgData, xdgCache, xdgState, ocCfgDir} {
+	for _, d := range []string{ocDataDir, xdgCache, xdgState} {
 		if mkErr := os.MkdirAll(d, 0700); mkErr != nil {
 			_ = os.RemoveAll(tempRoot)
 			return mkErr
 		}
 	}
+	inheritOpenCodeAuthFile(ocDataDir)
 
 	m.mu.RLock()
 	providers := append([]ProviderBridgeConfig(nil), m.opts.Providers...)
@@ -268,7 +290,7 @@ func (m *ManagedServer) startProcessLocked(ctx context.Context) error {
 		_ = os.RemoveAll(tempRoot)
 		return err
 	}
-	cfgPath := filepath.Join(ocCfgDir, "opencode.json")
+	cfgPath := filepath.Join(tempRoot, "archdoc-overlay.json")
 	if err := os.WriteFile(cfgPath, cfgBytes, 0600); err != nil {
 		_ = os.RemoveAll(tempRoot)
 		return err
@@ -279,20 +301,34 @@ func (m *ManagedServer) startProcessLocked(ctx context.Context) error {
 	cmd.Dir = tempRoot
 	cmd.Stderr = stderrBuf
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Env = []string{
+	// 继承宿主机 HOME / XDG_CONFIG_HOME 以复用默认 opencode.json；仅隔离数据/缓存/状态目录防 SQLite 锁冲突
+	env := []string{
 		"PATH=" + os.Getenv("PATH"),
-		"HOME=" + tempRoot,
-		"XDG_CONFIG_HOME=" + xdgConfig,
 		"XDG_DATA_HOME=" + xdgData,
 		"XDG_CACHE_HOME=" + xdgCache,
 		"XDG_STATE_HOME=" + xdgState,
 		"OPENCODE_CONFIG=" + cfgPath,
 		"OPENCODE_SERVER_PASSWORD=" + pass,
 		"OPENCODE_DISABLE_AUTOUPDATE=true",
+		"OPENCODE_DISABLE_PROJECT_CONFIG=1",
 		"CI=true",
 		"NO_COLOR=1",
 		"TERM=dumb",
 	}
+	if hostHome := strings.TrimSpace(os.Getenv("HOME")); hostHome != "" {
+		env = append(env, "HOME="+hostHome)
+	} else if uHome, hErr := os.UserHomeDir(); hErr == nil && strings.TrimSpace(uHome) != "" {
+		env = append(env, "HOME="+uHome)
+	}
+	if hostXDGConfig := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); hostXDGConfig != "" {
+		env = append(env, "XDG_CONFIG_HOME="+hostXDGConfig)
+	}
+	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"} {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			env = append(env, k+"="+v)
+		}
+	}
+	cmd.Env = env
 
 	if err := cmd.Start(); err != nil {
 		_ = os.RemoveAll(tempRoot)
@@ -316,8 +352,8 @@ func (m *ManagedServer) startProcessLocked(ctx context.Context) error {
 		InstanceGen: gen,
 	})
 
-	// 等待就绪（最多 10 秒），同时监听子进程早退并保留最后探活失败原因
-	readyTimer := time.NewTimer(10 * time.Second)
+	// 等待就绪（最多 15 秒，兼容异步位置初始化加载宿主机 providers 与只读 Agent），同时监听子进程早退
+	readyTimer := time.NewTimer(15 * time.Second)
 	defer readyTimer.Stop()
 	ticker := time.NewTicker(150 * time.Millisecond)
 	defer ticker.Stop()
@@ -537,4 +573,32 @@ func pickFreeLocalPort(host string) (int, error) {
 		return 0, fmt.Errorf("无法解析本地监听端口")
 	}
 	return addr.Port, nil
+}
+
+// inheritOpenCodeAuthFile 将宿主机 auth.json 认证凭据继承到隔离数据目录（优先软链，失败则 0600 复制）。
+func inheritOpenCodeAuthFile(destOpenCodeDir string) {
+	srcAuthPath := ""
+	if xdgData := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdgData != "" {
+		cand := filepath.Join(xdgData, "opencode", "auth.json")
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			srcAuthPath = cand
+		}
+	}
+	if srcAuthPath == "" {
+		if home, hErr := os.UserHomeDir(); hErr == nil && strings.TrimSpace(home) != "" {
+			cand := filepath.Join(home, ".local", "share", "opencode", "auth.json")
+			if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+				srcAuthPath = cand
+			}
+		}
+	}
+	if srcAuthPath == "" {
+		return
+	}
+	destAuthPath := filepath.Join(destOpenCodeDir, "auth.json")
+	if symErr := os.Symlink(srcAuthPath, destAuthPath); symErr != nil {
+		if content, rErr := os.ReadFile(srcAuthPath); rErr == nil {
+			_ = os.WriteFile(destAuthPath, content, 0600)
+		}
+	}
 }

@@ -475,6 +475,7 @@ export interface GenTaskSummaryVO {
   ref_name: string;
   task_kind: TaskKind;
   engine?: string;
+  model_override?: string;
   priority: TaskPriority;
   status: TaskStatus;
   progress_percent: number;
@@ -782,6 +783,7 @@ export interface GenTaskDetailVO {
   commit_sha?: string;
   task_kind: TaskKind;
   engine?: string;
+  model_override?: string;
   priority: TaskPriority;
   doc_types: string[];
   target_document_id?: number | null;
@@ -972,6 +974,25 @@ export interface LLMProbeResultVO {
   latency_ms: number;
   model_echo: string;
   error_message: string;
+}
+
+export interface OpenCodeAvailableModelVO {
+  id: string;
+  provider_id: string;
+  model_id: string;
+  name: string;
+  context_limit?: number;
+  output_limit?: number;
+  is_default: boolean;
+}
+
+export interface OpenCodeModelCatalogVO {
+  available: boolean;
+  configured_default: string;
+  system_default: string;
+  effective_default: string;
+  models: OpenCodeAvailableModelVO[];
+  reason?: string;
 }
 
 // ─── M6: 双维漂移雷达 (F-12 / F-25) ───

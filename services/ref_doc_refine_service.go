@@ -9,10 +9,12 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"code-archdoc/config"
 	"code-archdoc/models"
+	"code-archdoc/pkg/agent"
 	"code-archdoc/pkg/doctype"
 	"code-archdoc/pkg/drift"
 	"code-archdoc/pkg/llm"
@@ -252,12 +254,19 @@ func (s *RefDocService) RefineRefDoc(
 
 	originalFragment := strings.Join(lines[startLine-1:endLine], "\n")
 
-	if s.llmClient == nil || s.govRepo == nil {
-		return nil, ErrChatLLMNotConfigured
-	}
-	ep, cfg, err := ResolveLLMEndpoint(ctx, s.govRepo, "")
-	if err != nil {
-		return nil, err
+	var (
+		ep  llm.EndpointConfig
+		cfg *models.LLMConfig
+	)
+	if s.agentRunner == nil {
+		if s.llmClient == nil || s.govRepo == nil {
+			return nil, ErrChatLLMNotConfigured
+		}
+		var err error
+		ep, cfg, err = ResolveLLMEndpoint(ctx, s.govRepo, "")
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// ADR-15：取消 422 TOKEN_BUDGET_EXCEEDED 业务配额拒单；
@@ -294,19 +303,7 @@ func (s *RefDocService) RefineRefDoc(
 		return nil, err
 	}
 
-	llmMsgs := make([]llm.Message, 0, len(promptMsgs))
-	for _, m := range promptMsgs {
-		llmMsgs = append(llmMsgs, llm.Message{
-			Role:    m.Role,
-			Content: m.Content,
-		})
-	}
-
-	chatResp, llmErr := s.llmClient.ChatCompletion(ctx, ep, llm.ChatRequest{
-		Messages: llmMsgs,
-	})
-
-	s.recordRefDocLLMUsage(ctx, doc, mode, user.ID, DisplayModelLabel(cfg), chatResp, llmErr)
+	chatResp, llmErr := s.invokeRefineModel(ctx, doc, mode, user.ID, promptMsgs, ep, cfg)
 	if llmErr != nil {
 		return nil, llmErr
 	}
@@ -471,12 +468,7 @@ func (s *RefDocService) refineFullRefDocChunked(
 		if err != nil {
 			return nil, err
 		}
-		llmMsgs := make([]llm.Message, 0, len(promptMsgs))
-		for _, m := range promptMsgs {
-			llmMsgs = append(llmMsgs, llm.Message{Role: m.Role, Content: m.Content})
-		}
-		chatResp, llmErr := s.llmClient.ChatCompletion(ctx, ep, llm.ChatRequest{Messages: llmMsgs})
-		s.recordRefDocLLMUsage(ctx, doc, refdoc.RefineModeRevise, userID, DisplayModelLabel(cfg), chatResp, llmErr)
+		chatResp, llmErr := s.invokeRefineModel(ctx, doc, refdoc.RefineModeRevise, userID, promptMsgs, ep, cfg)
 		if llmErr != nil {
 			return nil, llmErr
 		}
@@ -631,11 +623,108 @@ func runRefinePreflight(slotLabel, proposedFullMD string, maxBytes int64, docKin
 	return pf
 }
 
+func (s *RefDocService) invokeRefineModel(
+	ctx context.Context,
+	doc *models.ReferenceDoc,
+	mode string,
+	userID uint,
+	promptMsgs []refdoc.RefinePromptMessage,
+	legacyEp llm.EndpointConfig,
+	legacyCfg *models.LLMConfig,
+) (*llm.ChatResponse, error) {
+	if s.agentRunner != nil {
+		var modelRef agent.ModelRef
+		if s.ocModelSvc != nil {
+			var mErr error
+			modelRef, mErr = s.ocModelSvc.ResolveAgentModelRef(ctx, "", "")
+			if mErr != nil {
+				return nil, mErr
+			}
+		} else {
+			modelRef = agent.ModelRef{Label: "[opencode] default"}
+		}
+
+		var promptBuilder strings.Builder
+		for i, m := range promptMsgs {
+			if i > 0 {
+				promptBuilder.WriteString("\n\n---\n\n")
+			}
+			roleTitle := "指令"
+			if strings.EqualFold(m.Role, "system") {
+				roleTitle = "系统规范"
+			}
+			fmt.Fprintf(&promptBuilder, "## %s\n%s", roleTitle, strings.TrimSpace(m.Content))
+		}
+		promptBuilder.WriteString("\n\n注：本次为纯文本参考文档精修，请直接根据上方提供的内容输出，无需读取任何本地代码文件。")
+
+		emptyWorkDir, mkErr := os.MkdirTemp("", "archdoc-refdoc-refine-*")
+		if mkErr != nil {
+			return nil, fmt.Errorf("创建临时精修工作区失败: %w", mkErr)
+		}
+		defer func() { _ = os.RemoveAll(emptyWorkDir) }()
+
+		started := time.Now()
+		turnRes, turnErr := s.agentRunner.SendChatTurn(ctx, agent.ChatTurnRequest{
+			WorkDir:     emptyWorkDir,
+			Model:       modelRef,
+			Prompt:      promptBuilder.String(),
+			TaskTimeout: time.Duration(config.AppConfig.OpenCode.EffectiveTimeoutSeconds()) * time.Second,
+			IdleTimeout: time.Duration(config.AppConfig.OpenCode.EffectiveIdleTimeoutSeconds()) * time.Second,
+		}, nil)
+		latencyMs := time.Since(started).Milliseconds()
+
+		var chatResp *llm.ChatResponse
+		if turnRes != nil {
+			chatResp = &llm.ChatResponse{
+				Content: turnRes.AnswerText,
+				Usage: llm.UsageMetrics{
+					ModelName:          modelRef.Label,
+					PromptTokens:       turnRes.Usage.PromptTokens,
+					CachedPromptTokens: turnRes.Usage.CachedPromptTokens,
+					CompletionTokens:   turnRes.Usage.CompletionTokens,
+					LatencyMs:          latencyMs,
+				},
+			}
+		}
+		s.recordRefDocLLMUsageWithEngine(ctx, doc, mode, userID, models.EngineOpenCode, modelRef.Label, chatResp, turnErr)
+		if turnErr != nil {
+			return nil, turnErr
+		}
+		return chatResp, nil
+	}
+
+	llmMsgs := make([]llm.Message, 0, len(promptMsgs))
+	for _, m := range promptMsgs {
+		llmMsgs = append(llmMsgs, llm.Message{
+			Role:    m.Role,
+			Content: m.Content,
+		})
+	}
+	chatResp, llmErr := s.llmClient.ChatCompletion(ctx, legacyEp, llm.ChatRequest{
+		Messages: llmMsgs,
+	})
+	s.recordRefDocLLMUsageWithEngine(ctx, doc, mode, userID, models.EngineNative, DisplayModelLabel(legacyCfg), chatResp, llmErr)
+	return chatResp, llmErr
+}
+
 func (s *RefDocService) recordRefDocLLMUsage(
 	ctx context.Context,
 	doc *models.ReferenceDoc,
 	mode string,
 	operatorID uint,
+	defaultModelLabel string,
+	chatResp *llm.ChatResponse,
+	llmErr error,
+) {
+	s.recordRefDocLLMUsageWithEngine(ctx, doc, mode, operatorID, models.EngineNative, defaultModelLabel, chatResp, llmErr)
+}
+
+func (s *RefDocService) recordRefDocLLMUsageWithEngine(
+	ctx context.Context,
+	doc *models.ReferenceDoc,
+	mode string,
+	operatorID uint,
+	engine string,
 	defaultModelLabel string,
 	chatResp *llm.ChatResponse,
 	llmErr error,
@@ -682,7 +771,7 @@ func (s *RefDocService) recordRefDocLLMUsage(
 		DocumentID:         nil,
 		RepoID:             repoID,
 		SlotID:             fmt.Sprintf("ref_doc:%d", doc.ID),
-		Engine:             models.EngineNative,
+		Engine:             engine,
 		Stage:              stage,
 		ModelName:          modelName,
 		PromptTokens:       promptTokens,

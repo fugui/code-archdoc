@@ -18,6 +18,7 @@ type GenTask struct {
 	ParentTaskID             *uint          `gorm:"index" json:"parent_task_id"`
 	TaskKind                 string         `gorm:"size:32;not null;default:'generate'" json:"task_kind"`
 	Engine                   string         `gorm:"size:20;not null;default:'opencode';index" json:"engine"`
+	ModelOverride            string         `gorm:"size:128;not null;default:''" json:"model_override,omitempty"`
 	RunAttemptID             string         `gorm:"size:64;default:'';index" json:"run_attempt_id"`
 	AgentSessionID           string         `gorm:"size:128;default:'';index" json:"agent_session_id"`
 	PromptMsgID              string         `gorm:"size:128;default:''" json:"prompt_msg_id"`

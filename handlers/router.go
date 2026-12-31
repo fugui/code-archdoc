@@ -29,6 +29,7 @@ type AppHandlers struct {
 	reaperSvc  *services.ResourceReaper
 	refDocSvc  *services.RefDocService
 	docRepoSvc *services.DocRepoService
+	ocModelSvc *services.OpenCodeModelService
 }
 
 // NewAppHandlers 构造处理器聚合对象。
@@ -93,6 +94,12 @@ func (h *AppHandlers) WithRefDocService(refDocSvc *services.RefDocService) *AppH
 // WithDocRepoService 注入作用域文档仓绑定、双轨凭据与参考文档 Git 同步/提 MR 服务（M18 / ADR-12 Phase 1）。
 func (h *AppHandlers) WithDocRepoService(docRepoSvc *services.DocRepoService) *AppHandlers {
 	h.docRepoSvc = docRepoSvc
+	return h
+}
+
+// WithOpenCodeModelService 注入统一 OpenCode 模型目录与默认模型服务。
+func (h *AppHandlers) WithOpenCodeModelService(ocModelSvc *services.OpenCodeModelService) *AppHandlers {
+	h.ocModelSvc = ocModelSvc
 	return h
 }
 
@@ -189,6 +196,9 @@ func (h *AppHandlers) RegisterRoutes(r *gin.Engine, authDB *gorm.DB) {
 		}
 
 		// 域 3：反推生成任务编排与监控 (F-05 / F-31 / ADR-08)
+		if h.ocModelSvc != nil {
+			protected.GET("/opencode/models", h.GetOpenCodeModels)
+		}
 		if h.genSvc != nil {
 			protected.GET("/engines", h.ListEngines)
 			protected.POST("/tasks/generate", h.TriggerGenerateTask)
@@ -275,7 +285,11 @@ func (h *AppHandlers) RegisterRoutes(r *gin.Engine, authDB *gorm.DB) {
 				admin.POST("/drift/poll", h.TriggerAdminDriftPoll)
 			}
 
-			// 域 9：OpenAI Compatible 平等模型池配置与探活 + 磁盘配额治理 (F-27 W2)
+			// 域 9：OpenCode 默认模型与运行时重载 + 兼容旧版 OpenAI Compatible 模型池配置与磁盘配额治理
+			if h.ocModelSvc != nil {
+				admin.PUT("/opencode/default-model", h.UpdateOpenCodeDefaultModel)
+				admin.POST("/opencode/reload", h.ReloadOpenCodeModels)
+			}
 			admin.GET("/llm-configs", h.ListLLMConfigs)
 			admin.POST("/llm-configs", h.CreateLLMConfig)
 			admin.POST("/llm-configs/probe", h.ProbeAdhocLLMConfig)

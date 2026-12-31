@@ -50,6 +50,12 @@ func (o *GenerationOrchestrator) WithAgentRunner(runner agent.AgentRunner, maxCo
 	return o
 }
 
+// WithOpenCodeModelService 注入统一 OpenCode 模型目录与默认模型解析服务。
+func (o *GenerationOrchestrator) WithOpenCodeModelService(svc *OpenCodeModelService) *GenerationOrchestrator {
+	o.ocModelSvc = svc
+	return o
+}
+
 // EventHub 返回实时任务进度事件总线（供 GET /api/tasks/:task_id/events SSE 订阅）。
 func (o *GenerationOrchestrator) EventHub() *TaskEventHub {
 	if o.eventHub == nil {
@@ -58,7 +64,10 @@ func (o *GenerationOrchestrator) EventHub() *TaskEventHub {
 	return o.eventHub
 }
 
-func (o *GenerationOrchestrator) buildAgentModelRef(dbCtx context.Context, preferredModel string) (agent.ModelRef, error) {
+func (o *GenerationOrchestrator) buildAgentModelRef(dbCtx context.Context, modelOverride, preferredModel string) (agent.ModelRef, error) {
+	if o.ocModelSvc != nil {
+		return o.ocModelSvc.ResolveAgentModelRef(dbCtx, modelOverride, preferredModel)
+	}
 	ep, cfg, err := ResolveLLMEndpoint(dbCtx, o.govRepo, preferredModel)
 	if err != nil {
 		return agent.ModelRef{}, err
@@ -364,7 +373,7 @@ func (o *GenerationOrchestrator) executeGenerateTaskWithAgentRunner(
 	idleTimeout := time.Duration(config.AppConfig.OpenCode.EffectiveIdleTimeoutSeconds()) * time.Second
 
 	for _, plan := range plans {
-		modelRef, mErr := o.buildAgentModelRef(dbCtx, plan.asset.Meta.PreferredModel)
+		modelRef, mErr := o.buildAgentModelRef(dbCtx, task.ModelOverride, plan.asset.Meta.PreferredModel)
 		if mErr != nil {
 			o.markTaskFailed(dbCtx, taskID, models.TaskStatusGenerating, "LLM_CONFIG_INVALID", mErr.Error())
 			return
@@ -721,7 +730,11 @@ func (o *GenerationOrchestrator) executeIncrementalRefreshWithAgentRunner(
 		}
 	}
 
-	modelRef, mErr := o.buildAgentModelRef(dbCtx, asset.Meta.PreferredModel)
+	incModelOverride := ""
+	if taskRow != nil {
+		incModelOverride = taskRow.ModelOverride
+	}
+	modelRef, mErr := o.buildAgentModelRef(dbCtx, incModelOverride, asset.Meta.PreferredModel)
 	if mErr != nil {
 		o.markTaskFailed(dbCtx, taskID, models.TaskStatusExtracting, "LLM_CONFIG_INVALID", mErr.Error())
 		return
@@ -999,7 +1012,7 @@ func (o *GenerationOrchestrator) executeSingleSlotRetryWithAgentRunner(
 		return
 	}
 
-	modelRef, mErr := o.buildAgentModelRef(dbCtx, asset.Meta.PreferredModel)
+	modelRef, mErr := o.buildAgentModelRef(dbCtx, task.ModelOverride, asset.Meta.PreferredModel)
 	if mErr != nil {
 		o.failRetrySlot(dbCtx, slotTask, mErr.Error())
 		return

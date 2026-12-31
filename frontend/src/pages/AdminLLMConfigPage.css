@@ -111,6 +111,27 @@
   border-top: 1px solid var(--color-border-subtle);
 }
 
+.code-archdoc-llm-default-row {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.code-archdoc-llm-default-row .code-archdoc-select {
+  flex: 1;
+  min-width: 240px;
+}
+
+.code-archdoc-llm-current-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--color-success);
+}
+
 .code-archdoc-llm-form {
   display: flex;
   flex-direction: column;

@@ -84,6 +84,7 @@ export interface GenerateTaskPayload {
   doc_type?: string;
   doc_types: string[];
   mode?: 'generate' | 'regenerate';
+  model?: string;
   arch_element_id?: number;
   exclude_ref_doc_ids?: number[];
 }
@@ -96,6 +97,7 @@ export interface BatchGenerateTaskPayload {
   include_repo_scope?: boolean;
   doc_types: string[];
   mode?: 'generate' | 'regenerate';
+  model?: string;
   exclude_ref_doc_ids?: number[];
 }
 

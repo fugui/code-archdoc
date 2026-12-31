@@ -950,3 +950,145 @@ HTTPServer((host, port), H).serve_forever()
 		t.Fatalf("超时错误应保留最后探活失败原因，实际: %v", err2)
 	}
 }
+
+func TestBuildOverlayConfigWithoutProviders(t *testing.T) {
+	cfgBytes, err := opencode.BuildServeConfigJSON(nil, []string{"/tmp/archdoc-ref-views"})
+	if err != nil {
+		t.Fatalf("BuildServeConfigJSON(nil) 失败: %v", err)
+	}
+	raw := string(cfgBytes)
+	for _, must := range []string{`"default_agent"`, `"archdoc-readonly-docgen"`, `"agents"`, `"permissions"`, "/tmp/archdoc-ref-views/*"} {
+		if !strings.Contains(raw, must) {
+			t.Fatalf("纯 Overlay opencode.json 缺少 %q:\n%s", must, raw)
+		}
+	}
+	for _, forbidden := range []string{`"providers"`, `"model"`} {
+		if strings.Contains(raw, forbidden) {
+			t.Fatalf("纯 Overlay opencode.json 不应包含 %q:\n%s", forbidden, raw)
+		}
+	}
+}
+
+func TestServeClient_ListAvailableModelsSanitizedAndSlashModelID(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/model", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"location": map[string]any{"directory": "/tmp"},
+			"data": []map[string]any{
+				{
+					"id":         "/model",
+					"modelID":    "/model",
+					"providerID": "vllm_local",
+					"name":       "Local vLLM",
+					"type":       "chat",
+					"enabled":    true,
+					"settings":   map[string]any{"apiKey": "SECRET_KEY_MUST_NOT_LEAK"},
+					"limit":      map[string]any{"context": 131072, "output": 8192},
+				},
+				{
+					"id":         "glm-5.3-flash",
+					"modelID":    "glm-5.3-flash",
+					"providerID": "zhipuai",
+					"name":       "GLM 5.3 Flash",
+					"type":       "chat",
+					"enabled":    true,
+					"settings":   map[string]any{"apiKey": "SECRET_KEY_2"},
+					"limit":      map[string]any{"context": 1000000, "output": 65536},
+				},
+				{
+					"id":         "embed-1",
+					"modelID":    "embed-1",
+					"providerID": "zhipuai",
+					"type":       "embedding",
+					"enabled":    true,
+				},
+				{
+					"id":         "disabled-1",
+					"modelID":    "disabled-1",
+					"providerID": "zhipuai",
+					"type":       "chat",
+					"enabled":    false,
+				},
+			},
+		})
+	})
+	mux.HandleFunc("/api/model/default", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"location": map[string]any{"directory": "/tmp"},
+			"data": map[string]any{
+				"id":         "glm-5.3-flash",
+				"modelID":    "glm-5.3-flash",
+				"providerID": "zhipuai",
+				"settings":   map[string]any{"apiKey": "SECRET_DEFAULT_KEY"},
+			},
+		})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	cli := opencode.NewServeClient(opencode.ClientConfig{BaseURL: srv.URL, InstanceGen: 1})
+	defer cli.Close()
+
+	cat, err := cli.ListAvailableModels(context.Background())
+	if err != nil {
+		t.Fatalf("ListAvailableModels 失败: %v", err)
+	}
+	if !cat.Available || cat.DefaultModel != "zhipuai/glm-5.3-flash" {
+		t.Fatalf("模型目录状态异常: %+v", cat)
+	}
+	if len(cat.Models) != 2 {
+		t.Fatalf("应过滤掉 embedding 和 disabled 模型，期望 2 个，实际 %+v", cat.Models)
+	}
+	if cat.Models[0].ID != "zhipuai/glm-5.3-flash" || !cat.Models[0].IsDefault {
+		t.Fatalf("默认模型应排在首位: %+v", cat.Models[0])
+	}
+	if cat.Models[1].ID != "vllm_local//model" || cat.Models[1].ContextLimit != 131072 {
+		t.Fatalf("含前导斜杠模型解析异常: %+v", cat.Models[1])
+	}
+	serialized, _ := json.Marshal(cat)
+	if strings.Contains(string(serialized), "SECRET_") || strings.Contains(string(serialized), "apiKey") {
+		t.Fatalf("返回给前端的模型目录严禁泄露 API Key: %s", string(serialized))
+	}
+}
+
+func TestServeClient_CreateSessionOmitsModelWhenEmptyAndPreservesSlashModel(t *testing.T) {
+	var seenBodies []string
+	var mu sync.Mutex
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/session", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		b, _ := json.Marshal(body)
+		mu.Lock()
+		seenBodies = append(seenBodies, string(b))
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":       "ses-m1",
+			"location": map[string]any{"directory": "/tmp/ws"},
+		})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	cli := opencode.NewServeClient(opencode.ClientConfig{BaseURL: srv.URL, InstanceGen: 1})
+	defer cli.Close()
+
+	if _, err := cli.CreateSession(context.Background(), "/tmp/ws", agent.ModelRef{}); err != nil {
+		t.Fatalf("空 ModelRef 创建会话失败: %v", err)
+	}
+	if _, err := cli.CreateSession(context.Background(), "/tmp/ws", agent.ModelRef{OpenCodeModel: "vllm_local//model"}); err != nil {
+		t.Fatalf("vllm_local//model 创建会话失败: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seenBodies) != 2 {
+		t.Fatalf("期望 2 次 CreateSession 请求，实际 %d", len(seenBodies))
+	}
+	if strings.Contains(seenBodies[0], `"model"`) {
+		t.Fatalf("未指定模型时应省略 model 字段以跟随宿主机默认: %s", seenBodies[0])
+	}
+	if !strings.Contains(seenBodies[1], `"providerID":"vllm_local"`) || !strings.Contains(seenBodies[1], `"id":"/model"`) {
+		t.Fatalf("含前导斜杠模型应拆分为 providerID=vllm_local id=/model: %s", seenBodies[1])
+	}
+}

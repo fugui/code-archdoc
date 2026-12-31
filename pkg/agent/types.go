@@ -180,6 +180,35 @@ type ChatTurnResult struct {
 	RebuiltSession bool         `json:"rebuilt_session,omitempty"`
 }
 
+// AvailableModel 描述宿主机 OpenCode 运行时探测到的可用对话模型（严禁包含 API Key 或敏感 settings）。
+type AvailableModel struct {
+	ID           string `json:"id"` // 规范标识：<providerID>/<modelID>
+	ProviderID   string `json:"provider_id"`
+	ModelID      string `json:"model_id"`
+	Name         string `json:"name"`
+	ContextLimit int    `json:"context_limit,omitempty"`
+	OutputLimit  int    `json:"output_limit,omitempty"`
+	IsDefault    bool   `json:"is_default"`
+}
+
+// ModelCatalog 汇总 OpenCode 实时可用模型清单与系统默认模型。
+type ModelCatalog struct {
+	Available    bool             `json:"available"`
+	DefaultModel string           `json:"default_model,omitempty"`
+	Models       []AvailableModel `json:"models"`
+	Reason       string           `json:"reason,omitempty"`
+}
+
+// ModelCatalogProvider 是可选扩展接口，供支持实时探测宿主机模型列表的 Runner 实现。
+type ModelCatalogProvider interface {
+	ListAvailableModels(ctx context.Context) (*ModelCatalog, error)
+}
+
+// ConfigReloader 是可选扩展接口，供管理员修改宿主机 opencode.json 后触发平滑重载。
+type ConfigReloader interface {
+	ReloadRuntime(ctx context.Context) error
+}
+
 // AgentRunner 是 ADR-15 D-2.1 冻结的极简防腐层接口（严格零 DB / Gin 耦合）。
 type AgentRunner interface {
 	Name() string

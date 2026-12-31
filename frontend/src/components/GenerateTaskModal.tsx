@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { Modal, StatusTag, useConfirm, useToast, type StatusType } from '@code/common';
 import RefDocSelectionTree from './coverage/RefDocSelectionTree';
+import { getOpenCodeModels } from '../api/opencode';
 import { getEffectiveRefDocs } from '../api/refDocs';
 import { listRepoModules, refreshRepoModules } from '../api/repos';
 import {
@@ -30,6 +31,7 @@ import type {
   EffectiveRefDocVO,
   GenSlotTaskVO,
   GenTaskDetailVO,
+  OpenCodeModelCatalogVO,
   RepoModuleVO,
   SlotTaskStatus,
   SwitchRepoBranchVO,
@@ -225,6 +227,10 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
   const [checkedRefDocIds, setCheckedRefDocIds] = useState<Set<number>>(new Set());
   const [refDocsRollup, setRefDocsRollup] = useState<boolean>(false);
 
+  // OpenCode 实时模型目录与当次可选覆盖
+  const [modelCatalog, setModelCatalog] = useState<OpenCodeModelCatalogVO | null>(null);
+  const [selectedModel, setSelectedModel] = useState<string>('');
+
   const notifiedReadyRef = useRef<number | null>(null);
   const notifiedReadyIdsRef = useRef<Set<number>>(new Set());
 
@@ -302,6 +308,7 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
     }
 
     setTaskDetail(null);
+    setSelectedModel('');
     if (initialDocTypeSlugs && initialDocTypeSlugs.length > 0) {
       setSelectedSlugs(initialDocTypeSlugs);
     } else if (activeDocTypes.length > 0) {
@@ -321,6 +328,13 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
     }
     let active = true;
     setLoadingRefDocs(true);
+    void getOpenCodeModels()
+      .then((catalog) => {
+        if (active) setModelCatalog(catalog);
+      })
+      .catch(() => {
+        if (active) setModelCatalog(null);
+      });
     void getEffectiveRefDocs({
       arch_element_id: scopeArchElementId,
       repo_id: scopeRepoId,
@@ -474,6 +488,7 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
           include_repo_scope: includeRepoScope,
           doc_types: selectedSlugs,
           mode,
+          model: selectedModel || undefined,
           exclude_ref_doc_ids: excludeRefDocIds.length > 0 ? excludeRefDocIds : undefined,
         });
         notifiedReadyRef.current = null;
@@ -488,6 +503,7 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
           ref_name: activeBranch,
           doc_types: selectedSlugs,
           mode,
+          model: selectedModel || undefined,
           arch_element_id: scope.archElementId,
           exclude_ref_doc_ids: excludeRefDocIds.length > 0 ? excludeRefDocIds : undefined,
         });
@@ -981,6 +997,30 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
                 />
                 <span>重新生成（基于最新提交全量刷新非锁槽位）</span>
               </label>
+            </div>
+
+            <div className="code-archdoc-task-mode-row">
+              <span className="text-secondary">生成模型：</span>
+              <select
+                className="code-archdoc-select"
+                aria-label="选择本次生成模型"
+                value={selectedModel}
+                onChange={(e) => setSelectedModel(e.target.value)}
+              >
+                <option value="">
+                  跟随默认模型
+                  {modelCatalog?.effective_default
+                    ? `（${modelCatalog.effective_default}）`
+                    : ''}
+                </option>
+                {(modelCatalog?.models ?? []).map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.id}
+                    {m.name && m.name !== m.model_id ? ` — ${m.name}` : ''}
+                    {m.is_default ? '（系统默认）' : ''}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <RefDocSelectionTree

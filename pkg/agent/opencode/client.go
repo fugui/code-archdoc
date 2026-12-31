@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -112,28 +113,211 @@ func (c *ServeClient) HealthCheck(ctx context.Context) agent.HealthStatus {
 	return st
 }
 
-// validateAgentsPayload 兼容 v2.4.1 裸数组 [] 与 v2.6.7 包装对象 {"location": ..., "data": [...]}。
+// validateAgentsPayload 兼容 v2.4.1 裸数组 [] 与 v2.6.7 包装对象 {"location": ..., "data": [...]}，
+// 并确保受控只读 Agent archdoc-readonly-docgen 已加载就绪。
 func validateAgentsPayload(raw json.RawMessage) error {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return fmt.Errorf("响应为空")
 	}
+	var listRaw json.RawMessage
 	if trimmed[0] == '[' {
-		var agents []map[string]any
-		return json.Unmarshal(trimmed, &agents)
+		listRaw = trimmed
+	} else {
+		var wrapped struct {
+			Data json.RawMessage `json:"data"`
+		}
+		if err := json.Unmarshal(trimmed, &wrapped); err != nil {
+			return err
+		}
+		dataTrimmed := bytes.TrimSpace(wrapped.Data)
+		if len(dataTrimmed) == 0 || bytes.Equal(dataTrimmed, []byte("null")) {
+			return fmt.Errorf("响应缺少 data 数组字段")
+		}
+		listRaw = dataTrimmed
 	}
-	var wrapped struct {
-		Data json.RawMessage `json:"data"`
+	var agents []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
 	}
-	if err := json.Unmarshal(trimmed, &wrapped); err != nil {
+	if err := json.Unmarshal(listRaw, &agents); err != nil {
 		return err
 	}
-	dataTrimmed := bytes.TrimSpace(wrapped.Data)
-	if len(dataTrimmed) == 0 || bytes.Equal(dataTrimmed, []byte("null")) {
-		return fmt.Errorf("响应缺少 data 数组字段")
+	for _, a := range agents {
+		if a.ID == agent.ReadonlyAgentName || a.Name == agent.ReadonlyAgentName {
+			return nil
+		}
 	}
-	var agents []map[string]any
-	return json.Unmarshal(dataTrimmed, &agents)
+	return fmt.Errorf("agent %s 尚未就绪", agent.ReadonlyAgentName)
+}
+
+// safeModelDTO 严格仅提取展示所需安全字段，绝不反序列化或透传 settings/apiKey。
+type safeModelDTO struct {
+	ID         string `json:"id"`
+	ModelID    string `json:"modelID"`
+	ProviderID string `json:"providerID"`
+	Name       string `json:"name"`
+	Type       string `json:"type"`
+	Enabled    *bool  `json:"enabled"`
+	Status     string `json:"status"`
+	Limit      struct {
+		Context int `json:"context"`
+		Output  int `json:"output"`
+	} `json:"limit"`
+}
+
+// ListAvailableModels 探测常驻 opencode serve 的 GET /api/model 与 GET /api/model/default。
+func (c *ServeClient) ListAvailableModels(ctx context.Context) (*agent.ModelCatalog, error) {
+	cat := &agent.ModelCatalog{
+		Available: true,
+		Models:    []agent.AvailableModel{},
+	}
+	if c.baseURL == "" {
+		cat.Available = false
+		cat.Reason = "opencode serve 未配置"
+		return cat, nil
+	}
+
+	models, err := c.fetchSafeModels(ctx)
+	if err != nil {
+		cat.Available = false
+		cat.Reason = fmt.Sprintf("查询 /api/model 失败: %v", err)
+		return cat, nil
+	}
+	// 刚启动瞬间异步位置初始化可能尚未完成，最多等待 800ms 重试一次
+	if len(models) == 0 && ctx.Err() == nil {
+		timer := time.NewTimer(800 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+		case <-timer.C:
+			if retryModels, rErr := c.fetchSafeModels(ctx); rErr == nil {
+				models = retryModels
+			}
+		}
+	}
+
+	defaultID := c.fetchDefaultModelID(ctx)
+	cat.DefaultModel = defaultID
+
+	seen := make(map[string]bool, len(models))
+	for _, m := range models {
+		t := strings.ToLower(strings.TrimSpace(m.Type))
+		if t != "" && t != "chat" {
+			continue
+		}
+		if m.Enabled != nil && !*m.Enabled {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(m.Status), "deprecated") {
+			continue
+		}
+		pid := strings.TrimSpace(m.ProviderID)
+		mid := strings.TrimSpace(m.ModelID)
+		if mid == "" {
+			mid = strings.TrimSpace(m.ID)
+		}
+		if pid == "" || mid == "" {
+			continue
+		}
+		fullID := pid + "/" + mid
+		if seen[fullID] {
+			continue
+		}
+		seen[fullID] = true
+		displayName := strings.TrimSpace(m.Name)
+		if displayName == "" {
+			displayName = mid
+		}
+		cat.Models = append(cat.Models, agent.AvailableModel{
+			ID:           fullID,
+			ProviderID:   pid,
+			ModelID:      mid,
+			Name:         displayName,
+			ContextLimit: m.Limit.Context,
+			OutputLimit:  m.Limit.Output,
+			IsDefault:    defaultID != "" && fullID == defaultID,
+		})
+	}
+
+	sort.Slice(cat.Models, func(i, j int) bool {
+		if cat.Models[i].IsDefault != cat.Models[j].IsDefault {
+			return cat.Models[i].IsDefault
+		}
+		if cat.Models[i].ProviderID != cat.Models[j].ProviderID {
+			return cat.Models[i].ProviderID < cat.Models[j].ProviderID
+		}
+		return cat.Models[i].ModelID < cat.Models[j].ModelID
+	})
+	return cat, nil
+}
+
+func (c *ServeClient) fetchSafeModels(ctx context.Context) ([]safeModelDTO, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+
+	var raw json.RawMessage
+	if err := c.doJSON(probeCtx, http.MethodGet, "/api/model", nil, &raw); err != nil {
+		return nil, err
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	if trimmed[0] == '[' {
+		var list []safeModelDTO
+		if err := json.Unmarshal(trimmed, &list); err != nil {
+			return nil, err
+		}
+		return list, nil
+	}
+	var wrapped struct {
+		Data []safeModelDTO `json:"data"`
+	}
+	if err := json.Unmarshal(trimmed, &wrapped); err != nil {
+		return nil, err
+	}
+	return wrapped.Data, nil
+}
+
+func (c *ServeClient) fetchDefaultModelID(ctx context.Context) string {
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	var raw json.RawMessage
+	if err := c.doJSON(probeCtx, http.MethodGet, "/api/model/default", nil, &raw); err != nil {
+		return ""
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var wrapped struct {
+		Data *safeModelDTO `json:"data"`
+	}
+	if err := json.Unmarshal(trimmed, &wrapped); err == nil && wrapped.Data != nil {
+		return formatSafeModelID(wrapped.Data)
+	}
+	var single safeModelDTO
+	if err := json.Unmarshal(trimmed, &single); err == nil {
+		return formatSafeModelID(&single)
+	}
+	return ""
+}
+
+func formatSafeModelID(m *safeModelDTO) string {
+	if m == nil {
+		return ""
+	}
+	pid := strings.TrimSpace(m.ProviderID)
+	mid := strings.TrimSpace(m.ModelID)
+	if mid == "" {
+		mid = strings.TrimSpace(m.ID)
+	}
+	if pid == "" || mid == "" {
+		return ""
+	}
+	return pid + "/" + mid
 }
 
 // CreateSession 调用 POST /api/session 在请求体传入 location.directory 与 model，并校验返回位置。
@@ -891,8 +1075,8 @@ func (c *ServeClient) doJSON(ctx context.Context, method, path string, reqBody a
 }
 
 func buildModelPayload(model agent.ModelRef) map[string]string {
-	if strings.TrimSpace(model.OpenCodeModel) != "" {
-		parts := strings.SplitN(strings.TrimSpace(model.OpenCodeModel), "/", 2)
+	if oc := strings.TrimSpace(model.OpenCodeModel); oc != "" {
+		parts := strings.SplitN(oc, "/", 2)
 		if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
 			return map[string]string{"providerID": parts[0], "id": parts[1]}
 		}
@@ -903,7 +1087,11 @@ func buildModelPayload(model agent.ModelRef) map[string]string {
 		return nil
 	}
 	if pid == "" {
-		pid = "archdoc_ep"
+		parts := strings.SplitN(mid, "/", 2)
+		if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
+			return map[string]string{"providerID": parts[0], "id": parts[1]}
+		}
+		return nil
 	}
 	return map[string]string{"providerID": pid, "id": mid}
 }

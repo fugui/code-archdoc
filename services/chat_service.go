@@ -43,6 +43,7 @@ type ChatRefineRequest struct {
 	TargetSlotID   string                      `json:"target_slot_id"`
 	BaseRevisionNo int                         `json:"base_revision_no"`
 	Prompt         string                      `json:"prompt"`
+	Model          string                      `json:"model,omitempty"`
 	CommentIDs     []uint                      `json:"comment_ids"`
 	InlineAnchor   *models.ReviewCommentAnchor `json:"inline_anchor"`
 }
@@ -202,6 +203,7 @@ type PreparedChatRefine struct {
 	Session           *models.ChatSession
 	AssistantMsg      *models.ChatMessage
 	ModelName         string
+	AgentModelRef     agent.ModelRef
 	Endpoint          llm.EndpointConfig
 	RepoRoot          string
 	ScopeRoot         string
@@ -222,6 +224,7 @@ type ChatService struct {
 	moduleRepo  ModuleRepo
 	masterRepo  SharedMasterRepo
 	refDocSvc   *RefDocService
+	ocModelSvc  *OpenCodeModelService
 	llmClient   *llm.Client
 	agentRunner agent.AgentRunner
 	verifier    *verifier.Verifier
@@ -273,6 +276,12 @@ func (s *ChatService) WithModuleContext(moduleRepo ModuleRepo, masterRepo Shared
 // WithRefDocService 注入架构参考文档服务，用于 Chat Ask/Refine 注入生效参考文档及 Tool-Calling 按需阅读（ADR-10）。
 func (s *ChatService) WithRefDocService(refDocSvc *RefDocService) *ChatService {
 	s.refDocSvc = refDocSvc
+	return s
+}
+
+// WithOpenCodeModelService 注入统一 OpenCode 模型解析服务（免除对 archdoc_llm_configs 的强依赖）。
+func (s *ChatService) WithOpenCodeModelService(svc *OpenCodeModelService) *ChatService {
+	s.ocModelSvc = svc
 	return s
 }
 
@@ -527,9 +536,30 @@ func (s *ChatService) PrepareRefine(
 		targetSlot = doctype.SlotSpec{SlotID: globalChatSlotID, Title: "全文档审阅"}
 	}
 
-	endpointCfg, resolvedModelName, err := s.resolveEndpoint(ctx, preferredModel)
-	if err != nil {
-		return nil, err
+	var (
+		endpointCfg       llm.EndpointConfig
+		agentModelRef     agent.ModelRef
+		resolvedModelName string
+	)
+	if s.ocModelSvc != nil {
+		var mErr error
+		agentModelRef, mErr = s.ocModelSvc.ResolveAgentModelRef(ctx, req.Model, preferredModel)
+		if mErr != nil {
+			return nil, mErr
+		}
+		resolvedModelName = strings.TrimSpace(agentModelRef.OpenCodeModel)
+		if resolvedModelName == "" {
+			resolvedModelName = strings.TrimSpace(agentModelRef.ModelID)
+		}
+		if resolvedModelName == "" {
+			resolvedModelName = "default"
+		}
+	} else {
+		var rErr error
+		endpointCfg, resolvedModelName, rErr = s.resolveEndpoint(ctx, preferredModel)
+		if rErr != nil {
+			return nil, rErr
+		}
 	}
 
 	var (
@@ -641,6 +671,7 @@ func (s *ChatService) PrepareRefine(
 		Session:           sess,
 		AssistantMsg:      assistantMsg,
 		ModelName:         resolvedModelName,
+		AgentModelRef:     agentModelRef,
 		Endpoint:          endpointCfg,
 		RepoRoot:          repoRoot,
 		ScopeRoot:         scopeRoot,
