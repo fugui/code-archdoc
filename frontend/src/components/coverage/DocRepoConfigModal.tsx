@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { GitBranch, Loader2, Trash2 } from 'lucide-react';
-import { Modal, useConfirm, useToast } from '@code/common';
+import { Modal, RepoSearchSelect, useConfirm, useToast, type RepoSearchOption } from '@code/common';
 import {
   deleteScopeDocRepo,
   listCandidateDocRepos,
@@ -15,6 +15,7 @@ import type {
 } from '../../types';
 import { formatApiError } from '../../utils/errorMessages';
 import { formatRefDocScopeLabel } from '../../utils/refDocUtils';
+import { mapCandidateDocRepoToOption } from '../../utils/repoOptionUtils';
 
 export interface DocRepoConfigModalProps {
   open: boolean;
@@ -105,6 +106,22 @@ export const DocRepoConfigModal: React.FC<DocRepoConfigModalProps> = ({
     };
   }, [open, currentEffective, showToast]);
 
+  const repoSearchOptions = useMemo(
+    () => candidates.map(mapCandidateDocRepoToOption),
+    [candidates],
+  );
+  const selectedRepoHint = useMemo<RepoSearchOption | null>(() => {
+    if (!currentEffective?.repo_id) return null;
+    if (String(currentEffective.repo_id) !== repoId) return null;
+    return {
+      id: currentEffective.repo_id,
+      name: currentEffective.repo_name || `仓库 #${currentEffective.repo_id}`,
+      branch: currentEffective.effective_branch || currentEffective.branch || undefined,
+      url: currentEffective.repo_url || undefined,
+      httpUrl: currentEffective.repo_http_url || undefined,
+      projectId: currentEffective.project_id || undefined,
+    };
+  }, [currentEffective, repoId]);
   const selectedRepo = candidates.find((c) => String(c.id) === repoId) ?? null;
 
   const handleSave = async (e: React.FormEvent) => {
@@ -219,22 +236,19 @@ export const DocRepoConfigModal: React.FC<DocRepoConfigModalProps> = ({
           <label className="code-archdoc-form-label" htmlFor="doc-repo-select">
             目标 Git 文档仓库（复用平台仓库台账）
           </label>
-          <select
+          <RepoSearchSelect
             id="doc-repo-select"
-            className="code-select code-archdoc-form-select"
+            ariaLabel="目标 Git 文档仓库"
             value={repoId}
-            onChange={(e) => setRepoId(e.target.value)}
-            disabled={loadingRepos || saving}
-            required
-          >
-            <option value="">{loadingRepos ? '正在加载仓库列表...' : '请选择 Git 仓库'}</option>
-            {candidates.map((repo) => (
-              <option key={repo.id} value={String(repo.id)}>
-                {repo.name} ({repo.branch})
-                {repo.is_docs_only ? ' · 纯文档仓' : ''}
-              </option>
-            ))}
-          </select>
+            options={repoSearchOptions}
+            selectedOptionHint={selectedRepoHint}
+            loading={loadingRepos}
+            disabled={saving}
+            allowClear={!saving}
+            placeholder="请选择 Git 仓库"
+            searchPlaceholder="搜索仓库名、分支、Project ID 或地址..."
+            onChange={(nextId) => setRepoId(nextId ? String(nextId) : '')}
+          />
           {selectedRepo && (
             <div className="code-archdoc-form-hint">
               默认分支：<code>{selectedRepo.branch}</code> · 写授权：

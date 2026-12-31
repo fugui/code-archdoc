@@ -13,10 +13,12 @@ import {
   EmptyState,
   Modal,
   Pagination,
+  RepoSearchSelect,
   StatusTag,
   useConfirm,
   usePagination,
   useToast,
+  type RepoSearchOption,
   type StatusType,
 } from '@code/common';
 import { getRepoScopes, listDocTypes, listRepos } from '../api/repos';
@@ -36,6 +38,10 @@ import type {
 } from '../types';
 import { getDocTypeShortName } from '../utils/docTypeUtils';
 import { formatApiError } from '../utils/errorMessages';
+import {
+  mapCoverageRepoToOption,
+  mergeUniqueReposById,
+} from '../utils/repoOptionUtils';
 import {
   formatEngineLabel,
   getTaskRetryActionMeta,
@@ -236,23 +242,46 @@ export const TaskCenterPage: React.FC = () => {
   }, [hasActiveTasks, loadTasks]);
 
   // 合并任务列表与仓库列表中已知仓库名称用于筛选框
-  const repoSelectOptions = useMemo(() => {
-    const map = new Map<number, string>();
+  const repoSelectOptions = useMemo<RepoSearchOption[]>(() => {
+    const map = new Map<number, RepoSearchOption>();
     for (const r of repoOptions) {
-      map.set(r.repo_id, r.repo_name);
+      map.set(r.repo_id, mapCoverageRepoToOption(r));
     }
     for (const t of rows) {
       if (t.repo_id && t.repo_name && !map.has(t.repo_id)) {
-        map.set(t.repo_id, t.repo_name);
+        map.set(t.repo_id, {
+          id: t.repo_id,
+          name: t.repo_name,
+          branch: t.ref_name || undefined,
+        });
       }
     }
-    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
+    return Array.from(map.values());
   }, [repoOptions, rows]);
 
   const writableRepos = useMemo(
     () => repoOptions.filter((r) => r.can_write),
     [repoOptions],
   );
+
+  const writableRepoOptions = useMemo<RepoSearchOption[]>(
+    () => writableRepos.map(mapCoverageRepoToOption),
+    [writableRepos],
+  );
+
+  const handleSearchFilterRepos = useCallback(async (keyword: string): Promise<RepoSearchOption[]> => {
+    const res = await listRepos({ page: 1, pageSize: 50, scopeType: 'repo', search: keyword });
+    const items = Array.isArray(res.items) ? res.items : [];
+    setRepoOptions((prev) => mergeUniqueReposById(prev, items));
+    return items.map(mapCoverageRepoToOption);
+  }, []);
+
+  const handleSearchWritableRepos = useCallback(async (keyword: string): Promise<RepoSearchOption[]> => {
+    const res = await listRepos({ page: 1, pageSize: 50, scopeType: 'repo', search: keyword });
+    const items = Array.isArray(res.items) ? res.items : [];
+    setRepoOptions((prev) => mergeUniqueReposById(prev, items));
+    return items.filter((r) => r.can_write).map(mapCoverageRepoToOption);
+  }, []);
 
   // 新建生成弹窗选择仓库时，按需拉取其子目录作用域清单
   useEffect(() => {
@@ -510,19 +539,17 @@ export const TaskCenterPage: React.FC = () => {
       {/* 单行筛选工具栏 */}
       <div className="code-card code-archdoc-task-toolbar">
         <div className="code-archdoc-task-filters">
-          <select
-            className="code-select code-archdoc-task-select"
+          <RepoSearchSelect
+            size="sm"
+            className="code-archdoc-task-repo-select"
+            ariaLabel="按代码仓筛选"
+            placeholder="全部代码仓"
+            searchPlaceholder="搜索仓库名或部门..."
             value={filterState.repoId}
-            onChange={(e) => updateFilter({ repoId: e.target.value })}
-            aria-label="按代码仓筛选"
-          >
-            <option value="">全部代码仓</option>
-            {repoSelectOptions.map((r) => (
-              <option key={r.id} value={String(r.id)}>
-                {r.name}
-              </option>
-            ))}
-          </select>
+            options={repoSelectOptions}
+            onSearch={handleSearchFilterRepos}
+            onChange={(nextId) => updateFilter({ repoId: nextId ? String(nextId) : '' })}
+          />
 
           <select
             className="code-select code-archdoc-task-select"
@@ -920,23 +947,25 @@ export const TaskCenterPage: React.FC = () => {
         }
       >
         <div className="code-archdoc-task-launch-form">
-          <label className="code-archdoc-field">
-            <span className="code-archdoc-field-label">目标代码仓库</span>
-            <select
-              className="code-select"
+          <div className="code-archdoc-field">
+            <label className="code-archdoc-field-label" htmlFor="task-launch-repo-select">
+              目标代码仓库
+            </label>
+            <RepoSearchSelect
+              id="task-launch-repo-select"
+              ariaLabel="目标代码仓库"
+              placeholder="请选择有写权限的代码仓库"
+              searchPlaceholder="搜索仓库名或部门..."
               value={launchRepoId}
-              onChange={(e) => {
-                setLaunchRepoId(e.target.value);
+              options={writableRepoOptions}
+              onSearch={handleSearchWritableRepos}
+              allowClear={false}
+              onChange={(nextId) => {
+                setLaunchRepoId(nextId ? String(nextId) : '');
                 setLaunchSubdir('');
               }}
-            >
-              {writableRepos.map((r) => (
-                <option key={r.repo_id} value={String(r.repo_id)}>
-                  {r.repo_name} ({r.branch || 'master'})
-                </option>
-              ))}
-            </select>
-          </label>
+            />
+          </div>
 
           <div className="code-archdoc-field">
             <span className="code-archdoc-field-label">生成模式</span>

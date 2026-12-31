@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   CheckCircle2,
@@ -10,7 +10,7 @@ import {
   RefreshCw,
   Trash2,
 } from 'lucide-react';
-import { EmptyState, Modal, useConfirm, useToast } from '@code/common';
+import { EmptyState, Modal, RepoSearchSelect, useConfirm, useToast, type RepoSearchOption } from '@code/common';
 import { getAdminStorageStats, triggerAdminStorageReap } from '../api/admin';
 import {
   deleteRepoGitAuth,
@@ -28,6 +28,7 @@ import type {
   StorageStatsVO,
 } from '../types';
 import { formatApiError } from '../utils/errorMessages';
+import { mapCandidateDocRepoToOption } from '../utils/repoOptionUtils';
 import './AdminOpsPage.css';
 
 function calcUsagePercent(usedMB: number, maxMB: number): number {
@@ -56,6 +57,7 @@ export const AdminOpsPage: React.FC = () => {
   const [candidateRepos, setCandidateRepos] = useState<CandidateDocRepoVO[]>([]);
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
   const [editingRepoId, setEditingRepoId] = useState<string>('');
+  const [editingRepoHint, setEditingRepoHint] = useState<RepoSearchOption | null>(null);
   const [authBaseUrl, setAuthBaseUrl] = useState<string>('');
   const [authProjectId, setAuthProjectId] = useState<string>('');
   const [authToken, setAuthToken] = useState<string>('');
@@ -92,8 +94,14 @@ export const AdminOpsPage: React.FC = () => {
     void loadGitAuth();
   }, [user?.is_module_admin, loadStats, loadGitAuth]);
 
+  const candidateRepoOptions = useMemo(
+    () => candidateRepos.map(mapCandidateDocRepoToOption),
+    [candidateRepos],
+  );
+
   const openCreateAuthModal = () => {
     setEditingRepoId('');
+    setEditingRepoHint(null);
     setAuthBaseUrl('');
     setAuthProjectId('');
     setAuthToken('');
@@ -104,6 +112,11 @@ export const AdminOpsPage: React.FC = () => {
 
   const openEditAuthModal = (item: RepoGitAuthVO) => {
     setEditingRepoId(String(item.repo_id));
+    setEditingRepoHint({
+      id: item.repo_id,
+      name: item.repo_name || `仓库 #${item.repo_id}`,
+      projectId: item.project_id_override || item.project_id || undefined,
+    });
     setAuthBaseUrl(item.base_url_override);
     setAuthProjectId(item.project_id_override);
     setAuthToken('');
@@ -519,21 +532,21 @@ export const AdminOpsPage: React.FC = () => {
             <label className="code-archdoc-form-label" htmlFor="git-auth-repo">
               目标代码仓
             </label>
-            <select
+            <RepoSearchSelect
               id="git-auth-repo"
-              className="code-select code-archdoc-form-select"
+              ariaLabel="目标代码仓"
               value={editingRepoId}
-              onChange={(e) => setEditingRepoId(e.target.value)}
+              options={candidateRepoOptions}
+              selectedOptionHint={editingRepoHint}
               disabled={savingAuth}
-              required
-            >
-              <option value="">请选择代码仓</option>
-              {candidateRepos.map((repo) => (
-                <option key={repo.id} value={String(repo.id)}>
-                  {repo.name} {repo.is_docs_only ? '(纯文档仓)' : ''}
-                </option>
-              ))}
-            </select>
+              allowClear={!savingAuth}
+              placeholder="请选择代码仓"
+              searchPlaceholder="搜索仓库名、分支、Project ID 或地址..."
+              onChange={(nextId, opt) => {
+                setEditingRepoId(nextId ? String(nextId) : '');
+                setEditingRepoHint(opt ?? null);
+              }}
+            />
           </div>
 
           <div className="code-archdoc-form-field">

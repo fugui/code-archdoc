@@ -25,6 +25,12 @@
   max-width: 220px;
 }
 
+.code-archdoc-task-repo-select {
+  min-width: 210px;
+  max-width: 280px;
+  width: auto;
+}
+
 .code-archdoc-task-toggle {
   display: inline-flex;
   align-items: center;
