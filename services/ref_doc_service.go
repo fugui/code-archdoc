@@ -1522,6 +1522,7 @@ func (s *RefDocService) ResolveEffectiveRefDocs(
 			ScopeLevel:       p.binding.ScopeLevel,
 			ScopeKey:         p.binding.ScopeKey,
 			SourceScopeLabel: srcLabel,
+			SourcePath:       p.doc.SourcePath,
 			EstimatedTokens:  p.doc.EstimatedTokens,
 			IsInherited:      p.isInherited,
 		})
@@ -1854,24 +1855,6 @@ func snapshotsToVerifierSpecs(snaps []models.TaskReferenceDocSnapshot) []verifie
 			ScopeLevel:    sn.ScopeLevel,
 			TOC:           toRefDocHeadingNodes(sn.TOC),
 			DeclaredTerms: sn.DeclaredTerms,
-		})
-	}
-	return out
-}
-
-func promptDocsToVerifierSpecs(docs []refdoc.PromptDoc) []verifier.RefDocSpec {
-	if len(docs) == 0 {
-		return nil
-	}
-	out := make([]verifier.RefDocSpec, 0, len(docs))
-	for _, d := range docs {
-		out = append(out, verifier.RefDocSpec{
-			DocID:         d.DocID,
-			Title:         d.Title,
-			VersionNo:     d.VersionNo,
-			ScopeLevel:    d.ScopeLevel,
-			TOC:           d.TOC,
-			DeclaredTerms: d.DeclaredTerms,
 		})
 	}
 	return out

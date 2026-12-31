@@ -776,6 +776,49 @@ func TestBuildReadOnlyServeConfigDeniesSensitiveAndWriteTools(t *testing.T) {
 			t.Fatalf("opencode.json 不应再使用旧版 v1 键名 %q:\n%s", forbidden, raw)
 		}
 	}
+
+	// 验证相对路径会被规范化为绝对路径 <abs>/* 且自动去重
+	relCfgBytes, err := opencode.BuildServeConfigJSON(nil, []string{"./data/ref_views", "data/ref_views"})
+	if err != nil {
+		t.Fatalf("BuildServeConfigJSON(rel) 失败: %v", err)
+	}
+	absExpected, absErr := filepath.Abs("./data/ref_views")
+	if absErr != nil {
+		t.Fatal(absErr)
+	}
+	wantRule := strings.TrimRight(filepath.ToSlash(absExpected), "/") + "/*"
+	var parsedRel struct {
+		Permissions []struct {
+			Action   string `json:"action"`
+			Resource string `json:"resource"`
+			Effect   string `json:"effect"`
+		} `json:"permissions"`
+		Agents map[string]struct {
+			Permissions []struct {
+				Action   string `json:"action"`
+				Resource string `json:"resource"`
+				Effect   string `json:"effect"`
+			} `json:"permissions"`
+		} `json:"agents"`
+	}
+	if err := json.Unmarshal(relCfgBytes, &parsedRel); err != nil {
+		t.Fatalf("解析 relCfgBytes 失败: %v", err)
+	}
+	topHits := 0
+	for _, p := range parsedRel.Permissions {
+		if p.Action == "external_directory" && p.Resource == wantRule && p.Effect == "allow" {
+			topHits++
+		}
+	}
+	agentHits := 0
+	for _, p := range parsedRel.Agents["archdoc-readonly-docgen"].Permissions {
+		if p.Action == "external_directory" && p.Resource == wantRule && p.Effect == "allow" {
+			agentHits++
+		}
+	}
+	if topHits != 1 || agentHits != 1 {
+		t.Fatalf("相对路径 allowedRefDirs 应规范化为顶层与 Agent 各 1 条规则 %q（top=%d agent=%d）:\n%s", wantRule, topHits, agentHits, string(relCfgBytes))
+	}
 }
 
 func TestOpenCodeServeClient_StreamSecretBlockingAndInstanceGenRebuild(t *testing.T) {

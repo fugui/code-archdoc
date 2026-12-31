@@ -327,7 +327,7 @@ func (o *GenerationOrchestrator) executeGenerateTaskWithAgentRunner(
 		plans = append(plans, plan)
 	}
 
-	refSnaps, _ := o.resolveTaskPromptDocs(task)
+	refSnaps := o.resolveTaskRefDocSnapshots(task)
 	wholeRepoRollup := o.isWholeRepoRollup(dbCtx, repo.ID, task.Subdirectory)
 
 	runAttemptID := uuid.NewString()
@@ -353,7 +353,7 @@ func (o *GenerationOrchestrator) executeGenerateTaskWithAgentRunner(
 	defer releaseOCSlot()
 
 	repoMapSummary := o.buildRepoMapSummaryText(rm)
-	refDocsCtx := buildRefDocsContextText(refSnaps)
+	refDir, refDocsCtx := o.prepareAgentRefDocs(refSnaps)
 	var moduleDigestsV2 []verifier.ModuleDigestSpec
 	var moduleDigestsCtx string
 	if wholeRepoRollup && len(plans) > 0 {
@@ -465,6 +465,7 @@ func (o *GenerationOrchestrator) executeGenerateTaskWithAgentRunner(
 				RunAttemptID:         runAttemptID,
 				BaseRevisionNo:       baseRevNo,
 				WorkDir:              viewDir,
+				RefDir:               refDir,
 				Model:                modelRef,
 				DocTypeSlug:          plan.slug,
 				DocTypeName:          plan.asset.Meta.DisplayName,
@@ -655,7 +656,7 @@ func (o *GenerationOrchestrator) executeIncrementalRefreshWithAgentRunner(
 	}
 
 	taskRow, _, _ := o.taskRepo.GetTaskWithSlots(dbCtx, taskID)
-	refSnaps, _ := o.resolveTaskPromptDocs(taskRow)
+	refSnaps := o.resolveTaskRefDocSnapshots(taskRow)
 	wholeRepoRollup := o.isWholeRepoRollup(dbCtx, repo.ID, latestDoc.Subdirectory)
 
 	repoRoot, viewDir, commitSHA, rm, cleanupView, prepErr := o.prepareAgentWorkspace(ctx, dbCtx, repo, latestDoc.Subdirectory, latestDoc.RefName)
@@ -807,16 +808,18 @@ func (o *GenerationOrchestrator) executeIncrementalRefreshWithAgentRunner(
 	var docRes *agent.DocGenResult
 	var runErr error
 	if len(promptSlots) > 0 {
+		incRefDir, incRefCtx := o.prepareAgentRefDocs(refSnaps)
 		docRes, runErr = o.agentRunner.RunDocument(ctx, agent.DocGenRequest{
 			RunAttemptID:         runAttemptID,
 			BaseRevisionNo:       latestDoc.CurrentRevisionNo,
 			WorkDir:              viewDir,
+			RefDir:               incRefDir,
 			Model:                modelRef,
 			DocTypeSlug:          plan.slug,
 			DocTypeName:          asset.Meta.DisplayName,
 			SystemPrompt:         asset.GenerationPromptMD,
 			RepoMapSummary:       o.buildRepoMapSummaryText(rm),
-			RefDocsContext:       buildRefDocsContextText(refSnaps),
+			RefDocsContext:       incRefCtx,
 			ModuleDigestsContext: moduleDigestsCtx,
 			ReviewGuidance:       flattenReviewGuidance(plan.reviewGuidance),
 			Slots:                promptSlots,
@@ -1002,7 +1005,7 @@ func (o *GenerationOrchestrator) executeSingleSlotRetryWithAgentRunner(
 		return
 	}
 
-	refSnaps, _ := o.resolveTaskPromptDocs(task)
+	refSnaps := o.resolveTaskRefDocSnapshots(task)
 	wholeRepoRollup := o.isWholeRepoRollup(dbCtx, repo.ID, task.Subdirectory)
 	var moduleDigestsV2 []verifier.ModuleDigestSpec
 	var moduleDigestsCtx string
@@ -1048,15 +1051,17 @@ func (o *GenerationOrchestrator) executeSingleSlotRetryWithAgentRunner(
 	taskTimeout := time.Duration(config.AppConfig.OpenCode.EffectiveTimeoutSeconds()) * time.Second
 	idleTimeout := time.Duration(config.AppConfig.OpenCode.EffectiveIdleTimeoutSeconds()) * time.Second
 
+	retryRefDir, retryRefCtx := o.prepareAgentRefDocs(refSnaps)
 	res, runErr := o.agentRunner.RunDocument(ctx, agent.DocGenRequest{
 		RunAttemptID:         runAttemptID,
 		WorkDir:              viewDir,
+		RefDir:               retryRefDir,
 		Model:                modelRef,
 		DocTypeSlug:          plan.slug,
 		DocTypeName:          asset.Meta.DisplayName,
 		SystemPrompt:         asset.GenerationPromptMD,
 		RepoMapSummary:       o.buildRepoMapSummaryText(rm),
-		RefDocsContext:       buildRefDocsContextText(refSnaps),
+		RefDocsContext:       retryRefCtx,
 		ModuleDigestsContext: moduleDigestsCtx,
 		ReviewGuidance:       flattenReviewGuidance(plan.reviewGuidance),
 		Slots: []agent.SlotPromptSpec{{
@@ -1507,16 +1512,24 @@ func (o *GenerationOrchestrator) buildWholeRepoModuleDigestsV2(
 	return specs, sb.String()
 }
 
-func buildRefDocsContextText(snaps []models.TaskReferenceDocSnapshot) string {
+func (o *GenerationOrchestrator) prepareAgentRefDocs(snaps []models.TaskReferenceDocSnapshot) (string, string) {
 	if len(snaps) == 0 {
-		return ""
+		return "", ""
 	}
-	var sb strings.Builder
-	for _, s := range snaps {
-		fmt.Fprintf(&sb, "- [ref_doc:%d@v%d] %s (%s / %s): %s\n",
-			s.DocID, s.VersionNo, s.Title, s.DocKind, s.SourceScopeLabel, strings.TrimSpace(s.SummaryMD))
+	var (
+		refDir        string
+		exportedPaths map[uint]string
+	)
+	if o.refDocSvc != nil {
+		dir, paths, err := o.refDocSvc.ExportReadOnlyRefView(snaps)
+		if err != nil {
+			log.Printf("[%s] 导出只读参考文档视图失败（降级为元数据提示）: %v", config.ServiceName, err)
+		} else {
+			refDir = dir
+			exportedPaths = paths
+		}
 	}
-	return sb.String()
+	return refDir, buildAgentRefDocsContext(snaps, refDir, exportedPaths)
 }
 
 func flattenReviewGuidance(m map[string][]string) string {

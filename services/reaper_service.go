@@ -176,6 +176,11 @@ func (r *ResourceReaper) Reap(ctx context.Context) (*ReapResultVO, error) {
 		res.SkippedActiveLeases += vSkipped
 	}
 
+	if rReaped, rFreed, rErr := r.reapRefViews(ctx); rErr == nil {
+		res.ReapedSandboxes += rReaped
+		res.FreedBytes += rFreed
+	}
+
 	return res, nil
 }
 
@@ -330,6 +335,63 @@ func (r *ResourceReaper) reapSandboxViews(ctx context.Context) (reaped int, free
 		freed += sz
 	}
 	return reaped, freed, skipped, nil
+}
+
+func (r *ResourceReaper) reapRefViews(ctx context.Context) (reaped int, freed int64, err error) {
+	sandboxRoot := strings.TrimSpace(r.cfg.SandboxDir)
+	if sandboxRoot == "" {
+		return 0, 0, nil
+	}
+	viewsRoot := filepath.Join(filepath.Dir(sandboxRoot), "ref_views")
+	absViews, err := filepath.Abs(viewsRoot)
+	if err != nil {
+		return 0, 0, err
+	}
+	entries, readErr := os.ReadDir(absViews)
+	if readErr != nil {
+		if os.IsNotExist(readErr) {
+			return 0, 0, nil
+		}
+		return 0, 0, readErr
+	}
+	rootPrefix := absViews + string(os.PathSeparator)
+	now := time.Now()
+	viewCutoff := now.Add(-draftPriorityAgeWindow)
+	tmpCutoff := now.Add(-time.Hour)
+	for _, ent := range entries {
+		if ctx.Err() != nil {
+			break
+		}
+		if !ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		var cutoff time.Time
+		switch {
+		case strings.HasPrefix(name, "v1_"):
+			cutoff = viewCutoff
+		case strings.HasPrefix(name, ".v1_") && strings.Contains(name, ".tmp-"):
+			cutoff = tmpCutoff
+		default:
+			continue
+		}
+		dirPath := filepath.Join(absViews, name)
+		sz, modTime, _ := dirUsageStats(dirPath)
+		if modTime.After(cutoff) {
+			continue
+		}
+		cleanTarget := filepath.Clean(dirPath)
+		if !strings.HasPrefix(cleanTarget, rootPrefix) {
+			continue
+		}
+		if rmErr := os.RemoveAll(cleanTarget); rmErr != nil && !os.IsNotExist(rmErr) {
+			log.Printf("[%s] 回收参考文档只读视图 %s 失败: %v", config.ServiceName, cleanTarget, rmErr)
+			continue
+		}
+		reaped++
+		freed += sz
+	}
+	return reaped, freed, nil
 }
 
 // GetStorageStats 汇总 sandbox_dir、publish_dir 与 TaskScheduler 运行态势（ADR-15 已移除 ir_cache）。

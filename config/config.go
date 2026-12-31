@@ -111,6 +111,11 @@ func (s StorageSection) RefDocsDir() string {
 	return filepath.Join(s.effectiveDataDir(), "ref_docs")
 }
 
+// RefViewsDir 返回供 OpenCode 按需只读检索的架构参考文档视图根目录（内容寻址导出）。
+func (s StorageSection) RefViewsDir() string {
+	return filepath.Join(s.effectiveDataDir(), "ref_views")
+}
+
 // EffectiveRefDocMaxBytes 返回单篇参考文档体积上限（默认 524288 字节 / 512 KB）。
 func (s StorageSection) EffectiveRefDocMaxBytes() int64 {
 	if s.RefDocMaxBytes <= 0 {

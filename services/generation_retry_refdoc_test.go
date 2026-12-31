@@ -66,6 +66,7 @@ func TestSlotRetryVersionLockAndUnboundManualChatPreserve_T_ADR10_12(t *testing.
 
 	var mu sync.Mutex
 	var capturedRefContexts []string
+	var capturedRefDirs []string
 
 	dept := models.Department{Name: "重试锁定验证部"}
 	_ = db.Create(&dept).Error
@@ -133,6 +134,7 @@ func TestSlotRetryVersionLockAndUnboundManualChatPreserve_T_ADR10_12(t *testing.
 		runDocFn: func(_ context.Context, req agent.DocGenRequest, _ agent.EventHandler) (*agent.DocGenResult, error) {
 			mu.Lock()
 			capturedRefContexts = append(capturedRefContexts, req.RefDocsContext)
+			capturedRefDirs = append(capturedRefDirs, req.RefDir)
 			mu.Unlock()
 			slots := map[string]agent.SlotOutput{}
 			for _, sl := range req.Slots {
@@ -249,12 +251,38 @@ func TestSlotRetryVersionLockAndUnboundManualChatPreserve_T_ADR10_12(t *testing.
 
 	mu.Lock()
 	allRefCtx := strings.Join(capturedRefContexts, "\n---\n")
+	refDirs := append([]string(nil), capturedRefDirs...)
 	mu.Unlock()
 	if !strings.Contains(allRefCtx, "@v1]") {
 		t.Fatalf("单槽位重试必须锁定任务冻结的 v1 参考文档快照，实际 RefDocsContext:\n%s", allRefCtx)
 	}
 	if strings.Contains(allRefCtx, "@v2]") || strings.Contains(allRefCtx, "REFDOC_V2_MARKER") {
 		t.Fatalf("单槽位重试严禁越界读取 v2:\n%s", allRefCtx)
+	}
+	if len(refDirs) == 0 || strings.TrimSpace(refDirs[0]) == "" {
+		t.Fatalf("单槽位重试必须向 OpenCode 传入只读 RefDir，实际: %+v", refDirs)
+	}
+	if _, err := os.Stat(filepath.Join(refDirs[0], "INDEX.md")); err != nil {
+		t.Fatalf("导出的只读 RefDir 应包含 INDEX.md: %v", err)
+	}
+	var sawV1, sawV2 bool
+	_ = filepath.WalkDir(refDirs[0], func(p string, d os.DirEntry, wErr error) error {
+		if wErr != nil || d.IsDir() {
+			return nil
+		}
+		if b, rErr := os.ReadFile(p); rErr == nil {
+			txt := string(b)
+			if strings.Contains(txt, "REFDOC_V1_MARKER") {
+				sawV1 = true
+			}
+			if strings.Contains(txt, "REFDOC_V2_MARKER") {
+				sawV2 = true
+			}
+		}
+		return nil
+	})
+	if !sawV1 || sawV2 {
+		t.Fatalf("RefDir 必须仅包含冻结的 v1 正文（sawV1=%v sawV2=%v dir=%s）", sawV1, sawV2, refDirs[0])
 	}
 	reloadedTask, _, _ := taskStore.GetTaskWithSlots(ctx, task.ID)
 	if strings.Contains(string(reloadedTask.ReferenceDocSnapshotJSON), `"version_no":2`) {

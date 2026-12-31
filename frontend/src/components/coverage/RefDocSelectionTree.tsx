@@ -203,7 +203,7 @@ export const RefDocSelectionTree: React.FC<RefDocSelectionTreeProps> = ({
       <div className="code-archdoc-refdoc-panel-head">
         <div className="code-archdoc-reftree-summary">
           <span className="code-archdoc-field-label">
-            <BookOpen size={13} className="code-archdoc-inline-icon" /> 生效架构参考文档（背景注入）
+            <BookOpen size={13} className="code-archdoc-inline-icon" /> 生效架构参考文档（Agent 只读检索目录）
           </span>
           {loading ? (
             <span className="text-muted">加载中...</span>
@@ -211,7 +211,7 @@ export const RefDocSelectionTree: React.FC<RefDocSelectionTreeProps> = ({
             <span className="text-muted">当前作用域未绑定</span>
           ) : (
             <span className="code-badge code-badge--info">
-              已选 {stats.includedCount}/{docs.length} 篇 · 约 {formatRefDocTokenBadge(stats.includedTokens)}
+              已选 {stats.includedCount}/{docs.length} 篇 · 知识库规模约 {formatRefDocTokenBadge(stats.includedTokens)}（按需检索）
             </span>
           )}
         </div>
@@ -226,6 +226,12 @@ export const RefDocSelectionTree: React.FC<RefDocSelectionTreeProps> = ({
           </button>
         )}
       </div>
+
+      {!loading && docs.length > 0 && (
+        <div className="text-muted">
+          已选文档将以只读目录挂载给 OpenCode 按需搜索查阅，不会全量注入上下文窗口。
+        </div>
+      )}
 
       {!loading && docs.length > 0 && !expanded && summaryBreakdown && (
         <div className="code-archdoc-reftree-breakdown">{summaryBreakdown}</div>

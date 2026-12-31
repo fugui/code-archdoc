@@ -15,7 +15,6 @@ import (
 	"code-archdoc/pkg/agent"
 	"code-archdoc/pkg/doctype"
 	"code-archdoc/pkg/llm"
-	"code-archdoc/pkg/refdoc"
 	"code-archdoc/pkg/security"
 	"code-archdoc/pkg/verifier"
 
@@ -195,7 +194,6 @@ type PreparedChatRefine struct {
 	SlotSpecMap       map[string]doctype.SlotSpec
 	DocTypeBundle     *doctype.AssetBundle
 	RefDocSnapshots   []models.TaskReferenceDocSnapshot
-	RefDocs           []refdoc.PromptDoc
 	IsWholeRepoRollup bool
 	ReviewComments    []models.ReviewComment
 	CommentIDs        []uint
@@ -536,7 +534,6 @@ func (s *ChatService) PrepareRefine(
 
 	var (
 		refDocSnapshots   []models.TaskReferenceDocSnapshot
-		refPromptDocs     []refdoc.PromptDoc
 		isWholeRepoRollup bool
 	)
 	if s.refDocSvc != nil {
@@ -548,7 +545,6 @@ func (s *ChatService) PrepareRefine(
 		}, nil); effErr == nil && eff != nil {
 			refDocSnapshots = eff.Snapshots
 			isWholeRepoRollup = eff.IsWholeRepoRollup
-			refPromptDocs = s.refDocSvc.LoadPromptDocsFromSnapshots(refDocSnapshots)
 		}
 	}
 
@@ -637,7 +633,6 @@ func (s *ChatService) PrepareRefine(
 		SlotSpecMap:       slotSpecMap,
 		DocTypeBundle:     dtBundle,
 		RefDocSnapshots:   refDocSnapshots,
-		RefDocs:           refPromptDocs,
 		IsWholeRepoRollup: isWholeRepoRollup,
 		ReviewComments:    comments,
 		CommentIDs:        cleanCommentIDs,

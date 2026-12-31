@@ -143,8 +143,22 @@ func (s *ChatService) executeRefineStreamWithAgentRunner(
 		Label:      truncateRunes("[opencode] "+prep.ModelName, 128),
 	}
 
+	var (
+		refDir        string
+		exportedPaths map[uint]string
+	)
+	if s.refDocSvc != nil && len(prep.RefDocSnapshots) > 0 {
+		dir, paths, rErr := s.refDocSvc.ExportReadOnlyRefView(prep.RefDocSnapshots)
+		if rErr != nil {
+			log.Printf("[%s] Canvas Studio 导出只读参考文档视图失败（降级为元数据提示）: %v", config.ServiceName, rErr)
+		} else {
+			refDir = dir
+			exportedPaths = paths
+		}
+	}
+
 	allowedSlots := buildAllowedChatSlots(prep)
-	promptText := buildChatAgentPrompt(prep, allowedSlots, !decision.ReuseSession)
+	promptText := buildChatAgentPrompt(prep, allowedSlots, !decision.ReuseSession, refDir, exportedPaths)
 
 	reuseID := ""
 	reuseGen := int64(0)
@@ -186,6 +200,7 @@ func (s *ChatService) executeRefineStreamWithAgentRunner(
 		RunAttemptID:            runAttemptID,
 		BaseRevisionNo:          prep.CurrentRev.RevisionNo,
 		WorkDir:                 workDir,
+		RefDir:                  refDir,
 		Model:                   modelRef,
 		Prompt:                  promptText,
 		BaselineAlignmentPrompt: decision.BaselineAlignmentPrompt,
@@ -330,10 +345,7 @@ func (s *ChatService) executeRefineStreamWithAgentRunner(
 	for _, sn := range prep.Sections {
 		secMap[sn.SlotID] = sn
 	}
-	activeRefSpecs := promptDocsToVerifierSpecs(prep.RefDocs)
-	if len(activeRefSpecs) == 0 {
-		activeRefSpecs = snapshotsToVerifierSpecs(prep.RefDocSnapshots)
-	}
+	activeRefSpecs := snapshotsToVerifierSpecs(prep.RefDocSnapshots)
 	histRefSpecs := extractHistoricalRefDocSpecs(prep.SectionEvs)
 
 	var createdItems []ChatProposalItemVO
@@ -655,7 +667,13 @@ func buildAllowedChatSlots(prep *PreparedChatRefine) map[string]agent.SlotPrompt
 	return allowed
 }
 
-func buildChatAgentPrompt(prep *PreparedChatRefine, allowed map[string]agent.SlotPromptSpec, includeDocContext bool) string {
+func buildChatAgentPrompt(
+	prep *PreparedChatRefine,
+	allowed map[string]agent.SlotPromptSpec,
+	includeDocContext bool,
+	refDir string,
+	exportedPaths map[uint]string,
+) string {
 	var sb strings.Builder
 	sb.WriteString("安全红线：严禁在回答或修改提案中输出任何真实密码、私钥、API Key 或高熵凭据。\n")
 	sb.WriteString("事实冲突仲裁：当前源码 > module > repo > group > subsystem > system。\n\n")
@@ -664,21 +682,9 @@ func buildChatAgentPrompt(prep *PreparedChatRefine, allowed map[string]agent.Slo
 		for _, sn := range prep.Sections {
 			fmt.Fprintf(&sb, "### slot_id: %s — %s (ownership=%s)\n%s\n\n", sn.SlotID, sn.Title, sn.Ownership, strings.TrimSpace(sn.Markdown))
 		}
-		if len(prep.RefDocs) > 0 {
-			sb.WriteString("## 生效参考文档上下文\n")
-			for _, rd := range prep.RefDocs {
-				fmt.Fprintf(&sb, "### [ref_doc:%d@v%d] %s (%s / %s)\n", rd.DocID, rd.VersionNo, rd.Title, rd.DocKind, rd.SourceScopeLabel)
-				if strings.TrimSpace(rd.SummaryMD) != "" {
-					fmt.Fprintf(&sb, "摘要: %s\n", strings.TrimSpace(rd.SummaryMD))
-				}
-				if body := strings.TrimSpace(rd.Markdown); body != "" {
-					fmt.Fprintf(&sb, "%s\n", truncateRunes(body, 4000))
-				}
-				sb.WriteString("\n")
-			}
-		} else if len(prep.RefDocSnapshots) > 0 {
-			sb.WriteString("## 生效参考文档摘要\n")
-			sb.WriteString(buildRefDocsContextText(prep.RefDocSnapshots))
+		if refCtx := buildAgentRefDocsContext(prep.RefDocSnapshots, refDir, exportedPaths); refCtx != "" {
+			sb.WriteString("## 生效参考文档\n")
+			sb.WriteString(refCtx)
 			sb.WriteString("\n")
 		}
 	}

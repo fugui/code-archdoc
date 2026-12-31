@@ -1118,13 +1118,15 @@ func TestChatAskAndRefineRefDocInjection_T_ADR10_13(t *testing.T) {
 
 	var mu sync.Mutex
 	var capturedPayloads []string
+	var capturedRefDirs []string
 	runner := &fakeAgentRunner{
 		health: agent.HealthStatus{Available: true, InstanceGen: 1},
 		chatTurnFn: func(_ context.Context, req agent.ChatTurnRequest, onEvent agent.EventHandler) (*agent.ChatTurnResult, error) {
 			mu.Lock()
 			capturedPayloads = append(capturedPayloads, req.Prompt)
+			capturedRefDirs = append(capturedRefDirs, req.RefDir)
 			mu.Unlock()
-			if strings.Contains(req.Prompt, "Ask") {
+			if strings.Contains(req.Prompt, "只读查证问答模式（Ask）") {
 				if onEvent != nil {
 					onEvent(agent.AgentEvent{Type: "delta", DeltaText: "Ask 回答已结合参考文档。"})
 				}
@@ -1152,8 +1154,8 @@ func TestChatAskAndRefineRefDocInjection_T_ADR10_13(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Ask PrepareRefine 失败: %v", err)
 	}
-	if len(askPrep.RefDocs) == 0 {
-		t.Fatal("存在参考文档时应注入 RefDocs 上下文")
+	if len(askPrep.RefDocSnapshots) == 0 {
+		t.Fatal("存在参考文档时应记录 RefDocSnapshots")
 	}
 	_ = collectSSE(ctx, h.chatSvc, askPrep)
 
@@ -1183,9 +1185,33 @@ func TestChatAskAndRefineRefDocInjection_T_ADR10_13(t *testing.T) {
 
 	mu.Lock()
 	joined := strings.Join(capturedPayloads, "\n")
+	refDirs := append([]string(nil), capturedRefDirs...)
 	mu.Unlock()
-	if strings.Count(joined, "REFDOC_CHAT_MARKER") < 2 {
-		t.Fatalf("期望 Ask 与 Refine 请求均注入参考文档正文，实际捕获:\n%s", joined)
+	if len(refDirs) < 2 || strings.TrimSpace(refDirs[0]) == "" || strings.TrimSpace(refDirs[1]) == "" {
+		t.Fatalf("期望 Ask 与 Refine 均传入只读 RefDir，实际: %+v", refDirs)
+	}
+	idxBytes, idxErr := os.ReadFile(filepath.Join(refDirs[0], "INDEX.md"))
+	if idxErr != nil || !strings.Contains(string(idxBytes), "ref_doc:77@v1") {
+		t.Fatalf("RefDir INDEX.md 应包含 ref_doc:77@v1，err=%v content=%s", idxErr, string(idxBytes))
+	}
+	foundMarker := false
+	_ = filepath.WalkDir(refDirs[0], func(p string, d os.DirEntry, wErr error) error {
+		if wErr != nil || d.IsDir() || d.Name() == "INDEX.md" {
+			return nil
+		}
+		if b, rErr := os.ReadFile(p); rErr == nil && strings.Contains(string(b), "REFDOC_CHAT_MARKER") {
+			foundMarker = true
+		}
+		return nil
+	})
+	if !foundMarker {
+		t.Fatalf("导出的只读 RefDir 应包含 REFDOC_CHAT_MARKER 文档正文: %s", refDirs[0])
+	}
+	if strings.Count(joined, "[ref_doc:77@v1]") < 2 || strings.Count(joined, refDirs[0]) < 2 {
+		t.Fatalf("期望 Ask 与 Refine 请求均携带 RefDir 与 [ref_doc:77@v1] 索引，实际捕获:\n%s", joined)
+	}
+	if strings.Contains(joined, "REFDOC_CHAT_MARKER") {
+		t.Fatalf("Canvas Studio Prompt 不应再暴力硬拼参考文档正文:\n%s", joined)
 	}
 
 	// 验证 ContextRefsJSON 记录 ref_docs

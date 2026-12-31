@@ -16,7 +16,6 @@ import (
 	"code-archdoc/models"
 	"code-archdoc/pkg/agent"
 	"code-archdoc/pkg/doctype"
-	"code-archdoc/pkg/refdoc"
 	"code-archdoc/pkg/sandbox"
 	"code-archdoc/pkg/verifier"
 	"code-common/backend/gitsync"
@@ -1608,15 +1607,11 @@ func toGenSlotTaskVO(s *models.GenSlotTask) GenSlotTaskVO {
 	}
 }
 
-func (o *GenerationOrchestrator) resolveTaskPromptDocs(task *models.GenTask) ([]models.TaskReferenceDocSnapshot, []refdoc.PromptDoc) {
+func (o *GenerationOrchestrator) resolveTaskRefDocSnapshots(task *models.GenTask) []models.TaskReferenceDocSnapshot {
 	if task == nil {
-		return nil, nil
+		return nil
 	}
-	snaps := unmarshalTaskRefDocSnapshots(task.ReferenceDocSnapshotJSON)
-	if len(snaps) == 0 || o.refDocSvc == nil {
-		return snaps, nil
-	}
-	return snaps, o.refDocSvc.LoadPromptDocsFromSnapshots(snaps)
+	return unmarshalTaskRefDocSnapshots(task.ReferenceDocSnapshotJSON)
 }
 
 func (o *GenerationOrchestrator) isWholeRepoRollup(ctx context.Context, repoID uint, subdir string) bool {

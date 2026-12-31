@@ -150,6 +150,7 @@ type TaskReferenceDocSnapshot struct {
 	ScopeLevel       string        `json:"scope_level"` // system | subsystem | group | repo | module
 	ScopeKey         string        `json:"scope_key"`
 	SourceScopeLabel string        `json:"source_scope_label"`
+	SourcePath       string        `json:"source_path,omitempty"`
 	EstimatedTokens  int           `json:"estimated_tokens"`
 	IsInherited      bool          `json:"is_inherited"`
 }

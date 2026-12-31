@@ -58,21 +58,35 @@ func BuildServeConfigJSON(providers []ProviderBridgeConfig, allowedRefDirs []str
 		{Action: "external_directory", Resource: "*", Effect: "deny"},
 	}
 
+	seenRefRules := make(map[string]bool, len(allowedRefDirs)*2)
+	addRefRule := func(dir string) {
+		norm := strings.TrimRight(filepath.ToSlash(dir), "/")
+		if norm == "" {
+			return
+		}
+		res := norm + "/*"
+		if seenRefRules[res] {
+			return
+		}
+		seenRefRules[res] = true
+		perms = append(perms, servePermissionRule{
+			Action:   "external_directory",
+			Resource: res,
+			Effect:   "allow",
+		})
+	}
 	for _, refDir := range allowedRefDirs {
 		cleaned := strings.TrimSpace(refDir)
 		if cleaned == "" {
 			continue
 		}
-		if canon, err := filepath.EvalSymlinks(cleaned); err == nil {
-			cleaned = canon
+		absDir, err := filepath.Abs(cleaned)
+		if err != nil {
+			absDir = filepath.Clean(cleaned)
 		}
-		cleaned = strings.TrimRight(filepath.ToSlash(cleaned), "/")
-		if cleaned != "" {
-			perms = append(perms, servePermissionRule{
-				Action:   "external_directory",
-				Resource: cleaned + "/*",
-				Effect:   "allow",
-			})
+		addRefRule(absDir)
+		if canon, err := filepath.EvalSymlinks(absDir); err == nil && canon != absDir {
+			addRefRule(canon)
 		}
 	}
 

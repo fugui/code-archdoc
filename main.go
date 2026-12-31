@@ -250,7 +250,11 @@ func main() {
 			}
 			return out
 		}
-		allowedRefDirs := []string{config.AppConfig.Storage.RefDocsDir()}
+		refViewsDir := config.AppConfig.Storage.RefViewsDir()
+		if mkErr := os.MkdirAll(refViewsDir, 0o750); mkErr != nil {
+			log.Printf("[%s] 警告: 初始化 ref_views 目录失败（OpenCode 检索参考文档可能受影响）: %v", config.ServiceName, mkErr)
+		}
+		allowedRefDirs := []string{refViewsDir}
 		managedOC = agentoc.NewManagedServer(agentoc.ServerOptions{
 			BinaryPath:          config.AppConfig.OpenCode.EffectiveBinaryPath(),
 			Hostname:            config.AppConfig.OpenCode.EffectiveHostname(),
