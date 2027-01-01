@@ -7,6 +7,7 @@ import {
   Edit3,
   Lock,
   MessageSquareText,
+  RefreshCw,
   Sparkles,
   UserCog,
 } from 'lucide-react';
@@ -30,6 +31,7 @@ export interface SectionCardProps {
   section: SectionVO;
   baseRevisionNo: number;
   canWrite: boolean;
+  regenerating?: boolean;
   reviewComments?: ReviewCommentVO[];
   activeCommentId?: number | null;
   onSaveSection: (
@@ -46,6 +48,7 @@ export interface SectionCardProps {
   onInspectEvidenceLink: (params: { docId: number } & EvidenceDeepLinkParams) => void;
   onInspectRefCitation?: (citation: RefDocCitationVO) => void;
   onOpenChatRefine?: (slotId: string) => void;
+  onRegenerateSection?: (section: SectionVO) => void;
   onAnnotateBlock?: (slotId: string, anchor: ReviewCommentAnchor) => void;
   onSelectReviewComment?: (comment: ReviewCommentVO) => void;
   onSelectionAction?: (
@@ -65,6 +68,7 @@ export const SectionCard: React.FC<SectionCardProps> = ({
   section,
   baseRevisionNo,
   canWrite,
+  regenerating = false,
   reviewComments = [],
   activeCommentId = null,
   onSaveSection,
@@ -74,6 +78,7 @@ export const SectionCard: React.FC<SectionCardProps> = ({
   onInspectEvidenceLink,
   onInspectRefCitation,
   onOpenChatRefine,
+  onRegenerateSection,
   onAnnotateBlock,
   onSelectReviewComment,
   onSelectionAction,
@@ -220,6 +225,23 @@ export const SectionCard: React.FC<SectionCardProps> = ({
               );
             })}
           </div>
+
+          {canWrite && !editing && onRegenerateSection && (
+            <button
+              type="button"
+              className="btn btn-outline btn-small"
+              disabled={section.ownership === 'locked' || regenerating}
+              onClick={() => onRegenerateSection(section)}
+              title={
+                section.ownership === 'locked'
+                  ? '已锁定章节不可重新生成，请先切换为 AI 自动或人机协同'
+                  : '基于最新源码仅重新生成本章节，其余章节保持不变'
+              }
+            >
+              <RefreshCw size={13} className={regenerating ? 'code-archdoc-spin' : ''} />
+              <span>重新生成</span>
+            </button>
+          )}
 
           {canWrite && !editing && onOpenChatRefine && (
             <button

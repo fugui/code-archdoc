@@ -12,6 +12,7 @@ import {
   updateDocumentSection,
   updateSectionOwnership,
 } from '../api/documents';
+import { triggerIncrementalRefresh } from '../api/drift';
 import { listReviewComments } from '../api/reviewComments';
 import {
   getRepoScopes,
@@ -119,6 +120,8 @@ export const CanvasStudioPage: React.FC<CanvasStudioPageProps> = ({
   const [unpublishing, setUnpublishing] = useState<boolean>(false);
   const [exporting, setExporting] = useState<boolean>(false);
   const [genModalOpen, setGenModalOpen] = useState<boolean>(false);
+  const [genModalTaskId, setGenModalTaskId] = useState<number | null>(null);
+  const [regeneratingSlotId, setRegeneratingSlotId] = useState<string | null>(null);
   const [repoModules, setRepoModules] = useState<RepoModuleVO[]>([]);
   const [loadingModules, setLoadingModules] = useState<boolean>(false);
   const [refreshingModules, setRefreshingModules] = useState<boolean>(false);
@@ -462,6 +465,31 @@ export const CanvasStudioPage: React.FC<CanvasStudioPageProps> = ({
     }
   };
 
+  const handleRegenerateSection = async (section: SectionVO) => {
+    if (!doc || section.ownership === 'locked') return;
+    const ok = await confirm({
+      title: '确认重新生成章节',
+      content: `即将基于最新源码仅重新生成章节「${section.title}」（${section.slot_id}），其余章节与人工锁定内容严格保留不变，完成后产出新修订版本。是否继续？`,
+      confirmText: '开始重新生成',
+      cancelText: '取消',
+      type: 'info',
+    });
+    if (!ok) return;
+
+    setRegeneratingSlotId(section.slot_id);
+    try {
+      const task = await triggerIncrementalRefresh(doc.id, { slot_ids: [section.slot_id] });
+      showToast(`已提交章节「${section.title}」重生成任务 #${task.id}`, 'success');
+      setGenModalTaskId(task.id);
+      setGenModalOpen(true);
+    } catch (err: unknown) {
+      const formatted = formatApiError(err, '触发单章节重新生成失败');
+      showToast(`${formatted.title}：${formatted.message}`, 'error');
+    } finally {
+      setRegeneratingSlotId(null);
+    }
+  };
+
   const handlePublish = async () => {
     if (!doc) return;
     const ok = await confirm({
@@ -638,7 +666,10 @@ export const CanvasStudioPage: React.FC<CanvasStudioPageProps> = ({
           setDrawerTab('chat');
           setDrawerOpen(true);
         }}
-        onRegenerate={() => setGenModalOpen(true)}
+        onRegenerate={() => {
+          setGenModalTaskId(null);
+          setGenModalOpen(true);
+        }}
         onPublish={() => void handlePublish()}
         onUnpublish={() => void handleUnpublish()}
         onExportMarkdown={() => void handleExportMarkdown()}
@@ -668,7 +699,10 @@ export const CanvasStudioPage: React.FC<CanvasStudioPageProps> = ({
           onRefreshModules={() => void handleRefreshStudioModules()}
           onSelectDoc={handleSelectDoc}
           onSelectSlot={handleSelectSlot}
-          onTriggerGenerate={() => setGenModalOpen(true)}
+          onTriggerGenerate={() => {
+            setGenModalTaskId(null);
+            setGenModalOpen(true);
+          }}
         />
 
         <main className="code-archdoc-studio-center">
@@ -710,7 +744,10 @@ export const CanvasStudioPage: React.FC<CanvasStudioPageProps> = ({
                     <button
                       type="button"
                       className="btn btn-primary"
-                      onClick={() => setGenModalOpen(true)}
+                      onClick={() => {
+                        setGenModalTaskId(null);
+                        setGenModalOpen(true);
+                      }}
                     >
                       <Sparkles size={15} />
                       <span>立即触发生成</span>
@@ -762,6 +799,7 @@ export const CanvasStudioPage: React.FC<CanvasStudioPageProps> = ({
                   section={section}
                   baseRevisionNo={doc.current_revision_no}
                   canWrite={doc.can_write}
+                  regenerating={regeneratingSlotId === section.slot_id}
                   reviewComments={commentsBySlot.get(section.slot_id) ?? []}
                   activeCommentId={activeCommentId}
                   onSaveSection={handleSaveSection}
@@ -775,6 +813,7 @@ export const CanvasStudioPage: React.FC<CanvasStudioPageProps> = ({
                   onOpenChatRefine={(slotId) =>
                     handleOpenChatForReview(slotId, { subTab: 'chat', mode: 'revise' })
                   }
+                  onRegenerateSection={(sec) => void handleRegenerateSection(sec)}
                   onAnnotateBlock={handleAnnotateBlock}
                   onSelectReviewComment={handleSelectReviewComment}
                   onSelectionAction={handleSelectionAction}
@@ -844,7 +883,11 @@ export const CanvasStudioPage: React.FC<CanvasStudioPageProps> = ({
         docTypes={docTypes}
         initialDocTypeSlugs={doc ? [doc.doc_type_slug] : undefined}
         initialMode={doc ? 'regenerate' : 'generate'}
-        onClose={() => setGenModalOpen(false)}
+        initialTaskId={genModalTaskId}
+        onClose={() => {
+          setGenModalOpen(false);
+          setGenModalTaskId(null);
+        }}
         onTaskCompleted={() => void loadStudioData()}
         onBranchChanged={(res) => {
           setRepoMeta((prev) =>
