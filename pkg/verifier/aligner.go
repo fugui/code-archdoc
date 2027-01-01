@@ -100,13 +100,13 @@ func AlignRefDocCandidates(
 
 	for _, c := range candidates {
 		docID, secFromPath := parseRefDocCandidateTarget(c.FilePath)
-		secID := strings.TrimSpace(c.FQSymbol)
+		secID := secFromPath
 		if secID == "" {
-			secID = secFromPath
+			secID = strings.TrimSpace(c.FQSymbol)
 		}
 
 		rawVal := strings.TrimSpace(c.FilePath)
-		if secID != "" {
+		if secFromPath == "" && secID != "" {
 			rawVal = rawVal + "#" + secID
 		}
 		if docID == 0 {
@@ -115,29 +115,46 @@ func AlignRefDocCandidates(
 				RefKind:  "ref_doc",
 				Value:    rawVal,
 				Severity: "error",
+				Reason:   "ref_doc_invalid_format",
+				Message:  "参考文档引用格式非法（应为 ref_doc:<id>@v<ver>）",
 			})
 			continue
 		}
 
 		if doc, ok := activeByID[docID]; ok {
-			secTitle, secValid := lookupRefDocSectionTitle(doc.TOC, secID)
+			resolvedID, secTitle, secValid := resolveRefDocSection(doc.TOC, secID)
 			if !secValid {
+				// 文档 ID 合法有效但章节 ID 未精确命中时，降级保留整篇文档级引用并输出 warning（不阻断审批）
+				citKey := buildRefDocCitationKey(doc.DocID, doc.VersionNo, "")
+				if !seenKey[citKey] {
+					seenKey[citKey] = true
+					citations = append(citations, RefDocCitation{
+						CitationKey: citKey,
+						DocID:       doc.DocID,
+						VersionNo:   doc.VersionNo,
+						DocTitle:    doc.Title,
+						ScopeLevel:  doc.ScopeLevel,
+						Stale:       false,
+					})
+				}
 				unverified = append(unverified, UnverifiedRef{
 					SlotID:   slotID,
 					RefKind:  "ref_doc",
 					Value:    fmt.Sprintf("ref_doc:%d@v%d#%s", doc.DocID, doc.VersionNo, secID),
-					Severity: "error",
+					Severity: "warning",
+					Reason:   "ref_doc_section_fallback",
+					Message:  fmt.Sprintf("参考文档「%s」中未找到精确章节 %q，已自动降级为整篇文档引用", doc.Title, secID),
 				})
 				continue
 			}
-			citKey := buildRefDocCitationKey(doc.DocID, doc.VersionNo, secID)
+			citKey := buildRefDocCitationKey(doc.DocID, doc.VersionNo, resolvedID)
 			if !seenKey[citKey] {
 				seenKey[citKey] = true
 				citations = append(citations, RefDocCitation{
 					CitationKey:  citKey,
 					DocID:        doc.DocID,
 					VersionNo:    doc.VersionNo,
-					SectionID:    secID,
+					SectionID:    resolvedID,
 					SectionTitle: secTitle,
 					DocTitle:     doc.Title,
 					ScopeLevel:   doc.ScopeLevel,
@@ -148,20 +165,24 @@ func AlignRefDocCandidates(
 		}
 
 		if hDoc, ok := histByID[docID]; ok {
+			resolvedID := secID
 			secTitle := ""
 			if secID != "" {
-				if t, valid := lookupRefDocSectionTitle(hDoc.TOC, secID); valid {
+				if rid, t, valid := resolveRefDocSection(hDoc.TOC, secID); valid {
+					resolvedID = rid
 					secTitle = t
+				} else {
+					resolvedID = ""
 				}
 			}
-			citKey := buildRefDocCitationKey(hDoc.DocID, hDoc.VersionNo, secID)
+			citKey := buildRefDocCitationKey(hDoc.DocID, hDoc.VersionNo, resolvedID)
 			if !seenKey[citKey] {
 				seenKey[citKey] = true
 				citations = append(citations, RefDocCitation{
 					CitationKey:  citKey,
 					DocID:        hDoc.DocID,
 					VersionNo:    hDoc.VersionNo,
-					SectionID:    secID,
+					SectionID:    resolvedID,
 					SectionTitle: secTitle,
 					DocTitle:     hDoc.Title,
 					ScopeLevel:   hDoc.ScopeLevel,
@@ -173,6 +194,8 @@ func AlignRefDocCandidates(
 				RefKind:  "ref_doc",
 				Value:    citKey,
 				Severity: "warning",
+				Reason:   "ref_doc_stale",
+				Message:  fmt.Sprintf("参考文档「%s」已解绑或为历史版本，仅作提示不阻断发布", hDoc.Title),
 			})
 			continue
 		}
@@ -182,6 +205,8 @@ func AlignRefDocCandidates(
 			RefKind:  "ref_doc",
 			Value:    rawVal,
 			Severity: "error",
+			Reason:   "ref_doc_not_bound",
+			Message:  fmt.Sprintf("参考文档 %q 未绑定或不存在于当前任务快照中", rawVal),
 		})
 	}
 	return citations, unverified
@@ -208,16 +233,26 @@ func parseRefDocCandidateTarget(raw string) (uint, string) {
 	return uint(v), sec
 }
 
-func lookupRefDocSectionTitle(toc []refdoc.HeadingNode, secID string) (string, bool) {
-	if secID == "" {
-		return "", true
+func resolveRefDocSection(toc []refdoc.HeadingNode, secID string) (string, string, bool) {
+	target := strings.TrimSpace(secID)
+	if target == "" {
+		return "", "", true
 	}
 	for _, n := range toc {
-		if n.SectionID == secID {
-			return n.Title, true
+		if n.SectionID == target {
+			return n.SectionID, n.Title, true
 		}
 	}
-	return "", false
+	normTarget := strings.TrimSpace(strings.TrimLeft(target, "#"))
+	if normTarget != "" {
+		for _, n := range toc {
+			normTitle := strings.TrimSpace(strings.TrimLeft(n.Title, "#"))
+			if normTitle != "" && strings.EqualFold(normTitle, normTarget) {
+				return n.SectionID, n.Title, true
+			}
+		}
+	}
+	return "", "", false
 }
 
 func buildRefDocCitationKey(docID uint, versionNo int, secID string) string {

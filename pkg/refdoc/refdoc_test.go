@@ -442,3 +442,54 @@ func TestRefineBudgetGuardAndSummaryRefreshExemption_T_ADR11_02(t *testing.T) {
 		t.Fatalf("浓缩上下文应保留 TOC 标题与各节首段: %s", userMsg)
 	}
 }
+
+func TestParseTOCAndSummarySkipYAMLFrontmatter(t *testing.T) {
+	md := strings.Join([]string{
+		"---",
+		"id: \"doc://motion/subsys/state-machines\"",
+		"title: \"伺服轴状态机规范\"",
+		"depends_on:",
+		"  - \"doc://motion/subsys/overview\"",
+		"---",
+		"",
+		"# 伺服轴状态机规范",
+		"",
+		"本文描述伺服轴从待机到运行再到故障恢复的状态迁移规则。",
+		"",
+		"## 状态不变量",
+		"",
+		"急停状态下不得重新接受位置指令。",
+	}, "\n")
+
+	toc := ParseTOC(md)
+	if len(toc) != 2 {
+		t.Fatalf("期望仅解析出 2 个真实标题，不应把 YAML frontmatter 误识别为 Setext H2，实际=%+v", toc)
+	}
+	if toc[0].SectionID != "sec-1" || toc[0].Title != "伺服轴状态机规范" || toc[0].StartLine != 8 {
+		t.Fatalf("首节 sec-1 标题或原始 1-based 行号异常: %+v", toc[0])
+	}
+	if toc[1].SectionID != "sec-2" || toc[1].Title != "状态不变量" || toc[1].StartLine != 12 {
+		t.Fatalf("第二节 sec-2 标题或行号异常: %+v", toc[1])
+	}
+
+	// 验证 ReadSection 使用原始 1-based 行号仍能准确读取
+	exc, err := ReadSection(md, toc, "sec-1", 0, 20, 4096)
+	if err != nil || !strings.Contains(exc.Content, "伺服轴状态机规范") || strings.Contains(exc.Content, "depends_on") {
+		t.Fatalf("ReadSection sec-1 行号偏移或内容异常: err=%v exc=%+v", err, exc)
+	}
+
+	summary := BuildFallbackSummary(md, toc, 300)
+	if strings.Contains(summary, "doc://motion") || strings.Contains(summary, "depends_on") {
+		t.Fatalf("BuildFallbackSummary 不应包含 YAML frontmatter 字段: %q", summary)
+	}
+	if !strings.Contains(summary, "本文描述伺服轴") {
+		t.Fatalf("BuildFallbackSummary 应提取真实首段正文: %q", summary)
+	}
+
+	// 普通水平分隔线不应被误判为 frontmatter
+	noFM := "前言内容\n---\n# 第一章\n正文\n"
+	tocNoFM := ParseTOC(noFM)
+	if len(tocNoFM) == 0 || !strings.Contains(tocNoFM[len(tocNoFM)-1].Title, "第一章") {
+		t.Fatalf("非 frontmatter 文档应正常解析标题，实际=%+v", tocNoFM)
+	}
+}

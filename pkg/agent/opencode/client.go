@@ -1164,6 +1164,10 @@ func buildSlotBatchPrompt(
 		sb.WriteString("\n")
 	}
 
+	sb.WriteString("引用锚点（cited_anchors）规则：\n")
+	sb.WriteString("- 当前模块/工作目录内的源码文件：`scope` 必须留空 `\"\"`（严禁填 `\"repo\"`），`file_path` 写相对当前工作目录路径；\n")
+	sb.WriteString("- 仅引用跨模块白名单内的仓库根级或共享文件时才填 `scope: \"repo\"`；\n")
+	sb.WriteString("- 引用参考文档时填 `scope: \"ref_doc\"`、`symbol_kind: \"ref_doc\"`、`file_path: \"ref_doc:<id>@v<ver>#<sec-id>\"`（不确定小节编号时直接写 `ref_doc:<id>@v<ver>`），且 `fq_symbol` 必须留空 `\"\"`。\n")
 	sb.WriteString("请严格仅输出合法 JSON 对象，格式如下（每个 slot_id 严禁重复出现）：\n")
 	sb.WriteString("```json\n{\"slots\": {\"<slot_id>\": {\"markdown\": \"章节正文（不含重复顶层 H2 标题）\", \"cited_anchors\": [{\"scope\": \"\", \"file_path\": \"相对路径\", \"symbol_kind\": \"function|proto_rpc|file\", \"fq_symbol\": \"全限定符号\", \"line_start\": 1, \"line_end\": 10}]}}}\n```\n")
 	return sb.String()

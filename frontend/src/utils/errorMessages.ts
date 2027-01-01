@@ -1,4 +1,4 @@
-import type { ApiErrorBody, GenSlotTaskVO, VerifierReport } from '../types';
+import type { ApiErrorBody, GenSlotTaskVO, UnverifiedRef, VerifierReport } from '../types';
 
 export interface FormattedApiError {
   title: string;
@@ -372,4 +372,42 @@ export function formatSlotFailureHint(
     reason: raw,
     suggestion: '可点击右侧「重试槽位」单独重跑并观察上方实时执行流，或进入工作台手工补充该章节。',
   };
+}
+
+const UNVERIFIED_REASON_LABELS: Record<string, string> = {
+  unauthorized_repo_scope: '跨模块路径不在当前模块授权白名单内',
+  module_doc_not_found: '未找到目标子模块的已归档摘要',
+  path_escape: '路径包含非法目录穿越或越界符号链接',
+  missing_file_path: '仅声明了符号，未提供对应源码文件路径',
+  file_not_found: '当前代码快照中未找到对应文件',
+  empty_file: '目标文件内容为空，无法验证符号',
+  line_range_out_of_bounds: '声明的行号区间超出文件实际行数',
+  text_not_found_in_range: '声明的行号区间内未找到对应符号',
+  ambiguous_multiple_matches: '文件中存在多处同名匹配，请补充精确行号区间',
+  text_not_found: '目标文件中未找到对应符号',
+  declared_external_term: '命中参考文档声明的外部领域术语（非本仓定义）',
+  ref_doc_invalid_format: '参考文档引用格式非法（应为 ref_doc:<id>@v<ver>）',
+  ref_doc_section_fallback: '未找到精确章节 ID，已自动降级为整篇文档引用',
+  ref_doc_stale: '参考文档已解绑或为历史版本，仅作提示不阻断发布',
+  ref_doc_not_bound: '参考文档未绑定或不存在于当前任务快照中',
+};
+
+/**
+ * 格式化 Verifier 未验证引用的具体失败原因，兼容历史已落库且无 message/reason 字段的旧修订。
+ */
+export function formatUnverifiedRefMessage(ref: UnverifiedRef): string {
+  const direct = (ref.message || '').trim();
+  if (direct) return direct;
+  const reasonKey = (ref.reason || '').trim();
+  if (reasonKey && UNVERIFIED_REASON_LABELS[reasonKey]) {
+    return UNVERIFIED_REASON_LABELS[reasonKey];
+  }
+  switch (ref.ref_kind) {
+    case 'ref_doc':
+      return '参考文档引用未对齐（请检查文档编号或章节 ID）';
+    case 'external_term':
+      return '属于参考文档声明的外部术语';
+    default:
+      return '未在当前快照源码或契约中找到唯一精确匹配';
+  }
 }

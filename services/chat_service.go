@@ -1408,10 +1408,14 @@ func buildChatVerifierPreview(r verifier.VerifierReport) ChatVerifierPreviewVO {
 		})
 	}
 	for _, ur := range r.UnverifiedRefs {
+		msg := fmt.Sprintf("未验证的 %s 引用: %s", ur.RefKind, ur.Value)
+		if strings.TrimSpace(ur.Message) != "" {
+			msg = fmt.Sprintf("未验证的 %s 引用 (%s): %s", ur.RefKind, ur.Value, strings.TrimSpace(ur.Message))
+		}
 		issues = append(issues, ChatVerifierIssueVO{
 			Kind:     "unverified_ref",
 			Severity: ur.Severity,
-			Message:  fmt.Sprintf("未验证的 %s 引用: %s", ur.RefKind, ur.Value),
+			Message:  msg,
 			SlotID:   ur.SlotID,
 		})
 	}

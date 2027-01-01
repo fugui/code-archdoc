@@ -101,6 +101,39 @@ func TestVerifier_ScopeRepoWhitelistAndModuleDoc(t *testing.T) {
 	if len(resBad.Report.UnverifiedRefs) == 0 || resBad.Report.UnverifiedRefs[0].Severity != "error" {
 		t.Fatalf("越界 scope=repo 的 UnverifiedRef.Severity 必须为 error，实际=%+v", resBad.Report.UnverifiedRefs)
 	}
+	if resBad.Report.UnverifiedRefs[0].Reason != "unauthorized_repo_scope" || resBad.Report.UnverifiedRefs[0].Message == "" {
+		t.Fatalf("越界 scope=repo 应携带 reason=unauthorized_repo_scope 与中文 message，实际=%+v", resBad.Report.UnverifiedRefs[0])
+	}
+
+	// 场景 2b：模型误将当前子模块内的真实文件标为 scope="repo" -> 自动归一化为模块级引用并通过门禁
+	resNormalized := v.Verify(verifier.VerifyInput{
+		CommitSHA: "aaaa1111",
+		RepoMap:   rm,
+		ScopeRoot: scopeRoot,
+		RepoRoot:  repoRoot,
+		Slots:     slots,
+		Policy:    policy,
+		Sections: []verifier.SectionInput{{
+			SlotID:   "overview_boundaries",
+			Title:    "1. 概览",
+			Markdown: "模型误标 scope=repo 但实际属于当前子模块的真实源码文件引用测试。",
+			CitedAnchors: []verifier.CitedAnchorCandidate{
+				{Scope: "repo", FilePath: "src/order_service.cpp", FQSymbol: "Pay", LineStart: 1, LineEnd: 3},
+			},
+		}},
+	})
+	if !resNormalized.Report.Passed || !resNormalized.Report.CanApprove || resNormalized.Report.ErrorCount != 0 {
+		t.Fatalf("模块内真实文件误标 scope=repo 应安全归一化并通过门禁，实际 report=%+v", resNormalized.Report)
+	}
+	foundNormAnchor := false
+	for _, a := range resNormalized.SectionEvidences["overview_boundaries"] {
+		if a.Scope == "" && a.FilePath == "src/order_service.cpp" && a.EvidenceLevel == verifier.EvidenceLevelTextMatch {
+			foundNormAnchor = true
+		}
+	}
+	if !foundNormAnchor {
+		t.Fatalf("期望归一化为 scope=\"\" 的 text_match 证据锚点，实际=%+v", resNormalized.SectionEvidences["overview_boundaries"])
+	}
 
 	// 场景 3：整仓汇总引用 module_doc 对齐 ModuleDigestsV2
 	resRollup := v.Verify(verifier.VerifyInput{

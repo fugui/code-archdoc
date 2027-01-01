@@ -196,6 +196,8 @@ export interface UnverifiedRef {
   ref_kind: string;
   value: string;
   severity: 'warning' | 'error';
+  reason?: string;
+  message?: string;
 }
 
 export interface MermaidIssue {

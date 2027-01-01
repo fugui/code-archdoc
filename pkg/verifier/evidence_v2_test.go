@@ -135,10 +135,10 @@ message CreateResp { bool ok = 1; }
 	foundUnauth := false
 	foundAmbiguous := false
 	for _, u := range res.Report.UnverifiedRefs {
-		if u.Value == "SecretFunc" && u.Severity == "error" {
+		if u.Value == "SecretFunc" && u.Severity == "error" && u.Reason == "unauthorized_repo_scope" && u.Message != "" {
 			foundUnauth = true
 		}
-		if u.Value == "DupName" {
+		if u.Value == "DupName" && u.Reason == "ambiguous_multiple_matches" && u.Message != "" {
 			foundAmbiguous = true
 		}
 	}

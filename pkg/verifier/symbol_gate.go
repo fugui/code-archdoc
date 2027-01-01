@@ -12,6 +12,8 @@ type UnverifiedRef struct {
 	RefKind  string `json:"ref_kind"` // file_path | symbol | route | table | config_key | ref_doc | external_term
 	Value    string `json:"value"`
 	Severity string `json:"severity"` // warning | error
+	Reason   string `json:"reason,omitempty"`
+	Message  string `json:"message,omitempty"`
 }
 
 var (

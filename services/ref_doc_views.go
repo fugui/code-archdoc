@@ -399,7 +399,7 @@ func buildAgentRefDocsContext(snaps []models.TaskReferenceDocSnapshot, refDir st
 		sb.WriteString("检索与引用指引：\n")
 		sb.WriteString("1. 先阅读目标源码建立事实，再按需查阅参考文档补充业务背景、上位架构约束与领域术语。\n")
 		fmt.Fprintf(&sb, "2. 优先在 `%s` 中使用 `grep` 按服务名/模块名/符号/表名定向搜索，或用 `grep`/`read` 查阅 `%s/INDEX.md` 定位后再 `read` 目标文档相关行区间；禁止批量通读全部文档。\n", trimmedDir, trimmedDir)
-		fmt.Fprintf(&sb, "3. 引用参考文档时必须按文件顶部 Frontmatter 写入 `cited_anchors`（`scope: \"ref_doc\"`, `file_path: \"ref_doc:<id>@v<ver>#<sec-id>\"`, `symbol_kind: \"ref_doc\"`），严禁将 `%s` 物理路径当作代码锚点。\n\n", trimmedDir)
+		fmt.Fprintf(&sb, "3. 引用参考文档时必须按文件顶部 Frontmatter 写入 `cited_anchors`（`scope: \"ref_doc\"`, `file_path: \"ref_doc:<id>@v<ver>#<sec-id>\"` 或省略 `#<sec-id>` 写 `ref_doc:<id>@v<ver>`, `symbol_kind: \"ref_doc\"`, `fq_symbol: \"\"`），严禁将 `%s` 物理路径当作代码锚点。\n\n", trimmedDir)
 	} else {
 		sb.WriteString("\n")
 	}

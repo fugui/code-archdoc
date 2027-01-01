@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { GenTaskDetailVO, GenerateTaskSubmitResponse } from '../types/domain.ts';
-import { ArchdocApiError, formatApiError, formatSlotFailureHint } from './errorMessages.ts';
+import { ArchdocApiError, formatApiError, formatSlotFailureHint, formatUnverifiedRefMessage } from './errorMessages.ts';
 import {
   formatEngineLabel,
   getNonTerminalTaskIds,
@@ -298,5 +298,56 @@ describe('单槽位重试监控活跃态与失败诊断建议', () => {
     });
     assert.equal(defaultHint.reason, '未知上游网络抖动');
     assert.match(defaultHint.suggestion, /手工补充/);
+  });
+
+  it('formatUnverifiedRefMessage 优先透传 message，其次映射 reason，最后兼容旧修订按 ref_kind 兜底', () => {
+    assert.equal(
+      formatUnverifiedRefMessage({
+        slot_id: 's1',
+        ref_kind: 'symbol',
+        value: 'Foo',
+        severity: 'error',
+        reason: 'unauthorized_repo_scope',
+        message: '跨模块路径不在授权白名单内',
+      }),
+      '跨模块路径不在授权白名单内',
+    );
+    assert.match(
+      formatUnverifiedRefMessage({
+        slot_id: 's1',
+        ref_kind: 'symbol',
+        value: 'Dup',
+        severity: 'warning',
+        reason: 'ambiguous_multiple_matches',
+      }),
+      /多处/,
+    );
+    assert.match(
+      formatUnverifiedRefMessage({
+        slot_id: 's1',
+        ref_kind: 'ref_doc',
+        value: 'ref_doc:15@v1#sec-2',
+        severity: 'error',
+      }),
+      /参考文档引用未对齐/,
+    );
+    assert.match(
+      formatUnverifiedRefMessage({
+        slot_id: 's1',
+        ref_kind: 'external_term',
+        value: 'SIL-2',
+        severity: 'warning',
+      }),
+      /外部术语/,
+    );
+    assert.match(
+      formatUnverifiedRefMessage({
+        slot_id: 's1',
+        ref_kind: 'symbol',
+        value: 'Bar',
+        severity: 'warning',
+      }),
+      /唯一精确匹配/,
+    );
   });
 });

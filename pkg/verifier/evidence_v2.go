@@ -195,7 +195,7 @@ func verifySectionWithRepoMap(
 			anchors = append(anchors, a)
 		}
 	}
-	addIssue := func(refKind, val, sev string) {
+	addIssue := func(refKind, val, sev, reason, msg string) {
 		key := refKind + "::" + val
 		if seenIssue[key] {
 			return
@@ -206,6 +206,8 @@ func verifySectionWithRepoMap(
 			RefKind:  refKind,
 			Value:    val,
 			Severity: sev,
+			Reason:   reason,
+			Message:  msg,
 		})
 	}
 
@@ -234,37 +236,54 @@ func verifySectionWithRepoMap(
 					Confidence:         "exact",
 				})
 			} else {
-				addIssue("symbol", nonEmpty(fqSym, rawPath), "error")
+				targetMod := nonEmpty(fqSym, rawPath)
+				addIssue("symbol", targetMod, "error", "module_doc_not_found", fmt.Sprintf("未找到子模块「%s」的已归档摘要", targetMod))
 			}
 			continue
 		}
 
 		// 1b. 路径安全与越权边界检查（SafeJoin + EvalSymlinks）
 		if strings.Contains(rawPath, "..") || strings.HasPrefix(rawPath, "/") || strings.ContainsRune(rawPath, '\\') || strings.ContainsRune(rawPath, '\x00') {
-			addIssue("file_path", rawPath, "error")
+			addIssue("file_path", rawPath, "error", "path_escape", fmt.Sprintf("路径 %q 包含非法目录穿越或越界符号链接", rawPath))
 			continue
 		}
 		cleanPath := normalizeCleanRel(rawPath)
 		if cleanPath == "" {
 			if fqSym != "" {
-				addIssue("symbol", fqSym, defaultSev)
+				addIssue("symbol", fqSym, defaultSev, "missing_file_path", fmt.Sprintf("仅声明了符号 %q，未提供对应源码文件路径", fqSym))
 			}
 			continue
 		}
 
-		// scope="repo" 必须命中授权白名单，未授权跨模块引用恒判 error 阻断审批
+		// scope="repo" 必须命中授权白名单；若模型误将当前作用域内的真实文件标为 repo，则安全归一化为模块级引用
 		baseRoot := input.ScopeRoot
 		if scope == "repo" {
 			if !authRepoFiles[cleanPath] {
-				val := nonEmpty(fqSym, cleanPath)
-				kind := "file_path"
-				if fqSym != "" {
-					kind = "symbol"
+				isWholeRepo := strings.TrimSpace(input.RepoRoot) != "" &&
+					strings.TrimSpace(input.ScopeRoot) != "" &&
+					filepath.Clean(input.ScopeRoot) == filepath.Clean(input.RepoRoot)
+				inCurrentScope := false
+				if !isWholeRepo || len(authRepoFiles) == 0 {
+					if knownScopeFiles[cleanPath] {
+						inCurrentScope = true
+					} else if strings.TrimSpace(input.ScopeRoot) != "" {
+						if _, exists, escaped := safeResolveRegularFileInRoot(input.ScopeRoot, cleanPath); exists && !escaped {
+							inCurrentScope = true
+						}
+					}
 				}
-				addIssue(kind, val, "error")
-				continue
-			}
-			if strings.TrimSpace(input.RepoRoot) != "" {
+				if inCurrentScope {
+					scope = ""
+				} else {
+					val := nonEmpty(fqSym, cleanPath)
+					kind := "file_path"
+					if fqSym != "" {
+						kind = "symbol"
+					}
+					addIssue(kind, val, "error", "unauthorized_repo_scope", fmt.Sprintf("跨模块路径 %q 不在当前模块授权白名单内", cleanPath))
+					continue
+				}
+			} else if strings.TrimSpace(input.RepoRoot) != "" {
 				baseRoot = input.RepoRoot
 			}
 		}
@@ -275,7 +294,7 @@ func verifySectionWithRepoMap(
 		if strings.TrimSpace(baseRoot) != "" {
 			realFile, exists, escaped := safeResolveRegularFileInRoot(baseRoot, cleanPath)
 			if escaped {
-				addIssue("file_path", cleanPath, "error")
+				addIssue("file_path", cleanPath, "error", "path_escape", fmt.Sprintf("路径 %q 包含非法目录穿越或越界符号链接", cleanPath))
 				continue
 			}
 			if !exists {
@@ -288,7 +307,7 @@ func verifySectionWithRepoMap(
 				if scope == "repo" {
 					sev = "error"
 				}
-				addIssue(kind, val, sev)
+				addIssue(kind, val, sev, "file_not_found", fmt.Sprintf("当前代码快照中未找到文件 %q", cleanPath))
 				continue
 			}
 			rawBytes, readErr := os.ReadFile(realFile)
@@ -300,7 +319,7 @@ func verifySectionWithRepoMap(
 		} else {
 			// 无物理目录时回退到 RepoMap 文件清单核查
 			if scope != "repo" && !knownScopeFiles[cleanPath] {
-				addIssue("file_path", cleanPath, defaultSev)
+				addIssue("file_path", cleanPath, defaultSev, "file_not_found", fmt.Sprintf("当前代码快照中未找到文件 %q", cleanPath))
 				continue
 			}
 		}
@@ -369,18 +388,39 @@ func verifySectionWithRepoMap(
 			}
 			// 明确原因未通过 -> unverified（若命中 DeclaredTerms 降级 warning）
 			if declaredTerms != nil && declaredTerms[fqSym] {
-				addIssue("external_term", fqSym, "warning")
+				addIssue("external_term", fqSym, "warning", "declared_external_term", fmt.Sprintf("命中参考文档声明的外部领域术语 %q（非本仓定义）", fqSym))
 			} else {
-				addIssue("symbol", fqSym, defaultSev)
+				var msg string
+				switch reason {
+				case "empty_file":
+					msg = fmt.Sprintf("文件 %q 内容为空，无法验证符号 %q", cleanPath, fqSym)
+				case "line_range_out_of_bounds":
+					endLN := cand.LineEnd
+					if endLN <= 0 {
+						endLN = cand.LineStart
+					}
+					msg = fmt.Sprintf("声明的行区间 L%d-L%d 超出文件 %q 实际行数（共 %d 行）", cand.LineStart, endLN, cleanPath, len(fileLines))
+				case "text_not_found_in_range":
+					endLN := cand.LineEnd
+					if endLN <= 0 {
+						endLN = cand.LineStart
+					}
+					msg = fmt.Sprintf("文件 %q 第 L%d-L%d 行内未找到符号 %q", cleanPath, cand.LineStart, endLN, fqSym)
+				case "ambiguous_multiple_matches":
+					msg = fmt.Sprintf("文件 %q 中存在多处 %q 匹配，请补充精确行号区间", cleanPath, fqSym)
+				default:
+					msg = fmt.Sprintf("文件 %q 中未找到符号 %q", cleanPath, fqSym)
+				}
+				addIssue("symbol", fqSym, defaultSev, reason, msg)
 			}
 			continue
 		}
 
 		// 无物理内容可读且非精确契约 -> unverified
 		if declaredTerms != nil && declaredTerms[fqSym] {
-			addIssue("external_term", fqSym, "warning")
+			addIssue("external_term", fqSym, "warning", "declared_external_term", fmt.Sprintf("命中参考文档声明的外部领域术语 %q（非本仓定义）", fqSym))
 		} else {
-			addIssue("symbol", fqSym, defaultSev)
+			addIssue("symbol", fqSym, defaultSev, "text_not_found", fmt.Sprintf("文件 %q 中未找到符号 %q", cleanPath, fqSym))
 		}
 	}
 
@@ -419,7 +459,7 @@ func verifySectionWithRepoMap(
 				})
 			} else if strings.TrimSpace(input.ScopeRoot) != "" {
 				if _, exists, escaped := safeResolveRegularFileInRoot(input.ScopeRoot, normPath); escaped {
-					addIssue("file_path", normPath, "error")
+					addIssue("file_path", normPath, "error", "path_escape", fmt.Sprintf("路径 %q 包含非法目录穿越或越界符号链接", normPath))
 					continue
 				} else if exists {
 					addAnchor(EvidenceAnchor{
@@ -431,15 +471,15 @@ func verifySectionWithRepoMap(
 					})
 					continue
 				}
-				addIssue("file_path", normPath, defaultSev)
+				addIssue("file_path", normPath, defaultSev, "file_not_found", fmt.Sprintf("当前代码快照中未找到文件 %q", normPath))
 			} else {
-				addIssue("file_path", normPath, defaultSev)
+				addIssue("file_path", normPath, defaultSev, "file_not_found", fmt.Sprintf("当前代码快照中未找到文件 %q", normPath))
 			}
 			continue
 		}
 		if reCamelClass.MatchString(tok) && !commonTechTerms[tok] && hasAtLeastTwoUpperHumps(tok) {
 			if declaredTerms != nil && declaredTerms[tok] {
-				addIssue("external_term", tok, "warning")
+				addIssue("external_term", tok, "warning", "declared_external_term", fmt.Sprintf("命中参考文档声明的外部领域术语 %q（非本仓定义）", tok))
 			}
 		}
 	}

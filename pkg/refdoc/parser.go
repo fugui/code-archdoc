@@ -18,6 +18,7 @@ var (
 	reATXHeading      = regexp.MustCompile(`^(#{1,6})\s+(.+?)\s*#*\s*$`)
 	reSetextUnderline = regexp.MustCompile(`^(=+|-+)\s*$`)
 	reNumberedHeading = regexp.MustCompile(`^(?:\d+(?:\.\d+){0,3}\s+\S.*|[一二三四五六七八九十百]+[、.]\s*\S.*|第[一二三四五六七八九十百]+[章节条]\s+\S.*)$`)
+	reYAMLKeyLine     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*\s*:`)
 	reGlossaryTable   = regexp.MustCompile(`^\|\s*` + "`?" + `([A-Za-z][A-Za-z0-9_-]{2,64})` + "`?" + `\s*\|`)
 	reGlossaryBullet  = regexp.MustCompile(`^[-*+]\s+\*\*([A-Za-z][A-Za-z0-9_-]{2,64})\*\*\s*[:：-]`)
 	reGlossaryBacktik = regexp.MustCompile("^[-*+]\\s+`([A-Za-z][A-Za-z0-9_-]{2,64})`\\s*[:：-]")
@@ -72,7 +73,9 @@ func parseTOC(lines []string) []HeadingNode {
 		return nil
 	}
 
-	// 第 1 遍扫描：围栏状态机跳过代码块，识别 ATX 与 Setext 标题
+	fmEnd := frontmatterEndLine(lines)
+
+	// 第 1 遍扫描：围栏状态机跳过代码块（并跳过顶部 YAML Frontmatter），识别 ATX 与 Setext 标题
 	var headings []rawHeading
 	hasATX := false
 	inFence := false
@@ -81,8 +84,8 @@ func parseTOC(lines []string) []HeadingNode {
 
 	// 预先标记每行是否位于围栏代码块内部
 	isFencedLine := make([]bool, len(lines))
-	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
+	for i := fmEnd; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
 		if !inFence {
 			if fc, fl, ok := parseFenceOpen(trimmed); ok {
 				inFence = true
@@ -102,7 +105,7 @@ func parseTOC(lines []string) []HeadingNode {
 		}
 	}
 
-	for i := 0; i < len(lines); i++ {
+	for i := fmEnd; i < len(lines); i++ {
 		if isFencedLine[i] {
 			continue
 		}
@@ -143,11 +146,11 @@ func parseTOC(lines []string) []HeadingNode {
 		for _, h := range headings {
 			existingLines[h.startLine] = true
 		}
-		for i, line := range lines {
+		for i := fmEnd; i < len(lines); i++ {
 			if isFencedLine[i] || existingLines[i+1] {
 				continue
 			}
-			trimmed := strings.TrimSpace(line)
+			trimmed := strings.TrimSpace(lines[i])
 			if trimmed == "" || len([]rune(trimmed)) > 80 {
 				continue
 			}
@@ -156,7 +159,7 @@ func parseTOC(lines []string) []HeadingNode {
 				continue
 			}
 			if reNumberedHeading.MatchString(trimmed) {
-				prevBlank := i == 0 || strings.TrimSpace(lines[i-1]) == ""
+				prevBlank := i == fmEnd || strings.TrimSpace(lines[i-1]) == ""
 				if prevBlank {
 					headings = append(headings, rawHeading{
 						title:     trimmed,
@@ -170,9 +173,9 @@ func parseTOC(lines []string) []HeadingNode {
 		sortRawHeadings(headings)
 	}
 
-	// 若完全没有标题，整篇按空行边界切分为确定性虚拟分块 sec-chunk-N
+	// 若完全没有标题，正文（跳过 frontmatter 后）按空行边界切分为确定性虚拟分块 sec-chunk-N
 	if len(headings) == 0 {
-		return chunkLineRange(lines, 1, len(lines), 1)
+		return chunkLineRange(lines, fmEnd+1, len(lines), 1)
 	}
 
 	// 构建有界章节，并对 > 250 行的超大节按空行边界继续拆分为 sec-chunk-N
@@ -180,12 +183,13 @@ func parseTOC(lines []string) []HeadingNode {
 	secIdx := 0
 	chunkIdx := 0
 
-	// 若首个标题前有较长前置导言 (> 30 行)，为其保留一个导言块
-	if headings[0].startLine > 1 {
+	// 若首个标题前有较长前置导言 (> 30 行)，为其保留一个导言块（不含顶部 YAML Frontmatter）
+	if headings[0].startLine > fmEnd+1 {
+		introStart := fmEnd + 1
 		introEnd := headings[0].startLine - 1
-		introText := strings.TrimSpace(strings.Join(lines[:introEnd], "\n"))
-		if introText != "" && introEnd > 30 {
-			chunks := chunkLineRange(lines, 1, introEnd, chunkIdx+1)
+		introText := strings.TrimSpace(strings.Join(lines[fmEnd:introEnd], "\n"))
+		if introText != "" && (introEnd-introStart+1) > 30 {
+			chunks := chunkLineRange(lines, introStart, introEnd, chunkIdx+1)
 			chunkIdx += len(chunks)
 			toc = append(toc, chunks...)
 		}
@@ -422,6 +426,7 @@ func BuildFallbackSummary(markdown string, toc []HeadingNode, maxRunes int) stri
 
 	var paras []string
 	lines := strings.Split(strings.ReplaceAll(markdown, "\r\n", "\n"), "\n")
+	fmEnd := frontmatterEndLine(lines)
 	inFence := false
 	var curPara []string
 	flushPara := func() {
@@ -433,7 +438,7 @@ func BuildFallbackSummary(markdown string, toc []HeadingNode, maxRunes int) stri
 			curPara = nil
 		}
 	}
-	for _, ln := range lines {
+	for _, ln := range lines[fmEnd:] {
 		tr := strings.TrimSpace(ln)
 		if strings.HasPrefix(tr, "```") || strings.HasPrefix(tr, "~~~") {
 			inFence = !inFence
@@ -493,6 +498,32 @@ func BuildFallbackSummary(markdown string, toc []HeadingNode, maxRunes int) stri
 		return string(runes[:maxRunes])
 	}
 	return res
+}
+
+func frontmatterEndLine(lines []string) int {
+	if len(lines) < 3 {
+		return 0
+	}
+	first := strings.TrimSpace(strings.TrimPrefix(lines[0], "\ufeff"))
+	if first != "---" {
+		return 0
+	}
+	endIdx := -1
+	hasYAMLKey := false
+	for i := 1; i < len(lines); i++ {
+		tr := strings.TrimSpace(lines[i])
+		if tr == "---" || tr == "..." {
+			endIdx = i
+			break
+		}
+		if reYAMLKeyLine.MatchString(tr) {
+			hasYAMLKey = true
+		}
+	}
+	if endIdx <= 1 || !hasYAMLKey {
+		return 0
+	}
+	return endIdx + 1
 }
 
 func minInt(a, b int) int {
