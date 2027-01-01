@@ -173,6 +173,7 @@ export type TaskStreamEventType =
   | 'tool'
   | 'delta'
   | 'slot_done'
+  | 'slot_failed'
   | 'usage'
   | 'succeeded'
   | 'failed'

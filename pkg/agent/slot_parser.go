@@ -55,8 +55,8 @@ func ParseSlotBatchOutput(rawText string, allowedSlots map[string]SlotPromptSpec
 		seenSlotIDs[slotID] = true
 
 		spec, ok := allowedSlots[slotID]
-		if !ok || spec.Ownership == "locked" {
-			// 未知槽位与 locked 槽位一律禁止覆盖既有正文
+		if !ok || IsLockedSlotProtected(spec) {
+			// 未知槽位与受保护的 locked 槽位一律禁止覆盖既有正文
 			return nil
 		}
 		md := stripDuplicateLeadingHeading(payload.Markdown, spec.Title)

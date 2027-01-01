@@ -1092,3 +1092,55 @@ func TestServeClient_CreateSessionOmitsModelWhenEmptyAndPreservesSlashModel(t *t
 		t.Fatalf("含前导斜杠模型应拆分为 providerID=vllm_local id=/model: %s", seenBodies[1])
 	}
 }
+
+func TestServeClient_AllowInitialLockedSeedOnlyWhenEmpty(t *testing.T) {
+	srv, fake := newFakeOpenCodeServer(t, "secret-pass")
+	defer srv.Close()
+
+	var prompted []string
+	var mu sync.Mutex
+	fake.onPrompt = func(sid, promptMsgID, text string, emit func(string, map[string]any)) {
+		mu.Lock()
+		prompted = append(prompted, text)
+		mu.Unlock()
+		switch {
+		case strings.Contains(text, "slot_seed_empty"):
+			fake.appendAssistantMessage(sid, promptMsgID, `{"slots":{"slot_seed_empty":{"markdown":"首次种子内容"}}}`)
+		default:
+			fake.appendAssistantMessage(sid, promptMsgID, `{"slots":{"slot_unexpected":{"markdown":"不应出现"}}}`)
+		}
+		emit("session.execution.succeeded", map[string]any{"sessionID": sid})
+	}
+
+	client := opencode.NewServeClient(opencode.ClientConfig{
+		BaseURL:     srv.URL,
+		Password:    "secret-pass",
+		InstanceGen: 9,
+	})
+	defer client.Close()
+
+	res, err := client.RunDocument(context.Background(), agent.DocGenRequest{
+		RunAttemptID: "attempt-seed",
+		WorkDir:      "/tmp/repo-seed",
+		Model:        agent.ModelRef{ProviderID: "archdoc_ep", ModelID: "model-a"},
+		DocTypeSlug:  "data-and-contract",
+		DocTypeName:  "数据模型与接口契约",
+		BatchSize:    1,
+		Slots: []agent.SlotPromptSpec{
+			{SlotID: "slot_seed_empty", Title: "1. 首次种子锁定槽位", Ownership: "locked", AllowInitialLockedSeed: true, ExistingMarkdown: ""},
+			{SlotID: "slot_locked_default", Title: "2. 默认锁定槽位", Ownership: "locked", AllowInitialLockedSeed: false, ExistingMarkdown: ""},
+			{SlotID: "slot_locked_with_prior", Title: "3. 已有正文锁定槽位", Ownership: "locked", AllowInitialLockedSeed: true, ExistingMarkdown: "人工内容"},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("RunDocument 失败: %v", err)
+	}
+	if len(res.Slots) != 1 || res.Slots["slot_seed_empty"].Markdown != "首次种子内容" {
+		t.Fatalf("仅允许下发 AllowInitialLockedSeed=true 且无既有正文的 locked 槽位，实际: %+v", res.Slots)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(prompted) != 1 || !strings.Contains(prompted[0], "默认人工锁定槽位的首次草稿生成") {
+		t.Fatalf("期望仅发送 1 次 prompt 且包含首次草稿生成说明，实际 count=%d text=%v", len(prompted), prompted)
+	}
+}

@@ -581,6 +581,29 @@ body {
   border-radius: var(--radius-md);
 }
 
+.code-archdoc-slot-error {
+  margin-top: 0.3rem;
+  padding: 0.35rem 0.5rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-danger-border);
+  background: var(--color-danger-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+
+.code-archdoc-slot-error-reason {
+  color: var(--color-danger);
+  word-break: break-word;
+}
+
+.code-archdoc-slot-error-tip {
+  color: var(--color-text-secondary);
+  word-break: break-word;
+}
+
 /* ── 批量生成与模块治理弹窗样式 (ADR-04 M8~M10) ── */
 .code-archdoc-batch-panel {
   display: flex;

@@ -14,7 +14,7 @@ import (
 type TaskEventVO struct {
 	TaskID         uint      `json:"task_id"`
 	Seq            int64     `json:"seq,omitempty"` // 单任务内单调递增序号，供前端 SSE 去重与断线重连合并
-	Type           string    `json:"type"`          // step | tool | delta | slot_done | usage | succeeded | failed | interrupted
+	Type           string    `json:"type"`          // step | tool | delta | slot_done | slot_failed | usage | succeeded | failed | interrupted
 	SlotID         string    `json:"slot_id,omitempty"`
 	ToolName       string    `json:"tool_name,omitempty"`
 	Summary        string    `json:"summary,omitempty"`

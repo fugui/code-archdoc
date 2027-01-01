@@ -35,7 +35,7 @@ func TestParseSlotBatchOutputStrictDuplicateKeyRejection(t *testing.T) {
 		t.Fatalf("顶层重复 slot_id 必须返回 ErrDuplicateSlotID，实际: %v", err)
 	}
 
-	// 4. 忽略未知槽位与 locked 槽位（严禁覆盖锁定正文）
+	// 4. 忽略未知槽位与默认 locked 槽位（严禁覆盖锁定正文）
 	lockedAndUnknown := `{"slots": {"s1": {"markdown": "正常正文"}, "s2": {"markdown": "企图篡改锁定槽位"}, "unknown_x": {"markdown": "未知槽位"}}}`
 	parsedFiltered, err := agent.ParseSlotBatchOutput(lockedAndUnknown, allowed)
 	if err != nil {
@@ -43,6 +43,30 @@ func TestParseSlotBatchOutputStrictDuplicateKeyRejection(t *testing.T) {
 	}
 	if len(parsedFiltered) != 1 || parsedFiltered["s1"].Markdown != "正常正文" {
 		t.Fatalf("未知槽位与 locked 槽位必须被忽略，实际: %+v", parsedFiltered)
+	}
+
+	// 5. 显式开启 AllowInitialLockedSeed 且无既有正文时允许解析 locked 槽位初始草稿
+	seedAllowed := map[string]agent.SlotPromptSpec{
+		"s2": {SlotID: "s2", Title: "2. 核心约束", Ownership: "locked", AllowInitialLockedSeed: true, ExistingMarkdown: ""},
+	}
+	parsedSeed, err := agent.ParseSlotBatchOutput(`{"slots": {"s2": {"markdown": "初始约束草稿内容"}}}`, seedAllowed)
+	if err != nil {
+		t.Fatalf("首次种子生成 locked 槽位不应报错: %v", err)
+	}
+	if len(parsedSeed) != 1 || parsedSeed["s2"].Markdown != "初始约束草稿内容" {
+		t.Fatalf("AllowInitialLockedSeed=true 且无既有正文时应允许解析 locked 槽位，实际: %+v", parsedSeed)
+	}
+
+	// 6. 即使开启 AllowInitialLockedSeed，只要存在非空既有正文仍严格拒绝覆盖
+	seedWithPrior := map[string]agent.SlotPromptSpec{
+		"s2": {SlotID: "s2", Title: "2. 核心约束", Ownership: "locked", AllowInitialLockedSeed: true, ExistingMarkdown: "人工已维护正文"},
+	}
+	parsedBlocked, err := agent.ParseSlotBatchOutput(`{"slots": {"s2": {"markdown": "企图覆盖人工正文"}}}`, seedWithPrior)
+	if err != nil {
+		t.Fatalf("拒绝覆盖既有 locked 正文不应报错: %v", err)
+	}
+	if len(parsedBlocked) != 0 {
+		t.Fatalf("存在既有正文时即使 AllowInitialLockedSeed=true 也必须拒绝覆盖 locked 槽位，实际: %+v", parsedBlocked)
 	}
 }
 

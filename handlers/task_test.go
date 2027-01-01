@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1439,5 +1440,163 @@ func TestTaskEventsSSEStreamAndRBAC(t *testing.T) {
 	sseBody := recSSE.Body.String()
 	if !strings.Contains(sseBody, "event: snapshot") || !strings.Contains(sseBody, "event: succeeded") {
 		t.Fatalf("终态任务事件流应包含 snapshot 与 succeeded，实际:\n%s", sseBody)
+	}
+}
+
+// TestTaskEventsSSEStaysOpenDuringSlotRetry 验证主任务为 ready 但存在活跃重试槽位时 SSE 不提前关闭，结束后推送最新 snapshot 再关闭流。
+func TestTaskEventsSSEStaysOpenDuringSlotRetry(t *testing.T) {
+	env := setupM2TestEnv(t, 2)
+	configureMockLLMInDB(t, env, "http://127.0.0.1:0/v1")
+
+	retryStarted := make(chan struct{})
+	releaseRetry := make(chan struct{})
+	var mu sync.Mutex
+	isRetry := false
+	env.agentRunner.mu.Lock()
+	env.agentRunner.runDocFn = func(_ context.Context, req agent.DocGenRequest, onEvent agent.EventHandler) (*agent.DocGenResult, error) {
+		mu.Lock()
+		curRetry := isRetry
+		mu.Unlock()
+		if curRetry {
+			close(retryStarted)
+			<-releaseRetry
+			if onEvent != nil {
+				onEvent(agent.AgentEvent{Type: "tool", ToolName: "read", Summary: "重试读取源码"})
+			}
+			slots := map[string]agent.SlotOutput{}
+			for _, sl := range req.Slots {
+				slots[sl.SlotID] = agent.SlotOutput{
+					SlotID:   sl.SlotID,
+					Markdown: "重试生成后的完整章节正文内容，满足最小字符校验要求。",
+				}
+			}
+			return &agent.DocGenResult{SessionID: "ses-sse-retry", InstanceGen: 1, Slots: slots}, nil
+		}
+		slots := map[string]agent.SlotOutput{}
+		for i, sl := range req.Slots {
+			// 故意漏掉最后一个槽位，制造 ready 任务下存在 failed 槽位
+			if i == len(req.Slots)-1 {
+				continue
+			}
+			out := agent.SlotOutput{
+				SlotID:   sl.SlotID,
+				Markdown: "初次生成章节正文内容，满足最小字符校验要求。",
+			}
+			slots[sl.SlotID] = out
+			if req.OnSlotCompleted != nil {
+				_ = req.OnSlotCompleted(out)
+			}
+		}
+		return &agent.DocGenResult{SessionID: "ses-sse-init", InstanceGen: 1, Slots: slots}, nil
+	}
+	env.agentRunner.mu.Unlock()
+
+	body, _ := json.Marshal(map[string]any{
+		"repo_id":   env.repo.ID,
+		"doc_types": []string{"code-walkthrough"},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/tasks/generate", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+env.ownerTok)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	env.router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("提交任务失败: %d %s", rec.Code, rec.Body.String())
+	}
+	var created services.GenTaskDetailVO
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+	env.genSvc.WaitAll()
+
+	detail, err := env.genSvc.GetTaskDetail(context.Background(), created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.Status != models.TaskStatusReady {
+		t.Fatalf("期望主任务为 ready，实际 %s", detail.Status)
+	}
+	var failedSlotID uint
+	for _, sl := range detail.SlotTasks {
+		if sl.Status == models.SlotTaskFailed {
+			failedSlotID = sl.ID
+			break
+		}
+	}
+	if failedSlotID == 0 {
+		t.Fatalf("未找到失败槽位: %+v", detail.SlotTasks)
+	}
+
+	mu.Lock()
+	isRetry = true
+	mu.Unlock()
+
+	reqRetry := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/tasks/%d/slots/%d/retry", created.ID, failedSlotID), nil)
+	reqRetry.Header.Set("Authorization", "Bearer "+env.ownerTok)
+	recRetry := httptest.NewRecorder()
+	env.router.ServeHTTP(recRetry, reqRetry)
+	if recRetry.Code != http.StatusAccepted {
+		t.Fatalf("触发单槽位重试失败: %d %s", recRetry.Code, recRetry.Body.String())
+	}
+
+	select {
+	case <-retryStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待重试执行开始超时")
+	}
+
+	srv := httptest.NewServer(env.router)
+	defer srv.Close()
+
+	sseCtx, sseCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer sseCancel()
+	sseReq, err := http.NewRequestWithContext(sseCtx, http.MethodGet, fmt.Sprintf("%s/api/tasks/%d/events", srv.URL, created.ID), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sseReq.Header.Set("Authorization", "Bearer "+env.ownerTok)
+
+	sseDone := make(chan string, 1)
+	sseErr := make(chan error, 1)
+	go func() {
+		resp, err := http.DefaultClient.Do(sseReq)
+		if err != nil {
+			sseErr <- err
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		raw, rErr := io.ReadAll(resp.Body)
+		if rErr != nil {
+			sseErr <- rErr
+			return
+		}
+		sseDone <- string(raw)
+	}()
+
+	// 确认 SSE 在重试未结束前不会提前关闭
+	select {
+	case early := <-sseDone:
+		t.Fatalf("存在活跃重试槽位时 SSE 不应提前结束，实际内容:\n%s", early)
+	case err := <-sseErr:
+		t.Fatalf("SSE 请求异常: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	close(releaseRetry)
+	env.genSvc.WaitAll()
+
+	select {
+	case err := <-sseErr:
+		t.Fatalf("SSE 读取失败: %v", err)
+	case streamOut := <-sseDone:
+		if strings.Count(streamOut, "event: snapshot") < 2 {
+			t.Fatalf("期望重试完成后再次推送最新 snapshot 再关闭流，实际:\n%s", streamOut)
+		}
+		if !strings.Contains(streamOut, "event: slot_done") {
+			t.Fatalf("期望包含 retry slot_done 事件，实际:\n%s", streamOut)
+		}
+		if !strings.Contains(streamOut, "event: tool") {
+			t.Fatalf("期望包含重试期间的 tool 事件，实际:\n%s", streamOut)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待重试完成后 SSE 流正常关闭超时")
 	}
 }

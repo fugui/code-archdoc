@@ -512,12 +512,12 @@ func (c *ServeClient) runSlotBatches(
 		batchSize = 2
 	}
 
-	// 过滤掉 locked 槽位（绝不下发修改锁定章节）
+	// 过滤掉受保护的 locked 槽位（绝不下发修改既有锁定章节；仅显式允许且无既有正文时放行首次种子生成）
 	activeSlots := make([]agent.SlotPromptSpec, 0, len(slots))
 	allowedMap := make(map[string]agent.SlotPromptSpec, len(slots))
 	for _, sl := range slots {
 		allowedMap[sl.SlotID] = sl
-		if sl.Ownership == "locked" {
+		if agent.IsLockedSlotProtected(sl) {
 			continue
 		}
 		activeSlots = append(activeSlots, sl)
@@ -1157,6 +1157,9 @@ func buildSlotBatchPrompt(
 		if sl.Ownership == "hybrid" && strings.TrimSpace(sl.ExistingMarkdown) != "" {
 			sb.WriteString("- 既有人工内容参考（请融合保留有效业务背景，不得编造源码事实）:\n")
 			sb.WriteString(strings.TrimSpace(sl.ExistingMarkdown) + "\n")
+		}
+		if sl.Ownership == "locked" && sl.AllowInitialLockedSeed {
+			sb.WriteString("- 说明: 该槽位为默认人工锁定槽位的首次草稿生成，请基于真实源码与现有文档提炼初始内容；后续重生成将保留人工修改不被覆盖。\n")
 		}
 		sb.WriteString("\n")
 	}

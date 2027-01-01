@@ -501,6 +501,9 @@ func (h *AppHandlers) StreamTaskEvents(c *gin.Context) {
 		return
 	}
 
+	history, ch, unsub := h.genSvc.EventHub().Subscribe(taskID)
+	defer unsub()
+
 	detail, err := h.genSvc.GetTaskDetail(c.Request.Context(), taskID)
 	if err != nil {
 		WriteError(c, http.StatusInternalServerError, ErrCodeInternalError, "查询任务详情失败", nil)
@@ -533,17 +536,14 @@ func (h *AppHandlers) StreamTaskEvents(c *gin.Context) {
 		return
 	}
 
-	history, ch, unsub := h.genSvc.EventHub().Subscribe(taskID)
-	defer unsub()
-
 	for _, ev := range history {
 		if !sendSSE(ev.Type, ev) {
 			return
 		}
 	}
 
-	// 若任务已终态则回放完历史事件后直接结束 SSE 流
-	if detail.Status == models.TaskStatusReady || detail.Status == models.TaskStatusFailed || detail.Status == models.TaskStatusCanceled {
+	// 若任务已终态且无活跃重试槽位，则回放完历史事件后直接结束 SSE 流
+	if isTaskTerminalStatus(detail.Status) && !hasActiveSlotTask(detail) {
 		return
 	}
 
@@ -571,6 +571,31 @@ func (h *AppHandlers) StreamTaskEvents(c *gin.Context) {
 			if ev.Type == "succeeded" || ev.Type == "failed" || ev.Type == "interrupted" {
 				return
 			}
+			if ev.Type == "slot_done" || ev.Type == "slot_failed" {
+				if latest, lErr := h.genSvc.GetTaskDetail(c.Request.Context(), taskID); lErr == nil && latest != nil {
+					if isTaskTerminalStatus(latest.Status) && !hasActiveSlotTask(latest) {
+						_ = sendSSE("snapshot", latest)
+						return
+					}
+				}
+			}
 		}
 	}
+}
+
+func isTaskTerminalStatus(status string) bool {
+	return status == models.TaskStatusReady || status == models.TaskStatusFailed || status == models.TaskStatusCanceled
+}
+
+func hasActiveSlotTask(detail *services.GenTaskDetailVO) bool {
+	if detail == nil {
+		return false
+	}
+	for i := range detail.SlotTasks {
+		st := detail.SlotTasks[i].Status
+		if st == models.SlotTaskPending || st == models.SlotTaskRunning {
+			return true
+		}
+	}
+	return false
 }

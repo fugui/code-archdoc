@@ -1,4 +1,4 @@
-import type { ApiErrorBody, VerifierReport } from '../types';
+import type { ApiErrorBody, GenSlotTaskVO, VerifierReport } from '../types';
 
 export interface FormattedApiError {
   title: string;
@@ -317,5 +317,59 @@ export function formatTaskErrorCode(errorCode?: string, fallbackMessage?: string
   return {
     title: formatted.title,
     message: formatted.message,
+  };
+}
+
+export interface SlotFailureHint {
+  reason: string;
+  suggestion: string;
+}
+
+/**
+ * 将槽位失败信息归一化为清晰的「失败原因」与「处理建议」，兼容历史 error_message 为空的脏记录。
+ */
+export function formatSlotFailureHint(
+  slot: Pick<GenSlotTaskVO, 'slot_id' | 'status' | 'error_message'>,
+): SlotFailureHint {
+  const raw = (slot.error_message || '').trim();
+  if (!raw) {
+    return {
+      reason: '未记录具体错误详情（可能因模型未返回该槽位内容或触发锁定章节跳过规则）',
+      suggestion: '可点击右侧「重试槽位」查看上方实时执行流定位原因，或直接进入工作台手工补充该章节。',
+    };
+  }
+  if (raw.includes('人工锁定') || raw.includes('锁定状态')) {
+    return {
+      reason: raw,
+      suggestion: '请先进入工作台将该章节解锁为 auto / hybrid 后再重试，或直接在工作台手工编辑。',
+    };
+  }
+  if (raw.includes('超时') || /timeout/i.test(raw)) {
+    return {
+      reason: raw,
+      suggestion: '可点击「重试槽位」单独重跑；若持续超时，请切换响应更快的模型后点击「重新生成」。',
+    };
+  }
+  if (raw.includes('凭据') || raw.includes('Gate 4')) {
+    return {
+      reason: raw,
+      suggestion: '请先排查对应源码中是否存在疑似明文密钥或私钥，脱敏后再重试或进入工作台手工编写该章节。',
+    };
+  }
+  if (raw.includes('JSON') || raw.includes('未返回') || raw.includes('解析')) {
+    return {
+      reason: raw,
+      suggestion: '模型输出格式异常，可点击「重试槽位」单独重跑；若持续失败，请切换模型或进入工作台手工补充。',
+    };
+  }
+  if (raw.includes('未初始化') || raw.includes('不可用')) {
+    return {
+      reason: raw,
+      suggestion: '请检查宿主机 OpenCode 运行时状态，或联系管理员在运维页面排查服务连通性后再重试。',
+    };
+  }
+  return {
+    reason: raw,
+    suggestion: '可点击右侧「重试槽位」单独重跑并观察上方实时执行流，或进入工作台手工补充该章节。',
   };
 }

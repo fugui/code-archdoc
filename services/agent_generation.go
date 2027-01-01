@@ -424,15 +424,16 @@ func (o *GenerationOrchestrator) executeGenerateTaskWithAgentRunner(
 			} else {
 				totalActive++
 				promptSlots = append(promptSlots, agent.SlotPromptSpec{
-					SlotID:             sl.SlotID,
-					Title:              sl.Title,
-					Ownership:          effOwnership,
-					Required:           sl.Required,
-					MinChars:           sl.MinChars,
-					Instruction:        sl.EffectiveInstruction(),
-					AcceptanceCriteria: append([]string(nil), sl.AcceptanceCriteria...),
-					FocusGlobs:         append([]string(nil), sl.FocusGlobs...),
-					ExistingMarkdown:   prior.Markdown,
+					SlotID:                 sl.SlotID,
+					Title:                  sl.Title,
+					Ownership:              effOwnership,
+					Required:               sl.Required,
+					MinChars:               sl.MinChars,
+					Instruction:            sl.EffectiveInstruction(),
+					AcceptanceCriteria:     append([]string(nil), sl.AcceptanceCriteria...),
+					FocusGlobs:             append([]string(nil), sl.FocusGlobs...),
+					ExistingMarkdown:       prior.Markdown,
+					AllowInitialLockedSeed: effOwnership == models.OwnershipLocked,
 				})
 			}
 			slotTaskSlice = append(slotTaskSlice, st)
@@ -565,14 +566,26 @@ func (o *GenerationOrchestrator) executeGenerateTaskWithAgentRunner(
 				nowT := time.Now()
 				if statusStr == "canceled" {
 					st.Status = models.SlotTaskCanceled
+					if runErr != nil {
+						st.ErrorMessage = runErr.Error()
+					}
 				} else {
 					st.Status = models.SlotTaskFailed
-				}
-				if runErr != nil {
-					st.ErrorMessage = runErr.Error()
+					st.ErrorMessage = formatMissingSlotError(runErr, docRes, sl.SlotID)
 				}
 				st.FinishedAt = &nowT
 				_ = o.taskRepo.UpdateSlotTask(dbCtx, st)
+				if st.Status == models.SlotTaskFailed {
+					o.EventHub().Publish(TaskEventVO{
+						TaskID:         taskID,
+						Type:           "slot_failed",
+						SlotID:         sl.SlotID,
+						CompletedSlots: int(completedCount.Load()),
+						TotalSlots:     totalActive,
+						Summary:        "槽位生成失败：" + st.ErrorMessage,
+						Timestamp:      nowT,
+					})
+				}
 			}
 		}
 
@@ -933,6 +946,40 @@ func (o *GenerationOrchestrator) executeIncrementalRefreshWithAgentRunner(
 		runAttemptID, "incremental_refresh", modelRef.Label, usageSum, latencyMs, statusStr, errCode, operatorID,
 	)
 
+	// 标记未完成槽位状态（保留已完成槽位）
+	for _, sl := range promptSlots {
+		if docRes != nil {
+			if _, ok := docRes.Slots[sl.SlotID]; ok {
+				continue
+			}
+		}
+		if st := slotTaskByID[sl.SlotID]; st != nil && st.Status != models.SlotTaskCompleted {
+			nowT := time.Now()
+			if statusStr == "canceled" {
+				st.Status = models.SlotTaskCanceled
+				if runErr != nil {
+					st.ErrorMessage = runErr.Error()
+				}
+			} else {
+				st.Status = models.SlotTaskFailed
+				st.ErrorMessage = formatMissingSlotError(runErr, docRes, sl.SlotID)
+			}
+			st.FinishedAt = &nowT
+			_ = o.taskRepo.UpdateSlotTask(dbCtx, st)
+			if st.Status == models.SlotTaskFailed {
+				o.EventHub().Publish(TaskEventVO{
+					TaskID:         taskID,
+					Type:           "slot_failed",
+					SlotID:         sl.SlotID,
+					CompletedSlots: int(completedCount.Load()),
+					TotalSlots:     totalActive,
+					Summary:        "槽位增量刷新失败：" + st.ErrorMessage,
+					Timestamp:      nowT,
+				})
+			}
+		}
+	}
+
 	if runErr != nil && statusStr == "canceled" {
 		o.markTaskCanceled(dbCtx, taskID, models.TaskStatusGenerating)
 		o.EventHub().Publish(TaskEventVO{TaskID: taskID, Type: "interrupted", Summary: "增量刷新已中断", Timestamp: time.Now()})
@@ -1030,6 +1077,13 @@ func (o *GenerationOrchestrator) executeSingleSlotRetryWithAgentRunner(
 	slotTask.Status = models.SlotTaskRunning
 	slotTask.StartedAt = &startAt
 	_ = o.taskRepo.UpdateSlotTask(dbCtx, slotTask)
+	o.EventHub().Publish(TaskEventVO{
+		TaskID:    task.ID,
+		Type:      "step",
+		SlotID:    slotTask.SlotID,
+		Summary:   "正在同步代码仓并准备单槽位只读工作区...",
+		Timestamp: startAt,
+	})
 
 	repoRoot, viewDir, commitSHA, rm, cleanupView, prepErr := o.prepareAgentWorkspace(ctx, dbCtx, repo, task.Subdirectory, task.RefName)
 	if cleanupView != nil {
@@ -1108,6 +1162,16 @@ func (o *GenerationOrchestrator) executeSingleSlotRetryWithAgentRunner(
 		}
 	}
 
+	effOwnership := targetSlot.Ownership
+	priorMD := strings.TrimSpace(plan.priorSections[targetSlot.SlotID].Markdown)
+	if priorOwn := strings.TrimSpace(plan.priorSections[targetSlot.SlotID].Ownership); priorOwn != "" {
+		effOwnership = priorOwn
+	}
+	if effOwnership == models.OwnershipLocked && priorMD != "" {
+		o.failRetrySlot(dbCtx, slotTask, "该章节已处于人工锁定状态且存在既有正文，禁止 AI 自动覆盖；如需重新生成，请先在工作台将该章节解锁为 auto/hybrid，或直接手工编辑")
+		return
+	}
+
 	releaseOCSlot, semErr := o.acquireOpenCodeSlot(ctx)
 	if semErr != nil {
 		o.failRetrySlot(dbCtx, slotTask, "重试已取消")
@@ -1120,6 +1184,13 @@ func (o *GenerationOrchestrator) executeSingleSlotRetryWithAgentRunner(
 	idleTimeout := time.Duration(config.AppConfig.OpenCode.EffectiveIdleTimeoutSeconds()) * time.Second
 
 	retryRefDir, retryRefCtx := o.prepareAgentRefDocs(refSnaps)
+	o.EventHub().Publish(TaskEventVO{
+		TaskID:    task.ID,
+		Type:      "step",
+		SlotID:    targetSlot.SlotID,
+		Summary:   fmt.Sprintf("工作区就绪，开始重试生成章节 %s", targetSlot.Title),
+		Timestamp: time.Now(),
+	})
 	res, runErr := o.agentRunner.RunDocument(ctx, agent.DocGenRequest{
 		RunAttemptID:         runAttemptID,
 		WorkDir:              viewDir,
@@ -1133,27 +1204,31 @@ func (o *GenerationOrchestrator) executeSingleSlotRetryWithAgentRunner(
 		ModuleDigestsContext: moduleDigestsCtx,
 		ReviewGuidance:       flattenReviewGuidance(plan.reviewGuidance),
 		Slots: []agent.SlotPromptSpec{{
-			SlotID:             targetSlot.SlotID,
-			Title:              targetSlot.Title,
-			Ownership:          targetSlot.Ownership,
-			Required:           targetSlot.Required,
-			MinChars:           targetSlot.MinChars,
-			Instruction:        targetSlot.EffectiveInstruction(),
-			AcceptanceCriteria: append([]string(nil), targetSlot.AcceptanceCriteria...),
-			FocusGlobs:         append([]string(nil), targetSlot.FocusGlobs...),
-			ExistingMarkdown:   plan.priorSections[targetSlot.SlotID].Markdown,
+			SlotID:                 targetSlot.SlotID,
+			Title:                  targetSlot.Title,
+			Ownership:              effOwnership,
+			Required:               targetSlot.Required,
+			MinChars:               targetSlot.MinChars,
+			Instruction:            targetSlot.EffectiveInstruction(),
+			AcceptanceCriteria:     append([]string(nil), targetSlot.AcceptanceCriteria...),
+			FocusGlobs:             append([]string(nil), targetSlot.FocusGlobs...),
+			ExistingMarkdown:       priorMD,
+			AllowInitialLockedSeed: effOwnership == models.OwnershipLocked && priorMD == "",
 		}},
 		BatchSize:   1,
 		TaskTimeout: taskTimeout,
 		IdleTimeout: idleTimeout,
 	}, func(ev agent.AgentEvent) {
+		if ev.SlotID == "" {
+			ev.SlotID = targetSlot.SlotID
+		}
 		o.EventHub().PublishFromAgentEvent(task.ID, 0, 1, ev)
 	})
 
 	if runErr != nil || res == nil {
 		msg := "单槽位重试失败"
 		if runErr != nil {
-			msg = runErr.Error()
+			msg = formatMissingSlotError(runErr, res, targetSlot.SlotID)
 		}
 		o.failRetrySlot(dbCtx, slotTask, msg)
 		return
@@ -1161,7 +1236,7 @@ func (o *GenerationOrchestrator) executeSingleSlotRetryWithAgentRunner(
 
 	out, ok := res.Slots[targetSlot.SlotID]
 	if !ok {
-		o.failRetrySlot(dbCtx, slotTask, "OpenCode 未返回目标槽位输出")
+		o.failRetrySlot(dbCtx, slotTask, formatMissingSlotError(nil, res, targetSlot.SlotID))
 		return
 	}
 
@@ -1171,7 +1246,6 @@ func (o *GenerationOrchestrator) executeSingleSlotRetryWithAgentRunner(
 	slotTask.OutputMarkdown = out.Markdown
 	slotTask.CitedAnchorsJSON = datatypes.JSON(anchorsJSON)
 	slotTask.ErrorMessage = ""
-	slotTask.AttemptCount++
 	slotTask.FinishedAt = &finT
 	_ = o.taskRepo.UpdateSlotTask(dbCtx, slotTask)
 
@@ -1197,14 +1271,54 @@ func (o *GenerationOrchestrator) executeSingleSlotRetryWithAgentRunner(
 			}
 		}
 	}
+	o.EventHub().Publish(TaskEventVO{
+		TaskID:         task.ID,
+		Type:           "slot_done",
+		SlotID:         targetSlot.SlotID,
+		CompletedSlots: 1,
+		TotalSlots:     1,
+		Summary:        fmt.Sprintf("重试成功：章节 %s 已生成并校验落盘", targetSlot.Title),
+		Timestamp:      time.Now(),
+	})
 	if task.Status == models.TaskStatusFailed {
+		doneAt := time.Now()
 		_ = o.taskRepo.RecoverFailedTaskToReady(dbCtx, task.ID, map[string]any{
 			"progress_percent": 100,
 			"error_code":       "",
 			"error_message":    "",
-			"finished_at":      time.Now(),
+			"finished_at":      doneAt,
+		})
+		o.EventHub().Publish(TaskEventVO{
+			TaskID:    task.ID,
+			Type:      "succeeded",
+			SlotID:    targetSlot.SlotID,
+			Summary:   "单槽位重试完成，任务已恢复为就绪",
+			Timestamp: doneAt,
 		})
 	}
+}
+
+func formatMissingSlotError(runErr error, docRes *agent.DocGenResult, slotID string) string {
+	if runErr != nil {
+		switch {
+		case errors.Is(runErr, agent.ErrTaskTimeout):
+			return "单次任务执行超时（达到时长硬上限）：" + runErr.Error()
+		case errors.Is(runErr, agent.ErrIdleTimeout):
+			return "模型长时间无响应（看门狗超时）：" + runErr.Error()
+		case errors.Is(runErr, agent.ErrSecretBlocked):
+			return "输出命中安全凭据保护门禁（Gate 4）被阻断：" + runErr.Error()
+		case errors.Is(runErr, agent.ErrDuplicateSlotID):
+			return "模型返回的 JSON 存在重复槽位键，解析被拒绝：" + runErr.Error()
+		case errors.Is(runErr, agent.ErrRunnerUnavailable):
+			return "OpenCode 运行时不可用：" + runErr.Error()
+		default:
+			return runErr.Error()
+		}
+	}
+	if docRes != nil && strings.TrimSpace(docRes.StopReason) != "" {
+		return strings.TrimSpace(docRes.StopReason)
+	}
+	return fmt.Sprintf("模型未返回槽位「%s」的有效 JSON 章节输出；可点击「重试槽位」单独重跑，若持续失败请切换模型或进入工作台手工补充", slotID)
 }
 
 func (o *GenerationOrchestrator) persistAgentGeneratedDocument(

@@ -1140,3 +1140,307 @@ func TestADR15_IncrementalRefreshAllSlotsEmptyFails(t *testing.T) {
 		t.Fatalf("增量刷新返回空槽位且无错误时必须收敛为 failed/ALL_SLOTS_FAILED，实际 status=%s code=%s", gotDetail.Status, gotDetail.ErrorCode)
 	}
 }
+
+func TestADR15_DataAndContractInitialLockedSeedAndSecondRunSkipped(t *testing.T) {
+	db := testdb.SetupIsolatedDB(t, config.ModuleKey)
+	if err := models.SetupTestDB(t, db); err != nil {
+		t.Fatal(err)
+	}
+	admin := commonModels.User{Username: "dac_admin", Name: "管理员", IsAdmin: true}
+	if err := db.Create(&admin).Error; err != nil {
+		t.Fatal(err)
+	}
+	repoDir, sha := createTempGitRepoWithModules(t)
+	repo := commonModels.Repository{Name: "dac-repo", URL: "file://" + repoDir, Branch: "master", IsActive: true}
+	if err := db.Create(&repo).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	masterStore := models.NewSharedMasterStore(db)
+	docTypeStore := models.NewDocTypeStore(db)
+	docStore := models.NewDocumentStore(db)
+	snapStore := models.NewSnapshotStore(db)
+	taskStore := models.NewTaskStore(db)
+	govStore := models.NewGovernanceStore(db)
+	_ = govStore.CreateLLMConfig(context.Background(), &models.LLMConfig{
+		Name: "m1", BaseURL: "http://127.0.0.1:18080/v1", ModelName: "qwen3", IsActive: true, IsDefault: true,
+	})
+
+	registry, err := doctype.NewRegistry(filepath.Join(t.TempDir(), "dt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	docTypeSvc := NewDocTypeService(registry, docTypeStore)
+	if _, err := docTypeSvc.SeedAndSyncAll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	snapSvc := NewSnapshotService(snapStore, stubGitSyncer{repoPath: repoDir, commitSHA: sha}, filepath.Join(t.TempDir(), "sb"), 1024*1024)
+
+	var mu sync.Mutex
+	var firstRunSeedFlag bool
+	var secondRunSawLocked bool
+	runNo := 0
+	runner := &fakeAgentRunner{
+		health: agent.HealthStatus{Available: true, Version: "2.6.7", InstanceGen: 1},
+		runDocFn: func(_ context.Context, req agent.DocGenRequest, _ agent.EventHandler) (*agent.DocGenResult, error) {
+			mu.Lock()
+			runNo++
+			cur := runNo
+			mu.Unlock()
+			slots := make(map[string]agent.SlotOutput, len(req.Slots))
+			for _, sl := range req.Slots {
+				if sl.SlotID == "contract_invariants" {
+					mu.Lock()
+					if cur == 1 {
+						firstRunSeedFlag = sl.AllowInitialLockedSeed
+					} else {
+						secondRunSawLocked = true
+					}
+					mu.Unlock()
+				}
+				out := agent.SlotOutput{
+					SlotID:   sl.SlotID,
+					Markdown: "章节初始生成内容，确保长度满足校验阈值：" + sl.SlotID + "。",
+				}
+				slots[sl.SlotID] = out
+				if req.OnSlotCompleted != nil {
+					_ = req.OnSlotCompleted(out)
+				}
+			}
+			return &agent.DocGenResult{SessionID: "ses-dac", InstanceGen: 1, Slots: slots}, nil
+		},
+	}
+
+	genSvc := NewGenerationOrchestrator(masterStore, docTypeStore, docTypeSvc, snapSvc, taskStore, docStore, govStore, 4).
+		WithGovernance(NewActiveLeaseManager(), nil).
+		WithAgentRunner(runner, 2)
+
+	// 1. 首次生成：contract_invariants 必须携带 AllowInitialLockedSeed=true 并成功落盘
+	submit1, err := genSvc.SubmitGenerateTask(context.Background(), GenerateTaskRequest{
+		RepoID:       repo.ID,
+		Subdirectory: "modules/order",
+		RefName:      "master",
+		DocTypes:     []string{"data-and-contract"},
+		Mode:         "generate",
+	}, admin.ID)
+	if err != nil {
+		t.Fatalf("首次提交失败: %v", err)
+	}
+	genSvc.WaitAll()
+	detail1, err := genSvc.GetTaskDetail(context.Background(), submit1.ID)
+	if err != nil || detail1.Status != models.TaskStatusReady {
+		t.Fatalf("首次生成期望 ready，got=%+v err=%v", detail1, err)
+	}
+	if !firstRunSeedFlag {
+		t.Fatal("首次生成时必须为无既有正文的 contract_invariants 设置 AllowInitialLockedSeed=true")
+	}
+	var lockedSlot1 *GenSlotTaskVO
+	for i := range detail1.SlotTasks {
+		if detail1.SlotTasks[i].SlotID == "contract_invariants" {
+			lockedSlot1 = &detail1.SlotTasks[i]
+		}
+	}
+	if lockedSlot1 == nil || lockedSlot1.Status != models.SlotTaskCompleted {
+		t.Fatalf("首次生成 contract_invariants 应 completed，实际: %+v", lockedSlot1)
+	}
+
+	// 2. 二次重新生成：contract_invariants 已有非空正文，应标记 skipped_locked 且内容字节级不变
+	submit2, err := genSvc.SubmitGenerateTask(context.Background(), GenerateTaskRequest{
+		RepoID:       repo.ID,
+		Subdirectory: "modules/order",
+		RefName:      "master",
+		DocTypes:     []string{"data-and-contract"},
+		Mode:         "regenerate",
+	}, admin.ID)
+	if err != nil {
+		t.Fatalf("二次提交失败: %v", err)
+	}
+	genSvc.WaitAll()
+	detail2, err := genSvc.GetTaskDetail(context.Background(), submit2.ID)
+	if err != nil || detail2.Status != models.TaskStatusReady {
+		t.Fatalf("二次生成期望 ready，got=%+v err=%v", detail2, err)
+	}
+	if secondRunSawLocked {
+		t.Fatal("二次重生成严禁将已有正文的 contract_invariants 再次下发给 OpenCode")
+	}
+	var lockedSlot2 *GenSlotTaskVO
+	for i := range detail2.SlotTasks {
+		if detail2.SlotTasks[i].SlotID == "contract_invariants" {
+			lockedSlot2 = &detail2.SlotTasks[i]
+		}
+	}
+	if lockedSlot2 == nil || lockedSlot2.Status != models.SlotTaskSkippedLocked {
+		t.Fatalf("二次重生成 contract_invariants 应为 skipped_locked，实际: %+v", lockedSlot2)
+	}
+}
+
+func TestADR15_RetrySlotPublishesEventsSetsErrorAndNoDoubleAttempt(t *testing.T) {
+	db := testdb.SetupIsolatedDB(t, config.ModuleKey)
+	if err := models.SetupTestDB(t, db); err != nil {
+		t.Fatal(err)
+	}
+	admin := commonModels.User{Username: "retry_ev_admin", Name: "管理员", IsAdmin: true}
+	if err := db.Create(&admin).Error; err != nil {
+		t.Fatal(err)
+	}
+	repoDir, sha := createTempGitRepoWithModules(t)
+	repo := commonModels.Repository{Name: "retry-ev-repo", URL: "file://" + repoDir, Branch: "master", IsActive: true}
+	if err := db.Create(&repo).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	masterStore := models.NewSharedMasterStore(db)
+	docTypeStore := models.NewDocTypeStore(db)
+	docStore := models.NewDocumentStore(db)
+	snapStore := models.NewSnapshotStore(db)
+	taskStore := models.NewTaskStore(db)
+	govStore := models.NewGovernanceStore(db)
+	_ = govStore.CreateLLMConfig(context.Background(), &models.LLMConfig{
+		Name: "m1", BaseURL: "http://127.0.0.1:18080/v1", ModelName: "qwen3", IsActive: true, IsDefault: true,
+	})
+
+	registry, err := doctype.NewRegistry(filepath.Join(t.TempDir(), "dt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	docTypeSvc := NewDocTypeService(registry, docTypeStore)
+	if _, err := docTypeSvc.SeedAndSyncAll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	snapSvc := NewSnapshotService(snapStore, stubGitSyncer{repoPath: repoDir, commitSHA: sha}, filepath.Join(t.TempDir(), "sb"), 1024*1024)
+
+	var mu sync.Mutex
+	phase := 0
+	runner := &fakeAgentRunner{
+		health: agent.HealthStatus{Available: true, Version: "2.6.7", InstanceGen: 1},
+		runDocFn: func(_ context.Context, req agent.DocGenRequest, onEvent agent.EventHandler) (*agent.DocGenResult, error) {
+			mu.Lock()
+			curPhase := phase
+			mu.Unlock()
+			slots := make(map[string]agent.SlotOutput)
+			for _, sl := range req.Slots {
+				// 第 0 阶段故意漏返回 contract_invariants，第 1 阶段重试返回空，第 2 阶段重试成功
+				if sl.SlotID == "contract_invariants" && curPhase < 2 {
+					continue
+				}
+				if curPhase == 2 && onEvent != nil {
+					onEvent(agent.AgentEvent{Type: "tool", ToolName: "read", Summary: "读取 proto/order.proto"})
+				}
+				out := agent.SlotOutput{
+					SlotID:   sl.SlotID,
+					Markdown: "有效章节正文内容，满足长度要求：" + sl.SlotID + "。",
+				}
+				slots[sl.SlotID] = out
+				if req.OnSlotCompleted != nil {
+					_ = req.OnSlotCompleted(out)
+				}
+			}
+			return &agent.DocGenResult{SessionID: "ses-retry", InstanceGen: 1, Slots: slots}, nil
+		},
+	}
+
+	genSvc := NewGenerationOrchestrator(masterStore, docTypeStore, docTypeSvc, snapSvc, taskStore, docStore, govStore, 4).
+		WithGovernance(NewActiveLeaseManager(), nil).
+		WithAgentRunner(runner, 2)
+
+	submit, err := genSvc.SubmitGenerateTask(context.Background(), GenerateTaskRequest{
+		RepoID:       repo.ID,
+		Subdirectory: "modules/order",
+		RefName:      "master",
+		DocTypes:     []string{"data-and-contract"},
+		Mode:         "generate",
+	}, admin.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	genSvc.WaitAll()
+
+	detail, err := genSvc.GetTaskDetail(context.Background(), submit.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failedSlot *GenSlotTaskVO
+	for i := range detail.SlotTasks {
+		if detail.SlotTasks[i].SlotID == "contract_invariants" {
+			failedSlot = &detail.SlotTasks[i]
+		}
+	}
+	if failedSlot == nil || failedSlot.Status != models.SlotTaskFailed {
+		t.Fatalf("期望 contract_invariants 首次因缺失输出而失败，实际: %+v", failedSlot)
+	}
+	if strings.TrimSpace(failedSlot.ErrorMessage) == "" {
+		t.Fatal("失败槽位必须写入可读的非空 ErrorMessage")
+	}
+
+	// 订阅事件流并验证重试失败会发布 step 与 slot_failed
+	_, ch, unsub := genSvc.EventHub().Subscribe(submit.ID)
+	defer unsub()
+
+	mu.Lock()
+	phase = 1
+	mu.Unlock()
+	if _, err := genSvc.RetrySlotTask(context.Background(), submit.ID, failedSlot.ID, admin.ID); err != nil {
+		t.Fatalf("第 1 次 RetrySlotTask 失败: %v", err)
+	}
+	genSvc.WaitAll()
+
+	var sawRetryStep, sawRetryFail bool
+	drain := func() []TaskEventVO {
+		var out []TaskEventVO
+		for {
+			select {
+			case ev := <-ch:
+				out = append(out, ev)
+			default:
+				return out
+			}
+		}
+	}
+	for _, ev := range drain() {
+		if ev.Type == "step" && ev.SlotID == "contract_invariants" {
+			sawRetryStep = true
+		}
+		if ev.Type == "slot_failed" && ev.SlotID == "contract_invariants" {
+			sawRetryFail = true
+		}
+	}
+	if !sawRetryStep || !sawRetryFail {
+		t.Fatalf("重试失败必须发布 step 与 slot_failed 事件: step=%v fail=%v", sawRetryStep, sawRetryFail)
+	}
+
+	// 第 2 次重试成功：验证发布 slot_done 且 AttemptCount 不重复累加（初始 0 + 2 次重试 = 2）
+	mu.Lock()
+	phase = 2
+	mu.Unlock()
+	if _, err := genSvc.RetrySlotTask(context.Background(), submit.ID, failedSlot.ID, admin.ID); err != nil {
+		t.Fatalf("第 2 次 RetrySlotTask 失败: %v", err)
+	}
+	genSvc.WaitAll()
+
+	var sawSlotDone bool
+	for _, ev := range drain() {
+		if ev.Type == "slot_done" && ev.SlotID == "contract_invariants" {
+			sawSlotDone = true
+		}
+	}
+	if !sawSlotDone {
+		t.Fatal("重试成功必须向 EventHub 发布 slot_done 事件")
+	}
+
+	detailAfter, err := genSvc.GetTaskDetail(context.Background(), submit.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var retriedSlot *GenSlotTaskVO
+	for i := range detailAfter.SlotTasks {
+		if detailAfter.SlotTasks[i].SlotID == "contract_invariants" {
+			retriedSlot = &detailAfter.SlotTasks[i]
+		}
+	}
+	if retriedSlot == nil || retriedSlot.Status != models.SlotTaskCompleted {
+		t.Fatalf("重试后 contract_invariants 应为 completed，实际: %+v", retriedSlot)
+	}
+	if retriedSlot.AttemptCount != 2 {
+		t.Fatalf("AttemptCount 不应重复累加，期望 2，实际 %d", retriedSlot.AttemptCount)
+	}
+}

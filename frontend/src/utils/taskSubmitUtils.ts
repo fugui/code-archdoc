@@ -35,6 +35,22 @@ export function getNonTerminalTaskIds(tasks: GenTaskDetailVO[]): number[] {
 }
 
 /**
+ * 判断任务下是否存在仍在排队或执行中的槽位重试子任务。
+ */
+export function hasActiveSlotTasks(task: GenTaskDetailVO | null | undefined): boolean {
+  if (!task?.slot_tasks || task.slot_tasks.length === 0) return false;
+  return task.slot_tasks.some((s) => s.status === 'pending' || s.status === 'running');
+}
+
+/**
+ * 判断任务监控是否仍处于活跃态（主任务未终态，或存在活跃的槽位重试子任务）。
+ */
+export function isTaskMonitoringActive(task: GenTaskDetailVO | null | undefined): boolean {
+  if (!task) return false;
+  return !TERMINAL_STATUS_SET.has(task.status) || hasActiveSlotTasks(task);
+}
+
+/**
  * 汇总多文档拆单任务的完成统计与总体进度百分比（全部终态直接收敛至 100%）。
  */
 export function summarizeSplitTasks(tasks: GenTaskDetailVO[]): SplitTasksSummary {

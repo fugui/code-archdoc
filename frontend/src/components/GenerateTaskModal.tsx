@@ -38,7 +38,7 @@ import type {
   TaskEventVO,
   TaskStatus,
 } from '../types';
-import { formatApiError, formatTaskErrorCode } from '../utils/errorMessages';
+import { formatApiError, formatSlotFailureHint, formatTaskErrorCode } from '../utils/errorMessages';
 import { isBatchTaskKind } from '../utils/moduleUtils';
 import { buildExcludedRefDocIds } from '../utils/refDocUtils';
 import {
@@ -46,6 +46,8 @@ import {
   getNonTerminalTaskIds,
   getSubmitButtonLabel,
   getTaskRetryActionMeta,
+  hasActiveSlotTasks,
+  isTaskMonitoringActive,
   normalizeSubmittedTasks,
   summarizeSplitTasks,
 } from '../utils/taskSubmitUtils';
@@ -169,11 +171,16 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
   const [pollError, setPollError] = useState<string>('');
   const [liveEvents, setLiveEvents] = useState<TaskEventVO[]>([]);
   const [sseConnected, setSseConnected] = useState<boolean>(false);
+  const [sseEpoch, setSseEpoch] = useState<number>(0);
 
   const monitoringTaskId = taskDetail?.id ?? null;
-  const isMonitoringTerminal = taskDetail ? TERMINAL_STATUSES.has(taskDetail.status) : false;
+  const hasActiveSlot = hasActiveSlotTasks(taskDetail);
+  const isMonitoringActive = isTaskMonitoringActive(taskDetail);
+  const isMonitoringTerminal = Boolean(taskDetail && !isMonitoringActive);
   const isTerminalRef = useRef<boolean>(false);
   isTerminalRef.current = isMonitoringTerminal;
+  const activeStreamTaskRef = useRef<number | null>(null);
+  const activeSseRef = useRef<boolean>(false);
   const seenEventKeysRef = useRef<Set<string>>(new Set());
   const sseListRef = useRef<HTMLDivElement | null>(null);
 
@@ -185,8 +192,18 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
     }
   }, [liveEvents]);
 
+  // 监测到活跃重试槽位且当前无 SSE 连接时，自动触发重连（不清空既有历史事件）
+  useEffect(() => {
+    if (!open || !monitoringTaskId || !hasActiveSlot || activeSseRef.current) {
+      return;
+    }
+    setSseEpoch((prev) => prev + 1);
+  }, [open, monitoringTaskId, hasActiveSlot, sseConnected]);
+
   useEffect(() => {
     if (!open || !monitoringTaskId) {
+      activeStreamTaskRef.current = null;
+      activeSseRef.current = false;
       setLiveEvents([]);
       setSseConnected(false);
       seenEventKeysRef.current.clear();
@@ -196,9 +213,13 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
     let disposed = false;
     let reconnectTimer: number | null = null;
     const ctrl = new AbortController();
-    setLiveEvents([]);
+    // 仅在切换监控任务 ID 时清空历史事件；同任务重试重连保留历史并通过 seq 去重无缝追加
+    if (activeStreamTaskRef.current !== monitoringTaskId) {
+      activeStreamTaskRef.current = monitoringTaskId;
+      setLiveEvents([]);
+      seenEventKeysRef.current.clear();
+    }
     setSseConnected(false);
-    seenEventKeysRef.current.clear();
 
     const makeEventKey = (ev: TaskEventVO): string =>
       typeof ev.seq === 'number' && ev.seq > 0
@@ -219,6 +240,7 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
 
     const connect = () => {
       if (disposed || ctrl.signal.aborted) return;
+      activeSseRef.current = true;
       setSseConnected(true);
       let sawTaskTerminal = false;
       void streamTaskEvents({
@@ -226,20 +248,32 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
         signal: ctrl.signal,
         onSnapshot: (snap) => {
           setTaskDetail(snap);
-          if (TERMINAL_STATUSES.has(snap.status)) {
+          if (!isTaskMonitoringActive(snap)) {
             isTerminalRef.current = true;
             sawTaskTerminal = true;
+          } else {
+            isTerminalRef.current = false;
+            sawTaskTerminal = false;
           }
         },
         onEvent: (ev) => {
           appendEvent(ev);
-          if (ev.type === 'slot_done' || ev.type === 'succeeded' || ev.type === 'failed' || ev.type === 'interrupted') {
+          if (
+            ev.type === 'slot_done' ||
+            ev.type === 'slot_failed' ||
+            ev.type === 'succeeded' ||
+            ev.type === 'failed' ||
+            ev.type === 'interrupted'
+          ) {
             if (ev.type === 'succeeded' || ev.type === 'failed' || ev.type === 'interrupted') {
               sawTaskTerminal = true;
               isTerminalRef.current = true;
             }
             void getTaskDetail(monitoringTaskId)
-              .then((fresh) => setTaskDetail(fresh))
+              .then((fresh) => {
+                setTaskDetail(fresh);
+                isTerminalRef.current = !isTaskMonitoringActive(fresh);
+              })
               .catch(() => {});
           }
         },
@@ -248,6 +282,7 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
           // SSE 异常断开时由定时轮询兜底并在非终态下自动重连
         })
         .finally(() => {
+          activeSseRef.current = false;
           if (disposed || ctrl.signal.aborted) return;
           setSseConnected(false);
           if (!sawTaskTerminal && !isTerminalRef.current) {
@@ -262,13 +297,14 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
 
     return () => {
       disposed = true;
+      activeSseRef.current = false;
       if (reconnectTimer !== null) {
         window.clearTimeout(reconnectTimer);
       }
       ctrl.abort();
       setSseConnected(false);
     };
-  }, [open, monitoringTaskId]);
+  }, [open, monitoringTaskId, sseEpoch]);
 
   // 单仓活动分支状态（允许在配置态内直接切换，切换后立即更新后续提交入参）
   const [activeBranch, setActiveBranch] = useState<string>(scope?.branch || 'master');
@@ -440,7 +476,7 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
           prev.length > 0 ? prev.map((t) => (t.id === latest.id ? latest : t)) : prev,
         );
         setPollError('');
-        if (latest.status === 'ready' && notifiedReadyRef.current !== latest.id) {
+        if (latest.status === 'ready' && !hasActiveSlotTasks(latest) && notifiedReadyRef.current !== latest.id) {
           notifiedReadyRef.current = latest.id;
           notifiedReadyIdsRef.current.add(latest.id);
           onTaskCompleted?.();
@@ -453,12 +489,12 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
   );
 
   useEffect(() => {
-    if (!open || isSplitMonitor || !activeTaskId || isTerminal) return;
+    if (!open || isSplitMonitor || !activeTaskId || !isMonitoringActive) return;
     const timer = window.setInterval(() => {
       void refreshTask(activeTaskId);
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [open, isSplitMonitor, activeTaskId, isTerminal, refreshTask]);
+  }, [open, isSplitMonitor, activeTaskId, isMonitoringActive, refreshTask]);
 
   useEffect(() => {
     if (!open || !isSplitMonitor || splitSummary.activeCount === 0) return;
@@ -651,7 +687,9 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
       await retrySlotTask(taskDetail.id, slot.id);
       showToast(`已发起槽位「${slot.slot_id}」独立重试`, 'success');
       notifiedReadyRef.current = null;
+      isTerminalRef.current = false;
       await refreshTask(taskDetail.id);
+      setSseEpoch((prev) => prev + 1);
     } catch (err: unknown) {
       showToast(formatApiError(err, '触发单槽位重试失败').message, 'error');
     } finally {
@@ -711,6 +749,11 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
     const found = taskDetail.slot_tasks.find((s) => typeof s.document_id === 'number' && s.document_id > 0);
     return found?.document_id ?? undefined;
   }, [taskDetail]);
+
+  const failedSlots = useMemo(
+    () => (taskDetail?.slot_tasks ?? []).filter((s) => s.status === 'failed'),
+    [taskDetail?.slot_tasks],
+  );
 
   const progressPct = Math.max(0, Math.min(100, taskDetail?.progress_percent ?? 0));
   const currentStageIdx = taskDetail ? stageIndex(taskDetail.status) : 0;
@@ -1291,7 +1334,7 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
               </div>
             </div>
 
-            {liveEvents.length > 0 && (
+            {(liveEvents.length > 0 || hasActiveSlot) && (
               <div className="code-archdoc-sse-panel">
                 <div className="code-archdoc-sse-head">
                   <span className="text-secondary">
@@ -1310,30 +1353,44 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
                   </span>
                 </div>
                 <div ref={sseListRef} className="code-archdoc-sse-list">
-                  {liveEvents.map((ev, i) => {
-                    const timeLabel = ev.timestamp
-                      ? new Date(ev.timestamp).toLocaleTimeString('zh-CN', { hour12: false })
-                      : '';
-                    const text =
-                      ev.summary ||
-                      (ev.completed_slots && ev.total_slots
-                        ? `已完成 ${ev.completed_slots}/${ev.total_slots}`
-                        : ev.tool_name
-                          ? `调用工具 ${ev.tool_name}`
-                          : ev.type);
-                    return (
-                      <div
-                        key={ev.seq ? `seq-${ev.seq}` : `${ev.timestamp}-${i}`}
-                        className="code-archdoc-mono code-archdoc-sse-row"
-                      >
-                        {timeLabel && <span className="code-archdoc-sse-time">{timeLabel}</span>}{' '}
-                        <span className="code-badge code-badge--muted">{ev.type}</span>{' '}
-                        {ev.tool_name ? `[${ev.tool_name}] ` : ''}
-                        {ev.slot_id ? `(${ev.slot_id}) ` : ''}
-                        {text}
-                      </div>
-                    );
-                  })}
+                  {liveEvents.length === 0 ? (
+                    <div className="code-archdoc-mono code-archdoc-sse-row text-muted">
+                      等待槽位重试事件推送...
+                    </div>
+                  ) : (
+                    liveEvents.map((ev, i) => {
+                      const timeLabel = ev.timestamp
+                        ? new Date(ev.timestamp).toLocaleTimeString('zh-CN', { hour12: false })
+                        : '';
+                      const text =
+                        ev.summary ||
+                        (ev.completed_slots && ev.total_slots
+                          ? `已完成 ${ev.completed_slots}/${ev.total_slots}`
+                          : ev.tool_name
+                            ? `调用工具 ${ev.tool_name}`
+                            : ev.type);
+                      const badgeCls =
+                        ev.type === 'slot_failed' || ev.type === 'failed'
+                          ? 'code-badge--danger'
+                          : ev.type === 'slot_done' || ev.type === 'succeeded'
+                            ? 'code-badge--success'
+                            : ev.type === 'interrupted'
+                              ? 'code-badge--warning'
+                              : 'code-badge--muted';
+                      return (
+                        <div
+                          key={ev.seq ? `seq-${ev.seq}` : `${ev.timestamp}-${i}`}
+                          className="code-archdoc-mono code-archdoc-sse-row"
+                        >
+                          {timeLabel && <span className="code-archdoc-sse-time">{timeLabel}</span>}{' '}
+                          <span className={`code-badge ${badgeCls}`}>{ev.type}</span>{' '}
+                          {ev.tool_name ? `[${ev.tool_name}] ` : ''}
+                          {ev.slot_id ? `(${ev.slot_id}) ` : ''}
+                          {text}
+                        </div>
+                      );
+                    })
+                  )}
                 </div>
               </div>
             )}
@@ -1465,6 +1522,21 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
             )}
 
             {/* 槽位子任务列表与单槽位独立重试 */}
+            {failedSlots.length > 0 && (!hasActiveSlot || taskDetail.status === 'ready') && (
+              <div className="code-archdoc-alert code-archdoc-alert--warning">
+                <AlertTriangle size={16} />
+                <div className="code-archdoc-alert-body">
+                  <div className="code-archdoc-alert-title">
+                    共有 {failedSlots.length} 个章节槽位失败：
+                    {failedSlots.map((s) => s.slot_id).join('、')}
+                  </div>
+                  <div>
+                    其余已完成章节已落盘保留。请查看下方具体失败原因与建议，可点击对应行的「重试槽位」、切换模型后「重新生成」，或直接「进入工作台审校」手工补充。
+                  </div>
+                </div>
+              </div>
+            )}
+
             {taskDetail.slot_tasks && taskDetail.slot_tasks.length > 0 && (
               <div className="code-archdoc-slot-table-wrap">
                 <table className="code-table">
@@ -1482,6 +1554,7 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
                     {taskDetail.slot_tasks.map((slot) => {
                       const sm = slotStatusMeta(slot.status);
                       const canRetry = slot.status === 'failed' && Boolean(scope?.canWrite);
+                      const failHint = slot.status === 'failed' ? formatSlotFailureHint(slot) : null;
                       return (
                         <tr key={slot.id}>
                           <td>
@@ -1489,8 +1562,19 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
                           </td>
                           <td>
                             <div>{slot.slot_id}</div>
-                            {slot.error_message && (
-                              <div className="text-muted">{slot.error_message}</div>
+                            {failHint ? (
+                              <div className="code-archdoc-slot-error">
+                                <div className="code-archdoc-slot-error-reason">
+                                  原因：{failHint.reason}
+                                </div>
+                                <div className="code-archdoc-slot-error-tip">
+                                  建议：{failHint.suggestion}
+                                </div>
+                              </div>
+                            ) : (
+                              slot.error_message && (
+                                <div className="text-muted">{slot.error_message}</div>
+                              )
                             )}
                           </td>
                           <td>

@@ -1381,6 +1381,14 @@ func (o *GenerationOrchestrator) RetrySlotTask(
 		return nil, err
 	}
 
+	o.EventHub().Publish(TaskEventVO{
+		TaskID:    taskID,
+		Type:      "step",
+		SlotID:    slotTask.SlotID,
+		Summary:   fmt.Sprintf("已提交槽位重试（第 %d 次尝试），等待工作区就绪...", slotTask.AttemptCount),
+		Timestamp: time.Now(),
+	})
+
 	retrySlotID := slotTask.ID
 	o.wg.Add(1)
 	go func() {
@@ -1482,6 +1490,13 @@ func (o *GenerationOrchestrator) failRetrySlot(ctx context.Context, st *models.G
 	st.ErrorMessage = msg
 	st.FinishedAt = &now
 	_ = o.taskRepo.UpdateSlotTask(ctx, st)
+	o.EventHub().Publish(TaskEventVO{
+		TaskID:    st.TaskID,
+		Type:      "slot_failed",
+		SlotID:    st.SlotID,
+		Summary:   "槽位重试失败：" + msg,
+		Timestamp: now,
+	})
 }
 
 func (o *GenerationOrchestrator) markTaskFailed(ctx context.Context, taskID uint, fromStatus, errCode, errMsg string) {

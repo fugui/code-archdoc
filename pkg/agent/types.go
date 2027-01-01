@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"code-archdoc/pkg/verifier"
@@ -49,15 +50,24 @@ type ModelRef struct {
 
 // SlotPromptSpec 描述单个待生成槽位的蓝图 v2 规约。
 type SlotPromptSpec struct {
-	SlotID             string   `json:"slot_id"`
-	Title              string   `json:"title"`
-	Ownership          string   `json:"ownership"` // auto | hybrid | locked
-	Required           bool     `json:"required"`
-	MinChars           int      `json:"min_chars,omitempty"`
-	Instruction        string   `json:"instruction,omitempty"`
-	AcceptanceCriteria []string `json:"acceptance_criteria,omitempty"`
-	FocusGlobs         []string `json:"focus_globs,omitempty"`
-	ExistingMarkdown   string   `json:"existing_markdown,omitempty"` // hybrid 保留人工内容参考
+	SlotID                 string   `json:"slot_id"`
+	Title                  string   `json:"title"`
+	Ownership              string   `json:"ownership"` // auto | hybrid | locked
+	Required               bool     `json:"required"`
+	MinChars               int      `json:"min_chars,omitempty"`
+	Instruction            string   `json:"instruction,omitempty"`
+	AcceptanceCriteria     []string `json:"acceptance_criteria,omitempty"`
+	FocusGlobs             []string `json:"focus_globs,omitempty"`
+	ExistingMarkdown       string   `json:"existing_markdown,omitempty"` // hybrid 保留人工内容参考
+	AllowInitialLockedSeed bool     `json:"allow_initial_locked_seed,omitempty"`
+}
+
+// IsLockedSlotProtected 判断锁定槽位是否必须受保护跳过（默认严禁覆盖，仅显式允许且无既有正文时放行首次种子生成）。
+func IsLockedSlotProtected(sl SlotPromptSpec) bool {
+	if sl.Ownership != "locked" {
+		return false
+	}
+	return !sl.AllowInitialLockedSeed || strings.TrimSpace(sl.ExistingMarkdown) != ""
 }
 
 // SlotOutput 描述单槽位解析后的生成结果。

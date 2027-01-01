@@ -1,12 +1,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { GenTaskDetailVO, GenerateTaskSubmitResponse } from '../types/domain.ts';
-import { ArchdocApiError, formatApiError } from './errorMessages.ts';
+import { ArchdocApiError, formatApiError, formatSlotFailureHint } from './errorMessages.ts';
 import {
   formatEngineLabel,
   getNonTerminalTaskIds,
   getSubmitButtonLabel,
   getTaskRetryActionMeta,
+  hasActiveSlotTasks,
+  isTaskMonitoringActive,
   normalizeSubmittedTasks,
   summarizeSplitTasks,
 } from './taskSubmitUtils.ts';
@@ -204,5 +206,97 @@ describe('任务中心重试与重新生成动作元数据推导 (getTaskRetryAc
     assert.equal(fullRegenMeta.label, '重新生成');
     assert.equal(fullRegenMeta.buttonVariant, 'btn-outline');
     assert.deepEqual(fullRegenMeta.payload, { mode: 'regenerate', only_failed: false });
+  });
+});
+
+describe('单槽位重试监控活跃态与失败诊断建议', () => {
+  it('主任务 ready 但存在 pending/running 槽位时判定为监控活跃态', () => {
+    const base = makeTask(401, 'data-and-contract', 'ready', 100);
+    assert.equal(hasActiveSlotTasks(base), false);
+    assert.equal(isTaskMonitoringActive(base), false);
+
+    const withFailedOnly: GenTaskDetailVO = {
+      ...base,
+      slot_tasks: [
+        {
+          id: 1,
+          doc_type_slug: 'data-and-contract',
+          doc_type_revision_id: 1,
+          slot_id: 'contract_invariants',
+          document_id: 10,
+          status: 'failed',
+          attempt_count: 1,
+          model_name: 'm1',
+          error_message: '',
+          started_at: null,
+          finished_at: null,
+        },
+      ],
+    };
+    assert.equal(hasActiveSlotTasks(withFailedOnly), false);
+    assert.equal(isTaskMonitoringActive(withFailedOnly), false);
+
+    const withRunningSlot: GenTaskDetailVO = {
+      ...base,
+      slot_tasks: [
+        {
+          id: 1,
+          doc_type_slug: 'data-and-contract',
+          doc_type_revision_id: 1,
+          slot_id: 'contract_invariants',
+          document_id: 10,
+          status: 'running',
+          attempt_count: 2,
+          model_name: 'm1',
+          error_message: '',
+          started_at: null,
+          finished_at: null,
+        },
+      ],
+    };
+    assert.equal(hasActiveSlotTasks(withRunningSlot), true);
+    assert.equal(isTaskMonitoringActive(withRunningSlot), true);
+  });
+
+  it('formatSlotFailureHint 对空信息、锁定、超时、Gate 4、JSON 缺失与默认错误输出可读诊断', () => {
+    const emptyHint = formatSlotFailureHint({ slot_id: 'contract_invariants', status: 'failed', error_message: '' });
+    assert.match(emptyHint.reason, /未记录具体错误详情/);
+    assert.match(emptyHint.suggestion, /重试槽位/);
+
+    const lockedHint = formatSlotFailureHint({
+      slot_id: 'contract_invariants',
+      status: 'failed',
+      error_message: '该章节已处于人工锁定状态且存在既有正文',
+    });
+    assert.match(lockedHint.suggestion, /解锁/);
+
+    const timeoutHint = formatSlotFailureHint({
+      slot_id: 'service_interfaces',
+      status: 'failed',
+      error_message: '模型长时间无响应（看门狗超时）',
+    });
+    assert.match(timeoutHint.suggestion, /切换/);
+
+    const secretHint = formatSlotFailureHint({
+      slot_id: 'data_storage_models',
+      status: 'failed',
+      error_message: '输出命中安全凭据保护门禁（Gate 4）被阻断',
+    });
+    assert.match(secretHint.suggestion, /脱敏/);
+
+    const jsonHint = formatSlotFailureHint({
+      slot_id: 'contract_invariants',
+      status: 'failed',
+      error_message: '模型未返回槽位有效 JSON 章节输出',
+    });
+    assert.match(jsonHint.suggestion, /重试槽位/);
+
+    const defaultHint = formatSlotFailureHint({
+      slot_id: 'contract_invariants',
+      status: 'failed',
+      error_message: '未知上游网络抖动',
+    });
+    assert.equal(defaultHint.reason, '未知上游网络抖动');
+    assert.match(defaultHint.suggestion, /手工补充/);
   });
 });
