@@ -517,20 +517,24 @@ func (s *PublishService) renderDocumentMarkdown(
 		publishedSlugs[doc.DocTypeSlug] = true
 	}
 
-	// 汇总章节已验证的证据锚点供深链转换
+	// 汇总章节已验证的证据锚点供深链转换（ADR-16 D-5.1：跳过 proposed_design / scope="proposed" 防 404 死链）
 	var evRefs []publisher.EvidenceRef
 	for _, se := range secEvs {
 		var anchors []models.EvidenceAnchor
 		_ = json.Unmarshal(se.EvidencesJSON, &anchors)
 		for _, a := range anchors {
+			if a.EvidenceLevel == verifier.EvidenceLevelProposedDesign || strings.EqualFold(strings.TrimSpace(a.Scope), "proposed") {
+				continue
+			}
 			evRefs = append(evRefs, publisher.EvidenceRef{
-				Scope:      a.Scope,
-				FilePath:   a.FilePath,
-				SymbolKind: a.SymbolKind,
-				FQSymbol:   a.FQSymbol,
-				CommitSHA:  a.CommitSHA,
-				LineStart:  a.LineStart,
-				LineEnd:    a.LineEnd,
+				Scope:         a.Scope,
+				EvidenceLevel: a.EvidenceLevel,
+				FilePath:      a.FilePath,
+				SymbolKind:    a.SymbolKind,
+				FQSymbol:      a.FQSymbol,
+				CommitSHA:     a.CommitSHA,
+				LineStart:     a.LineStart,
+				LineEnd:       a.LineEnd,
 			})
 		}
 	}
@@ -575,6 +579,7 @@ func (s *PublishService) renderDocumentMarkdown(
 			Module:          moduleName,
 			ParentDoc:       parentDocLink,
 			DocType:         doc.DocTypeSlug,
+			DocKind:         publisher.MapFrontmatterDocKind(doc.DocTypeSlug, rev.IntentKind),
 			DocTypeName:     docTypeName,
 			DocTypeRevision: docTypeRevNo,
 			DocID:           doc.ID,

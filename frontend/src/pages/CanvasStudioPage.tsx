@@ -28,6 +28,7 @@ import RefDocPreviewDrawer, {
   type RefDocPreviewTarget,
   citationToPreviewTarget,
 } from '../components/studio/RefDocPreviewDrawer';
+import PreGenDecisionDrawer from '../components/studio/PreGenDecisionDrawer';
 import type { ReviewDraftContext } from '../components/studio/ReviewBasketPanel';
 import SectionCard from '../components/studio/SectionCard';
 import StudioTopBar from '../components/studio/StudioTopBar';
@@ -48,6 +49,7 @@ import type {
   SectionVO,
 } from '../types';
 import { formatApiError } from '../utils/errorMessages';
+import { isProposedDesignEvidence } from '../utils/pregenUtils';
 import {
   buildStudioPath,
   parseEvidenceDeepLinkParams,
@@ -102,6 +104,7 @@ export const CanvasStudioPage: React.FC<CanvasStudioPageProps> = ({
     open: boolean;
     target: RefDocPreviewTarget | null;
   }>({ open: false, target: null });
+  const [preGenDrawerOpen, setPreGenDrawerOpen] = useState<boolean>(false);
   const [chatTargetSlotId, setChatTargetSlotId] = useState<string>('');
   const [chatSubTab, setChatSubTab] = useState<'basket' | 'chat'>('chat');
   const [chatMode, setChatMode] = useState<ChatIntentMode>('revise');
@@ -369,6 +372,13 @@ export const CanvasStudioPage: React.FC<CanvasStudioPageProps> = ({
 
   const handleInspectEvidence = (anchor: EvidenceAnchor) => {
     if (!doc) return;
+    if (isProposedDesignEvidence(anchor)) {
+      // 拟新增设计契约尚无物理源码文件，直接打开右侧《拟新增契约清单》面板避免 404
+      setEvidenceRequest(null);
+      setDrawerTab('evidence');
+      setDrawerOpen(true);
+      return;
+    }
     setEvidenceRequest({
       docId: doc.id,
       commit: anchor.commit_sha || doc.viewing_revision.commit_sha,
@@ -660,6 +670,7 @@ export const CanvasStudioPage: React.FC<CanvasStudioPageProps> = ({
           setDrawerTab('evidence');
           setDrawerOpen(true);
         }}
+        onOpenPreGenDecisions={() => setPreGenDrawerOpen(true)}
         onOpenHistory={() => {
           setDrawerTab('history');
           setDrawerOpen(true);
@@ -866,6 +877,7 @@ export const CanvasStudioPage: React.FC<CanvasStudioPageProps> = ({
             onClearDraftContext={() => setReviewDraftContext(null)}
             onAppliedProposal={handleAppliedProposal}
             onInspectRefDoc={(target) => setRefDocPreview({ open: true, target })}
+            onJumpToSlot={handleSelectSlot}
           />
         )}
       </div>
@@ -874,6 +886,12 @@ export const CanvasStudioPage: React.FC<CanvasStudioPageProps> = ({
         open={refDocPreview.open}
         target={refDocPreview.target}
         onClose={() => setRefDocPreview({ open: false, target: null })}
+      />
+
+      <PreGenDecisionDrawer
+        open={preGenDrawerOpen}
+        sessionId={doc?.viewing_revision.pregen_session_id ?? null}
+        onClose={() => setPreGenDrawerOpen(false)}
       />
 
       {/* 重新生成 / 新增文档类型弹窗 */}

@@ -1994,3 +1994,226 @@
   flex-wrap: wrap;
   margin-top: 0.35rem;
 }
+
+/* ── ADR-16 Wave 3：拟新增契约分离展示与立项决策回溯抽屉 ── */
+.code-archdoc-proposed-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  padding: 0.45rem 0.85rem;
+  border-top: 1px dashed var(--color-border-subtle);
+  background: var(--color-bg-subtle);
+}
+
+.code-archdoc-proposed-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  padding: 0.16rem 0.55rem;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--color-primary-border);
+  background: var(--color-bg-surface);
+  color: var(--color-text-primary);
+  font-size: 0.74rem;
+  cursor: pointer;
+  transition: var(--transition-fast);
+}
+
+.code-archdoc-proposed-chip:hover {
+  background: var(--color-primary-subtle);
+  border-color: var(--color-primary);
+}
+
+.code-archdoc-proposed-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  margin-bottom: 0.75rem;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--color-primary-border);
+  background: var(--color-bg-subtle);
+}
+
+.code-archdoc-proposed-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.code-archdoc-proposed-panel-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.code-archdoc-proposed-panel-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.code-archdoc-proposed-panel-hint {
+  font-size: 0.74rem;
+  color: var(--color-text-muted);
+  line-height: 1.45;
+}
+
+.code-archdoc-proposed-panel-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.code-archdoc-proposed-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+  padding: 0.5rem 0.6rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-surface);
+}
+
+.code-archdoc-proposed-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.code-archdoc-proposed-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  font-size: 0.74rem;
+}
+
+.code-archdoc-proposed-item-note {
+  font-size: 0.75rem;
+  color: var(--color-text-secondary);
+}
+
+.code-archdoc-pregen-drawer-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.code-archdoc-pregen-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding: 0.25rem 0;
+}
+
+.code-archdoc-pregen-drawer-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.code-archdoc-pregen-drawer-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-subtle);
+}
+
+.code-archdoc-pregen-drawer-heading {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.code-archdoc-pregen-drawer-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.code-archdoc-pregen-drawer-kv-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.code-archdoc-pregen-drawer-kv-label {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
+
+.code-archdoc-pregen-drawer-kv-val {
+  font-size: 0.82rem;
+  color: var(--color-text-primary);
+  white-space: pre-wrap;
+  line-height: 1.5;
+}
+
+.code-archdoc-pregen-drawer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.code-archdoc-pregen-drawer-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0.55rem 0.65rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-surface);
+}
+
+.code-archdoc-pregen-drawer-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.code-archdoc-pregen-drawer-card-title {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.code-archdoc-pregen-drawer-card-body {
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+  line-height: 1.45;
+}
+
+.code-archdoc-pregen-drawer-card-foot {
+  font-size: 0.74rem;
+}
+
+.code-archdoc-pregen-drawer-bullets {
+  margin: 0;
+  padding-left: 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+  line-height: 1.45;
+}

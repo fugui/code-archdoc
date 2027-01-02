@@ -19,16 +19,17 @@ import (
 //go:embed builtin
 var builtinFS embed.FS
 
-// BuiltinSlugs 固定顺序的 5 类内置 DocType 标识
+// BuiltinSlugs 固定顺序的 6 类内置 DocType 标识（ADR-16 新增第 6 个内置模板 feature-design）
 var BuiltinSlugs = []string{
 	"system-architecture",
 	"data-and-contract",
 	"ops-and-config",
 	"code-walkthrough",
 	"agents-context",
+	"feature-design",
 }
 
-// SeedBuiltinDocTypes 将编译期内嵌的 5 类 v2 默认 DocType 幂等初始化至 docTypesRoot。
+// SeedBuiltinDocTypes 将编译期内嵌的 6 类 v2 默认 DocType 幂等初始化至 docTypesRoot。
 // ADR-15 D-3 升级策略：
 //  1. 若目标 <slug>/ 不存在：原子写入 v2 内置资产；
 //  2. 若目标 <slug>/ 已存在且 meta.json 仍为 v1（schema_version < 2）：先完整备份原目录至

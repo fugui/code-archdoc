@@ -15,11 +15,12 @@ import (
 )
 
 const (
-	// 四级证据等级常量（ADR-15 D-4）
-	EvidenceLevelExactContract = "exact_contract"
-	EvidenceLevelTextMatch     = "text_match"
-	EvidenceLevelFileExists    = "file_exists"
-	EvidenceLevelUnverified    = "unverified"
+	// 五级证据等级常量（ADR-15 D-4 + ADR-16 D-5.1 新增 proposed_design）
+	EvidenceLevelExactContract  = "exact_contract"
+	EvidenceLevelTextMatch      = "text_match"
+	EvidenceLevelFileExists     = "file_exists"
+	EvidenceLevelProposedDesign = "proposed_design"
+	EvidenceLevelUnverified     = "unverified"
 
 	// SnippetHashAlgoV1 归一化片段哈希算法版本：统一 CRLF->LF，保留缩进与空行，取 sha256 前 16 位十六进制。
 	SnippetHashAlgoV1 = "sha256_lf_v1"
@@ -178,6 +179,22 @@ func verifySectionWithRepoMap(
 		}
 	}
 
+	// ADR-16 D-5.1：feature_design 拟新增契约白名单索引（仅在目标物理不存在时豁免；真实存在时优先转正）
+	isFeatureDesign := strings.TrimSpace(input.IntentKind) == "feature_design"
+	proposedPaths := make(map[string]bool, len(input.ProposedItems))
+	proposedSymbols := make(map[string]bool, len(input.ProposedItems))
+	sectionProposedPaths := make(map[string]bool)
+	if isFeatureDesign {
+		for _, item := range input.ProposedItems {
+			if np := normalizeCleanRel(item.FilePath); np != "" && !isSensitiveEnvPath(np) {
+				proposedPaths[np] = true
+			}
+			if sym := strings.TrimSpace(item.FQSymbol); sym != "" {
+				proposedSymbols[sym] = true
+			}
+		}
+	}
+
 	var anchors []EvidenceAnchor
 	var unverified []UnverifiedRef
 	seenAnchor := make(map[string]bool)
@@ -242,7 +259,7 @@ func verifySectionWithRepoMap(
 			continue
 		}
 
-		// 1b. 路径安全与越权边界检查（SafeJoin + EvalSymlinks）
+		// 1b. 路径安全与越权边界检查（SafeJoin + EvalSymlinks；feature_design 下同样硬阻断 path_escape 与 *.env*）
 		if strings.Contains(rawPath, "..") || strings.HasPrefix(rawPath, "/") || strings.ContainsRune(rawPath, '\\') || strings.ContainsRune(rawPath, '\x00') {
 			addIssue("file_path", rawPath, "error", "path_escape", fmt.Sprintf("路径 %q 包含非法目录穿越或越界符号链接", rawPath))
 			continue
@@ -254,10 +271,22 @@ func verifySectionWithRepoMap(
 			}
 			continue
 		}
+		if isSensitiveEnvPath(cleanPath) {
+			addIssue("file_path", cleanPath, "error", "path_escape", fmt.Sprintf("路径 %q 命中敏感环境文件保护规则，禁止引用", cleanPath))
+			continue
+		}
+
+		// ADR-16 D-5.1：判断是否满足 feature_design 拟新增候选条件（仅当 scope != "repo"）
+		isProposedCand := isFeatureDesign && scope != "repo" && (scope == "proposed" || proposedPaths[cleanPath] || (fqSym != "" && proposedSymbols[fqSym]))
+		effectiveScope := scope
+		if effectiveScope == "proposed" {
+			// 先按真实代码路径核验：若文件/符号已真实落地，自动转正为真实证据（scope 归一化为空）
+			effectiveScope = ""
+		}
 
 		// scope="repo" 必须命中授权白名单；若模型误将当前作用域内的真实文件标为 repo，则安全归一化为模块级引用
 		baseRoot := input.ScopeRoot
-		if scope == "repo" {
+		if effectiveScope == "repo" {
 			if !authRepoFiles[cleanPath] {
 				isWholeRepo := strings.TrimSpace(input.RepoRoot) != "" &&
 					strings.TrimSpace(input.ScopeRoot) != "" &&
@@ -273,7 +302,7 @@ func verifySectionWithRepoMap(
 					}
 				}
 				if inCurrentScope {
-					scope = ""
+					effectiveScope = ""
 				} else {
 					val := nonEmpty(fqSym, cleanPath)
 					kind := "file_path"
@@ -288,6 +317,21 @@ func verifySectionWithRepoMap(
 			}
 		}
 
+		emitProposedAnchor := func() {
+			sectionProposedPaths[cleanPath] = true
+			addAnchor(EvidenceAnchor{
+				Scope:         "proposed",
+				FilePath:      cleanPath,
+				SymbolKind:    nonEmpty(symKind, "file"),
+				FQSymbol:      fqSym,
+				EvidenceLevel: EvidenceLevelProposedDesign,
+				CommitSHA:     input.CommitSHA,
+				LineStart:     cand.LineStart,
+				LineEnd:       cand.LineEnd,
+				Confidence:    "exact",
+			})
+		}
+
 		// 若有物理根目录，执行 SafeJoin + EvalSymlinks 验证真实存在且无符号链接逃逸
 		var fileLines []string
 		fileReadable := false
@@ -298,13 +342,17 @@ func verifySectionWithRepoMap(
 				continue
 			}
 			if !exists {
+				if isProposedCand {
+					emitProposedAnchor()
+					continue
+				}
 				val := nonEmpty(fqSym, cleanPath)
 				kind := "file_path"
 				if fqSym != "" {
 					kind = "symbol"
 				}
 				sev := defaultSev
-				if scope == "repo" {
+				if effectiveScope == "repo" {
 					sev = "error"
 				}
 				addIssue(kind, val, sev, "file_not_found", fmt.Sprintf("当前代码快照中未找到文件 %q", cleanPath))
@@ -318,13 +366,17 @@ func verifySectionWithRepoMap(
 			}
 		} else {
 			// 无物理目录时回退到 RepoMap 文件清单核查
-			if scope != "repo" && !knownScopeFiles[cleanPath] {
+			if effectiveScope != "repo" && !knownScopeFiles[cleanPath] {
+				if isProposedCand {
+					emitProposedAnchor()
+					continue
+				}
 				addIssue("file_path", cleanPath, defaultSev, "file_not_found", fmt.Sprintf("当前代码快照中未找到文件 %q", cleanPath))
 				continue
 			}
 		}
 
-		// 1c. Level 1: 精确 Proto 契约核查（解析有诊断时严禁报 exact_contract）
+		// 1c. Level 1: 精确 Proto 契约核查（解析有诊断时严禁报 exact_contract；代码已落地时优先自动转正）
 		if fqSym != "" && !protoIdx.diagFiles[cleanPath] {
 			if hit, ok := lookupProtoExact(protoIdx, cleanPath, fqSym); ok {
 				snippetHash := ""
@@ -334,7 +386,7 @@ func verifySectionWithRepoMap(
 					snippetAlgo = SnippetHashAlgoV1
 				}
 				addAnchor(EvidenceAnchor{
-					Scope:              scope,
+					Scope:              effectiveScope,
 					FilePath:           cleanPath,
 					SymbolKind:         hit.symbolKind,
 					FQSymbol:           hit.fqSymbol,
@@ -351,10 +403,10 @@ func verifySectionWithRepoMap(
 			}
 		}
 
-		// 1d. Level 3: 纯文件级引用（无符号）
+		// 1d. Level 3: 纯文件级引用（无符号；文件真实存在即自动转正为 file_exists）
 		if fqSym == "" {
 			addAnchor(EvidenceAnchor{
-				Scope:         scope,
+				Scope:         effectiveScope,
 				FilePath:      cleanPath,
 				SymbolKind:    "file",
 				FQSymbol:      "",
@@ -367,12 +419,12 @@ func verifySectionWithRepoMap(
 			continue
 		}
 
-		// 1e. Level 2: 文本命中核查（含显式行区间或唯一命中检索，多处歧义判 unverified 绝不自动取首个）
+		// 1e. Level 2: 文本命中核查（含显式行区间或唯一命中检索；文件已存在但拟新增符号尚未落地时，仍允许保留 proposed_design）
 		if fileReadable {
 			matchedStart, matchedEnd, snippet, reason := matchTextEvidenceInLines(fileLines, fqSym, cand.LineStart, cand.LineEnd)
 			if reason == "" {
 				addAnchor(EvidenceAnchor{
-					Scope:           scope,
+					Scope:           effectiveScope,
 					FilePath:        cleanPath,
 					SymbolKind:      nonEmpty(symKind, "symbol"),
 					FQSymbol:        fqSym,
@@ -384,6 +436,10 @@ func verifySectionWithRepoMap(
 					LineEnd:         matchedEnd,
 					Confidence:      "heuristic",
 				})
+				continue
+			}
+			if isProposedCand {
+				emitProposedAnchor()
 				continue
 			}
 			// 明确原因未通过 -> unverified（若命中 DeclaredTerms 降级 warning）
@@ -416,7 +472,11 @@ func verifySectionWithRepoMap(
 			continue
 		}
 
-		// 无物理内容可读且非精确契约 -> unverified
+		// 无物理内容可读且非精确契约 -> proposed_design 豁免或 unverified
+		if isProposedCand {
+			emitProposedAnchor()
+			continue
+		}
 		if declaredTerms != nil && declaredTerms[fqSym] {
 			addIssue("external_term", fqSym, "warning", "declared_external_term", fmt.Sprintf("命中参考文档声明的外部领域术语 %q（非本仓定义）", fqSym))
 		} else {
@@ -424,10 +484,14 @@ func verifySectionWithRepoMap(
 		}
 	}
 
-	// 2. 正文内联反引号文件路径扫描（验证真实存在性）
+	// 2. 正文内联反引号文件路径扫描（真实存在优先转正；feature_design 下未落地且命中 ProposedItems / 邻近 [拟新增]/[PROPOSED] 标记归入 proposed_design）
 	cleanedMD := reFencedBlock.ReplaceAllString(sec.Markdown, "")
-	for _, m := range reInlineCode.FindAllStringSubmatch(cleanedMD, -1) {
-		tok := strings.TrimSpace(m[1])
+	for _, loc := range reInlineCode.FindAllStringSubmatchIndex(cleanedMD, -1) {
+		if len(loc) < 4 {
+			continue
+		}
+		matchStart, matchEnd := loc[0], loc[1]
+		tok := strings.TrimSpace(cleanedMD[loc[2]:loc[3]])
 		if tok == "" || strings.ContainsAny(tok, " \t") ||
 			strings.HasPrefix(tok, "http://") || strings.HasPrefix(tok, "https://") ||
 			strings.HasPrefix(tok, "-") || strings.HasPrefix(tok, "/") ||
@@ -440,30 +504,39 @@ func verifySectionWithRepoMap(
 			normPath = pOnly
 		}
 		if reKnownFilePath.MatchString(normPath) {
-			if knownScopeFiles[normPath] {
+			if strings.Contains(normPath, "..") || strings.HasPrefix(normPath, "/") || strings.ContainsRune(normPath, '\\') || isSensitiveEnvPath(normPath) {
+				addIssue("file_path", normPath, "error", "path_escape", fmt.Sprintf("路径 %q 包含非法目录穿越或敏感环境文件", normPath))
+				continue
+			}
+			cleanInline := normalizeCleanRel(normPath)
+			if knownScopeFiles[cleanInline] {
 				addAnchor(EvidenceAnchor{
-					FilePath:      normPath,
+					FilePath:      cleanInline,
 					SymbolKind:    "file",
 					EvidenceLevel: EvidenceLevelFileExists,
 					CommitSHA:     input.CommitSHA,
 					Confidence:    "exact",
 				})
-			} else if authRepoFiles[normPath] {
+				continue
+			}
+			if authRepoFiles[cleanInline] {
 				addAnchor(EvidenceAnchor{
 					Scope:         "repo",
-					FilePath:      normPath,
+					FilePath:      cleanInline,
 					SymbolKind:    "file",
 					EvidenceLevel: EvidenceLevelFileExists,
 					CommitSHA:     input.CommitSHA,
 					Confidence:    "exact",
 				})
-			} else if strings.TrimSpace(input.ScopeRoot) != "" {
-				if _, exists, escaped := safeResolveRegularFileInRoot(input.ScopeRoot, normPath); escaped {
-					addIssue("file_path", normPath, "error", "path_escape", fmt.Sprintf("路径 %q 包含非法目录穿越或越界符号链接", normPath))
+				continue
+			}
+			if strings.TrimSpace(input.ScopeRoot) != "" {
+				if _, exists, escaped := safeResolveRegularFileInRoot(input.ScopeRoot, cleanInline); escaped {
+					addIssue("file_path", cleanInline, "error", "path_escape", fmt.Sprintf("路径 %q 包含非法目录穿越或越界符号链接", cleanInline))
 					continue
 				} else if exists {
 					addAnchor(EvidenceAnchor{
-						FilePath:      normPath,
+						FilePath:      cleanInline,
 						SymbolKind:    "file",
 						EvidenceLevel: EvidenceLevelFileExists,
 						CommitSHA:     input.CommitSHA,
@@ -471,10 +544,21 @@ func verifySectionWithRepoMap(
 					})
 					continue
 				}
-				addIssue("file_path", normPath, defaultSev, "file_not_found", fmt.Sprintf("当前代码快照中未找到文件 %q", normPath))
-			} else {
-				addIssue("file_path", normPath, defaultSev, "file_not_found", fmt.Sprintf("当前代码快照中未找到文件 %q", normPath))
 			}
+			// 物理文件尚未存在：若为 feature_design 且命中 ProposedItems / 本章 proposed_design / 前后 24 字符 [拟新增]/[PROPOSED] 标记 -> 豁免
+			if isFeatureDesign && (proposedPaths[cleanInline] || sectionProposedPaths[cleanInline] || hasAdjacentProposedTag(cleanedMD, matchStart, matchEnd, 24)) {
+				sectionProposedPaths[cleanInline] = true
+				addAnchor(EvidenceAnchor{
+					Scope:         "proposed",
+					FilePath:      cleanInline,
+					SymbolKind:    "file",
+					EvidenceLevel: EvidenceLevelProposedDesign,
+					CommitSHA:     input.CommitSHA,
+					Confidence:    "exact",
+				})
+				continue
+			}
+			addIssue("file_path", cleanInline, defaultSev, "file_not_found", fmt.Sprintf("当前代码快照中未找到文件 %q", cleanInline))
 			continue
 		}
 		if reCamelClass.MatchString(tok) && !commonTechTerms[tok] && hasAtLeastTwoUpperHumps(tok) {
@@ -485,6 +569,39 @@ func verifySectionWithRepoMap(
 	}
 
 	return anchors, unverified
+}
+
+func isSensitiveEnvPath(p string) bool {
+	for _, seg := range strings.Split(strings.ToLower(strings.TrimSpace(p)), "/") {
+		if seg == ".env" || strings.HasPrefix(seg, ".env.") || strings.HasSuffix(seg, ".env") || strings.Contains(seg, ".env.") {
+			return true
+		}
+	}
+	return false
+}
+
+// hasAdjacentProposedTag 检查反引号路径前后 maxRunes 个字符内是否紧邻 [拟新增] 或 [PROPOSED]（不区分大小写）。
+func hasAdjacentProposedTag(text string, matchStart, matchEnd, maxRunes int) bool {
+	before := tailRunes(text[:matchStart], maxRunes)
+	after := headRunes(text[matchEnd:], maxRunes)
+	window := strings.ToLower(before + " " + after)
+	return strings.Contains(window, "[拟新增]") || strings.Contains(window, "[proposed]")
+}
+
+func tailRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[len(r)-n:])
+}
+
+func headRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
 }
 
 func lookupProtoExact(idx *protoContractIndex, cleanPath, fqSym string) (protoExactHit, bool) {

@@ -401,15 +401,18 @@ func (s *DocTypeStore) UpsertFromDirectorySync(ctx context.Context, dt *DocType,
 
 		dt.ID = existing.ID
 		updates := map[string]any{
-			"display_name":    dt.DisplayName,
-			"short_name":      dt.ShortName,
-			"category":        dt.Category,
-			"description":     dt.Description,
-			"is_builtin":      dt.IsBuiltin,
-			"is_active":       dt.IsActive,
-			"preferred_model": dt.PreferredModel,
-			"timeout_seconds": dt.TimeoutSeconds,
-			"updated_by":      dt.UpdatedBy,
+			"display_name":                   dt.DisplayName,
+			"short_name":                     dt.ShortName,
+			"category":                       dt.Category,
+			"description":                    dt.Description,
+			"is_builtin":                     dt.IsBuiltin,
+			"is_active":                      dt.IsActive,
+			"preferred_model":                dt.PreferredModel,
+			"timeout_seconds":                dt.TimeoutSeconds,
+			"default_intent_kind":            dt.DefaultIntentKind,
+			"default_interaction_mode":       dt.DefaultInteractionMode,
+			"exclude_from_baseline_coverage": dt.ExcludeFromBaselineCoverage,
+			"updated_by":                     dt.UpdatedBy,
 		}
 
 		if existing.LatestAggregateHash != newRev.AggregateHash {

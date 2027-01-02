@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +19,8 @@ import (
 	"code-archdoc/handlers"
 	"code-archdoc/models"
 	"code-archdoc/pkg/agent"
+	"code-archdoc/pkg/publisher"
+	"code-archdoc/pkg/verifier"
 	"code-archdoc/services"
 	commonAudit "code-common/backend/audit"
 
@@ -66,14 +70,25 @@ func setupPreGenTestEnv(t *testing.T, queueCap int) (*m2TestEnv, *models.PreGenS
 	)
 	revSvc := services.NewRevisionService(docStore, docTypeStore, masterStore, driftStore, env.snapSvc)
 	previewSvc := services.NewSourcePreviewService(docStore, masterStore, env.gitSyncer, t.TempDir())
+	publishDir := t.TempDir()
+	sink, err := publisher.NewLocalFSPublishSink(publishDir)
+	if err != nil {
+		t.Fatalf("NewLocalFSPublishSink 失败: %v", err)
+	}
+	publishSvc := services.NewPublishService(docStore, docTypeStore, masterStore, govStore, sink)
 	chatSvc := services.NewChatService(chatStore, docStore, docTypeStore, env.docTypeSvc, govStore, revSvc, env.snapSvc, previewSvc, nil).
 		WithTaskRepo(taskStore).
 		WithAgentRunner(env.agentRunner)
 	reaperSvc := services.NewResourceReaper(services.ReaperConfig{
 		SandboxDir: t.TempDir(),
-		PublishDir: t.TempDir(),
+		PublishDir: publishDir,
 	}, snapStore, govStore, leaseMgr, sched).
 		WithPreGenReaper(preGenStore, taskStore, env.agentRunner)
+
+	driftSvc := services.NewDriftOrchestrator(
+		masterStore, docStore, docTypeStore, env.docTypeSvc, driftStore,
+		rbacSvc, env.genSvc, leaseMgr, t.TempDir(), 15,
+	).WithSnapshotService(env.snapSvc)
 
 	r := gin.New()
 	r.Use(commonAudit.Middleware(config.ModuleKey))
@@ -83,9 +98,10 @@ func setupPreGenTestEnv(t *testing.T, queueCap int) (*m2TestEnv, *models.PreGenS
 		services.NewLLMConfigService(govStore),
 		env.docTypeSvc,
 		env.genSvc,
-	).WithDocumentServices(revSvc, previewSvc, nil).
+	).WithDocumentServices(revSvc, previewSvc, publishSvc).
 		WithChatService(chatSvc).
-		WithPreGenService(preGenSvc)
+		WithPreGenService(preGenSvc).
+		WithGovernanceServices(driftSvc, nil, nil, reaperSvc)
 	appH.RegisterRoutes(r, env.db)
 	env.router = r
 
@@ -512,5 +528,311 @@ func TestWave2PreGenOptimisticLockRound2PreserveAndReaperThreeCleanups(t *testin
 	}
 	if gotConf.AgentSessionID != "" {
 		t.Fatalf("confirmed 终态超 2h 应回收内存 agent_session_id，实际 %q", gotConf.AgentSessionID)
+	}
+}
+
+func copyDirRecursiveForTest(t *testing.T, src, dst string) {
+	t.Helper()
+	if err := filepath.Walk(src, func(p string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if info.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o644)
+	}); err != nil {
+		t.Fatalf("复制测试夹具目录失败: %v", err)
+	}
+}
+
+func TestWave3FeatureDesignLineageManualEditPublishAndAutoPromote(t *testing.T) {
+	env, _, _, _, _, _ := setupPreGenTestEnv(t, 8)
+	// 使用独立临时代码夹具目录，以便测试末尾写入真实新文件验证“编码落地自动转正”
+	fixtureCopy := t.TempDir()
+	copyDirRecursiveForTest(t, env.gitSyncer.fixtureDir, fixtureCopy)
+	env.gitSyncer.fixtureDir = fixtureCopy
+
+	doJSON := func(r *gin.Engine, method, path, tok string, payload any) *httptest.ResponseRecorder {
+		var body *bytes.Reader
+		if payload != nil {
+			b, _ := json.Marshal(payload)
+			body = bytes.NewReader(b)
+		} else {
+			body = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, body)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. 验证 GET /api/doc-types 全栈穿透 feature-design 的 3 个新增元数据字段
+	wDT := doJSON(env.router, http.MethodGet, "/api/doc-types?active=true", env.ownerTok, nil)
+	if wDT.Code != http.StatusOK {
+		t.Fatalf("GET /api/doc-types 失败: %d %s", wDT.Code, wDT.Body.String())
+	}
+	var dtResp struct {
+		Items []services.DocTypeSummaryVO `json:"items"`
+	}
+	_ = json.Unmarshal(wDT.Body.Bytes(), &dtResp)
+	var fdMeta *services.DocTypeSummaryVO
+	for i := range dtResp.Items {
+		if dtResp.Items[i].Slug == "feature-design" {
+			fdMeta = &dtResp.Items[i]
+			break
+		}
+	}
+	if fdMeta == nil {
+		t.Fatalf("GET /api/doc-types 未找到内置模板 feature-design")
+	}
+	if fdMeta.DefaultIntentKind != models.IntentKindFeatureDesign ||
+		fdMeta.DefaultInteractionMode != "guided" ||
+		!fdMeta.ExcludeFromBaselineCoverage ||
+		fdMeta.Category != "方案设计" ||
+		fdMeta.ShortName != "特性设计" {
+		t.Fatalf("feature-design 元数据穿透不正确: %+v", fdMeta)
+	}
+
+	// 2. 创建 feature-design 前置会话 -> 预分析 -> 汇总含 proposed_items 蓝图 -> 确认生成
+	env.agentRunner.mu.Lock()
+	env.agentRunner.health = agent.HealthStatus{Available: true, InstanceGen: 11}
+	chatIdx := 0
+	env.agentRunner.chatTurnFn = func(_ context.Context, req agent.ChatTurnRequest, _ agent.EventHandler) (*agent.ChatTurnResult, error) {
+		chatIdx++
+		if chatIdx == 1 {
+			return &agent.ChatTurnResult{
+				SessionID:   "ses-fd-w3",
+				InstanceGen: 11,
+				AnswerText: `{
+					"code_findings":[{"summary":"订单服务主入口","file_path":"src/order/order_service.cpp","line_start":1,"line_end":20}],
+					"ref_doc_constraints":[],
+					"impact_risks":[{"summary":"急停联动需兼顾既有 CreateOrder"}],
+					"questions":[{"id":"q1","priority":"core_decision","title":"急停状态持久化","prompt":"急停状态是否落库","allow_multiple":false,"options":[{"id":"a","label":"内存态+事件审计","reason":"低延迟","recommended":true},{"id":"b","label":"数据库同步落库","reason":"强一致","recommended":false}]}]
+				}`,
+			}, nil
+		}
+		return &agent.ChatTurnResult{
+			SessionID:   "ses-fd-w3",
+			InstanceGen: 11,
+			AnswerText: `{
+				"goal":"新增急停协调器 EstopCoordinator",
+				"constraints":"保持 OrderService 向后兼容",
+				"non_goals":"不改数据库表结构",
+				"decisions":[{"question_id":"q1","question_title":"急停状态持久化","chosen":"内存态+事件审计","is_default_assumption":false}],
+				"assumptions":[],
+				"slot_outline":[{"slot_id":"design_and_contracts","focus_points":["定义 EstopCoordinator 接口与状态机"]}],
+				"proposed_items":[
+					{"file_path":"include/order/estop_coordinator.h","symbol_kind":"class","fq_symbol":"order::EstopCoordinator","note":"新增急停协调器头文件"}
+				]
+			}`,
+		}, nil
+	}
+	env.agentRunner.runDocFn = func(_ context.Context, req agent.DocGenRequest, _ agent.EventHandler) (*agent.DocGenResult, error) {
+		slots := make(map[string]agent.SlotOutput, len(req.Slots))
+		for _, sl := range req.Slots {
+			md := fmt.Sprintf("本章节说明 %s，基于现有 `src/order/order_service.cpp` 设计。", sl.Title)
+			var cands []verifier.CitedAnchorCandidate
+			cands = append(cands, verifier.CitedAnchorCandidate{
+				Scope:    "module",
+				FilePath: "src/order/order_service.cpp",
+			})
+			if sl.SlotID == "design_and_contracts" {
+				md = "现有入口位于 `src/order/order_service.cpp`，拟新增契约文件 `include/order/estop_coordinator.h` 定义 `order::EstopCoordinator`。\n\n```mermaid\nflowchart TD\n  A[OrderService] --> B[EstopCoordinator]\n  B --> C[BroadcastStop]\n```\n"
+				cands = append(cands, verifier.CitedAnchorCandidate{
+					Scope:      "proposed",
+					FilePath:   "include/order/estop_coordinator.h",
+					SymbolKind: "class",
+					FQSymbol:   "order::EstopCoordinator",
+				})
+			}
+			out := agent.SlotOutput{
+				SlotID:       sl.SlotID,
+				Markdown:     md,
+				CitedAnchors: cands,
+			}
+			slots[sl.SlotID] = out
+			if req.OnSlotCompleted != nil {
+				_ = req.OnSlotCompleted(out)
+			}
+		}
+		return &agent.DocGenResult{
+			SessionID:   "ses-fd-w3",
+			InstanceGen: 11,
+			Slots:       slots,
+		}, nil
+	}
+	env.agentRunner.mu.Unlock()
+
+	wCreate := doJSON(env.router, http.MethodPost, "/api/pregen-sessions", env.ownerTok, map[string]any{
+		"repo_id":       env.repo.ID,
+		"subdirectory":  "",
+		"ref_name":      "master",
+		"doc_type_slug": "feature-design",
+		"intent_kind":   "feature_design",
+		"user_brief":    map[string]any{"goal": "为订单服务新增多轴急停联动保护与协调器接口"},
+	})
+	if wCreate.Code != http.StatusCreated {
+		t.Fatalf("创建 feature-design 会话失败: %d %s", wCreate.Code, wCreate.Body.String())
+	}
+	var sessVO services.PreGenSessionVO
+	_ = json.Unmarshal(wCreate.Body.Bytes(), &sessVO)
+
+	wAna := doJSON(env.router, http.MethodPost, fmt.Sprintf("/api/pregen-sessions/%d/analyze", sessVO.ID), env.ownerTok, map[string]any{})
+	if wAna.Code != http.StatusOK || !strings.Contains(wAna.Body.String(), "event: result") {
+		t.Fatalf("analyze 失败: %d %s", wAna.Code, wAna.Body.String())
+	}
+	wSyn := doJSON(env.router, http.MethodPost, fmt.Sprintf("/api/pregen-sessions/%d/synthesize", sessVO.ID), env.ownerTok, map[string]any{
+		"answers": []map[string]any{{"question_id": "q1", "selected_option_ids": []string{"a"}}},
+	})
+	if wSyn.Code != http.StatusOK || !strings.Contains(wSyn.Body.String(), "event: result") {
+		t.Fatalf("synthesize 失败: %d %s", wSyn.Code, wSyn.Body.String())
+	}
+	wConf := doJSON(env.router, http.MethodPost, fmt.Sprintf("/api/pregen-sessions/%d/confirm", sessVO.ID), env.ownerTok, map[string]any{})
+	if wConf.Code != http.StatusAccepted {
+		t.Fatalf("confirm 失败: %d %s", wConf.Code, wConf.Body.String())
+	}
+	var confResp services.PreGenConfirmVO
+	_ = json.Unmarshal(wConf.Body.Bytes(), &confResp)
+	waitTaskDone(t, env.db, confResp.Task.ID)
+
+	// 查询生成的 feature-design 文档并校验 v1 血缘、proposed_design 证据与 can_approve
+	var docRow models.Document
+	if err := env.db.Where("repo_id = ? AND doc_type_slug = ?", env.repo.ID, "feature-design").First(&docRow).Error; err != nil {
+		t.Fatalf("未找到生成的 feature-design 文档: %v", err)
+	}
+	wDoc := doJSON(env.router, http.MethodGet, fmt.Sprintf("/api/documents/%d", docRow.ID), env.ownerTok, nil)
+	if wDoc.Code != http.StatusOK {
+		t.Fatalf("GET /api/documents/%d 失败: %d %s", docRow.ID, wDoc.Code, wDoc.Body.String())
+	}
+	var docVO services.DocumentDetailVO
+	_ = json.Unmarshal(wDoc.Body.Bytes(), &docVO)
+	if !docVO.ViewingRevision.CanApprove || !docVO.ViewingRevision.VerifierPassed {
+		t.Fatalf("feature-design 首次生成应通过 Verifier 且可审批，实际 report=%+v", docVO.ViewingRevision.VerifierReport)
+	}
+	if docVO.ViewingRevision.PreGenSessionID == nil || *docVO.ViewingRevision.PreGenSessionID != sessVO.ID {
+		t.Fatalf("v1 修订缺少 PreGenSessionID 血缘: got=%v want=%d", docVO.ViewingRevision.PreGenSessionID, sessVO.ID)
+	}
+	if docVO.ViewingRevision.IntentKind != models.IntentKindFeatureDesign {
+		t.Fatalf("v1 修订 IntentKind 应为 feature_design，实际 %q", docVO.ViewingRevision.IntentKind)
+	}
+	if len(docVO.ViewingRevision.ProposedItems) != 1 || docVO.ViewingRevision.ProposedItems[0].FilePath != "include/order/estop_coordinator.h" {
+		t.Fatalf("v1 修订 ProposedItems 持久化不正确: %+v", docVO.ViewingRevision.ProposedItems)
+	}
+	foundProposedAnchor := false
+	for _, sec := range docVO.Sections {
+		if sec.SlotID != "design_and_contracts" {
+			continue
+		}
+		for _, ev := range sec.Evidences {
+			if ev.FilePath == "include/order/estop_coordinator.h" && ev.EvidenceLevel == verifier.EvidenceLevelProposedDesign {
+				foundProposedAnchor = true
+			}
+		}
+	}
+	if !foundProposedAnchor {
+		t.Fatalf("v1 design_and_contracts 应包含 evidence_level=proposed_design 锚点")
+	}
+
+	// 3. 二次手工直编（刻意不带 [拟新增] 前缀）-> 验证 RevisionService 自动继承血缘且不误报 file_not_found
+	wEdit := doJSON(env.router, http.MethodPut, fmt.Sprintf("/api/documents/%d/sections/design_and_contracts", docRow.ID), env.ownerTok, map[string]any{
+		"base_revision_no": docVO.ViewingRevision.RevisionNo,
+		"markdown":         "手工审校补充：复用 `src/order/order_service.cpp`，并在 `include/order/estop_coordinator.h` 中扩展急停广播接口。\n\n```mermaid\nflowchart TD\n  A[OrderService] --> B[EstopCoordinator]\n  B --> C[BroadcastStop]\n```\n",
+		"change_summary":   "手工补充急停细节",
+	})
+	if wEdit.Code != http.StatusOK {
+		t.Fatalf("PUT 手工直编失败: %d %s", wEdit.Code, wEdit.Body.String())
+	}
+	var editedVO services.DocumentDetailVO
+	_ = json.Unmarshal(wEdit.Body.Bytes(), &editedVO)
+	if !editedVO.ViewingRevision.CanApprove {
+		t.Fatalf("手工直编后应因血缘继承保持 can_approve=true，实际 report=%+v", editedVO.ViewingRevision.VerifierReport)
+	}
+	if editedVO.ViewingRevision.PreGenSessionID == nil || *editedVO.ViewingRevision.PreGenSessionID != sessVO.ID {
+		t.Fatalf("手工直编后丢失 PreGenSessionID 血缘: %v", editedVO.ViewingRevision.PreGenSessionID)
+	}
+	if editedVO.ViewingRevision.IntentKind != models.IntentKindFeatureDesign || len(editedVO.ViewingRevision.ProposedItems) != 1 {
+		t.Fatalf("手工直编后丢失 IntentKind/ProposedItems: intent=%s items=%+v", editedVO.ViewingRevision.IntentKind, editedVO.ViewingRevision.ProposedItems)
+	}
+
+	// 4. 定稿发布与导出 Markdown：验证 doc_kind=proposal 且拟新增文件不改写为 404 深链
+	wPub := doJSON(env.router, http.MethodPost, fmt.Sprintf("/api/documents/%d/publish", docRow.ID), env.ownerTok, map[string]any{})
+	if wPub.Code != http.StatusOK {
+		t.Fatalf("POST /publish 失败: %d %s", wPub.Code, wPub.Body.String())
+	}
+	wExp := doJSON(env.router, http.MethodGet, fmt.Sprintf("/api/documents/%d/export?format=markdown", docRow.ID), env.ownerTok, nil)
+	if wExp.Code != http.StatusOK {
+		t.Fatalf("GET /export 失败: %d %s", wExp.Code, wExp.Body.String())
+	}
+	exportedMD := wExp.Body.String()
+	if !strings.Contains(exportedMD, `doc_kind: "proposal"`) && !strings.Contains(exportedMD, "doc_kind: proposal") {
+		t.Fatalf("feature-design 发布 Frontmatter 应映射 doc_kind=proposal，实际:\n%s", exportedMD[:min(len(exportedMD), 600)])
+	}
+	if !strings.Contains(exportedMD, "file=src/order/order_service.cpp") && !strings.Contains(exportedMD, "file=src%2Forder%2Forder_service.cpp") {
+		t.Fatalf("真实源码文件 src/order/order_service.cpp 应改写为源码深链，实际:\n%s", exportedMD)
+	}
+	if strings.Contains(exportedMD, "file=include/order/estop_coordinator.h") || strings.Contains(exportedMD, "file=include%2Forder%2Festop_coordinator.h") {
+		t.Fatalf("拟新增文件 include/order/estop_coordinator.h 严禁改写为 404 源码深链，实际:\n%s", exportedMD)
+	}
+
+	// 5. 编码落地后增量刷新：真实文件已创建 -> 自动从 proposed_design 转正为 text_match / file_exists
+	newHeader := filepath.Join(fixtureCopy, "include", "order", "estop_coordinator.h")
+	if err := os.WriteFile(newHeader, []byte("namespace order {\nclass EstopCoordinator {\npublic:\n  void BroadcastStop();\n};\n}\n"), 0o644); err != nil {
+		t.Fatalf("写入新代码文件失败: %v", err)
+	}
+	env.gitSyncer.commitSHA = "c2c3c4c5c6c7c8c9c0c1c2c3c4c5c6c7c8c9c0c1"
+
+	wInc := doJSON(env.router, http.MethodPost, fmt.Sprintf("/api/documents/%d/incremental-refresh", docRow.ID), env.ownerTok, map[string]any{
+		"slot_ids": []string{"design_and_contracts"},
+	})
+	if wInc.Code != http.StatusAccepted {
+		t.Fatalf("触发增量刷新失败: %d %s", wInc.Code, wInc.Body.String())
+	}
+	var incTask services.GenTaskDetailVO
+	_ = json.Unmarshal(wInc.Body.Bytes(), &incTask)
+	waitTaskDone(t, env.db, incTask.ID)
+
+	wDocAfter := doJSON(env.router, http.MethodGet, fmt.Sprintf("/api/documents/%d", docRow.ID), env.ownerTok, nil)
+	if wDocAfter.Code != http.StatusOK {
+		t.Fatalf("刷新后 GET /api/documents/%d 失败: %d %s", docRow.ID, wDocAfter.Code, wDocAfter.Body.String())
+	}
+	var afterVO services.DocumentDetailVO
+	_ = json.Unmarshal(wDocAfter.Body.Bytes(), &afterVO)
+	if afterVO.ViewingRevision.PreGenSessionID == nil || *afterVO.ViewingRevision.PreGenSessionID != sessVO.ID {
+		t.Fatalf("增量刷新后应继续保留 PreGenSessionID 血缘: got=%v", afterVO.ViewingRevision.PreGenSessionID)
+	}
+	promoted := false
+	for _, sec := range afterVO.Sections {
+		if sec.SlotID != "design_and_contracts" {
+			continue
+		}
+		for _, ev := range sec.Evidences {
+			if ev.FilePath == "include/order/estop_coordinator.h" {
+				if ev.EvidenceLevel == verifier.EvidenceLevelProposedDesign {
+					t.Fatalf("真实文件已创建后，锚点应自动转正而非仍停留在 proposed_design: %+v", ev)
+				}
+				if ev.EvidenceLevel == verifier.EvidenceLevelExactContract ||
+					ev.EvidenceLevel == verifier.EvidenceLevelTextMatch ||
+					ev.EvidenceLevel == verifier.EvidenceLevelFileExists {
+					promoted = true
+				}
+			}
+		}
+	}
+	if !promoted {
+		t.Fatalf("未找到已自动转正的 include/order/estop_coordinator.h 真实代码锚点")
 	}
 }

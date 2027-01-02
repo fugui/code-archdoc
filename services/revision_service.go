@@ -81,19 +81,22 @@ type SectionVO struct {
 }
 
 type ViewingRevisionVO struct {
-	ID               uint                  `json:"id"`
-	RevisionNo       int                   `json:"revision_no"`
-	SnapshotID       uint                  `json:"snapshot_id"`
-	CommitSHA        string                `json:"commit_sha"`
-	Source           string                `json:"source"`
-	SourceRefID      *uint                 `json:"source_ref_id,omitempty"`
-	ChangeSummary    string                `json:"change_summary"`
-	VerifierPassed   bool                  `json:"verifier_passed"`
-	CanApprove       bool                  `json:"can_approve"`
-	SlotCoverageRate float64               `json:"slot_coverage_rate"`
-	VerifierReport   models.VerifierReport `json:"verifier_report"`
-	CreatedBy        uint                  `json:"created_by"`
-	CreatedAt        time.Time             `json:"created_at"`
+	ID               uint                        `json:"id"`
+	RevisionNo       int                         `json:"revision_no"`
+	SnapshotID       uint                        `json:"snapshot_id"`
+	CommitSHA        string                      `json:"commit_sha"`
+	Source           string                      `json:"source"`
+	SourceRefID      *uint                       `json:"source_ref_id,omitempty"`
+	PreGenSessionID  *uint                       `json:"pregen_session_id,omitempty"`
+	IntentKind       string                      `json:"intent_kind,omitempty"`
+	ProposedItems    []verifier.ProposedItemSpec `json:"proposed_items,omitempty"`
+	ChangeSummary    string                      `json:"change_summary"`
+	VerifierPassed   bool                        `json:"verifier_passed"`
+	CanApprove       bool                        `json:"can_approve"`
+	SlotCoverageRate float64                     `json:"slot_coverage_rate"`
+	VerifierReport   models.VerifierReport       `json:"verifier_report"`
+	CreatedBy        uint                        `json:"created_by"`
+	CreatedAt        time.Time                   `json:"created_at"`
 }
 
 type DocumentRevisionSummaryVO struct {
@@ -766,6 +769,7 @@ func (s *RevisionService) ApplyMultiSectionChanges(ctx context.Context, req Appl
 	newRev, newEvs, err := s.verifyAndAppend(
 		ctx, doc, req.BaseRevisionNo, prevRev.SnapshotID, prevRev.CommitSHA, prevRev.DocTypeRevisionID,
 		nil, updatedSnaps, secInputs, prevEvs, source, req.SourceRefID, summary, req.OperatorID,
+		prevRev.PreGenSessionID, prevRev.IntentKind, prevRev.ProposedItemsJSON,
 	)
 	if err != nil {
 		return nil, err
@@ -913,6 +917,7 @@ func (s *RevisionService) ResolveOrphanSection(ctx context.Context, req ResolveO
 	newRev, newEvs, err := s.verifyAndAppend(
 		ctx, doc, req.BaseRevisionNo, prevRev.SnapshotID, prevRev.CommitSHA, prevRev.DocTypeRevisionID,
 		nil, nextSnaps, secInputs, prevEvs, models.RevSourceManualEdit, nil, summary, req.OperatorID,
+		prevRev.PreGenSessionID, prevRev.IntentKind, prevRev.ProposedItemsJSON,
 	)
 	if err != nil {
 		return nil, err
@@ -959,6 +964,7 @@ func (s *RevisionService) RollbackRevision(ctx context.Context, req RollbackRevi
 	newRev, newEvs, err := s.verifyAndAppend(
 		ctx, doc, req.BaseRevisionNo, targetRev.SnapshotID, targetRev.CommitSHA, targetRev.DocTypeRevisionID,
 		nil, snaps, secInputs, targetEvs, models.RevSourceRollback, &refID, summary, req.OperatorID,
+		targetRev.PreGenSessionID, targetRev.IntentKind, targetRev.ProposedItemsJSON,
 	)
 	if err != nil {
 		return nil, err
@@ -987,10 +993,13 @@ func (s *RevisionService) RegenerateWithMerge(ctx context.Context, req Regenerat
 	}
 
 	var (
-		priorSections  []models.DocumentSectionSnapshot
-		priorEvidences map[string][]models.EvidenceAnchor
-		priorEvRows    []models.SectionEvidence
-		priorCommitSHA string
+		priorSections    []models.DocumentSectionSnapshot
+		priorEvidences   map[string][]models.EvidenceAnchor
+		priorEvRows      []models.SectionEvidence
+		priorCommitSHA   string
+		priorPreGenID    *uint
+		priorIntentKind  string
+		priorProposedRaw datatypes.JSON
 	)
 	if doc.CurrentRevisionNo > 0 {
 		prevRev, prevEvs, pErr := s.docRepo.GetRevisionWithSections(ctx, doc.ID, doc.CurrentRevisionNo)
@@ -998,6 +1007,9 @@ func (s *RevisionService) RegenerateWithMerge(ctx context.Context, req Regenerat
 			return nil, pErr
 		}
 		priorCommitSHA = prevRev.CommitSHA
+		priorPreGenID = prevRev.PreGenSessionID
+		priorIntentKind = prevRev.IntentKind
+		priorProposedRaw = prevRev.ProposedItemsJSON
 		priorEvRows = prevEvs
 		priorSections = overlaySectionMetadata(unmarshalSectionSnapshots(prevRev.SectionsJSON), prevEvs)
 		priorEvidences = make(map[string][]models.EvidenceAnchor, len(prevEvs))
@@ -1029,6 +1041,7 @@ func (s *RevisionService) RegenerateWithMerge(ctx context.Context, req Regenerat
 	newRev, newEvs, err := s.verifyAndAppend(
 		ctx, doc, doc.CurrentRevisionNo, req.SnapshotID, req.CommitSHA, req.DocTypeRevision.ID,
 		req.RepoMap, merged.Sections, merged.SectionInputs, priorEvRows, source, req.SourceRefID, summary, req.OperatorID,
+		priorPreGenID, priorIntentKind, priorProposedRaw,
 	)
 	if err != nil {
 		return nil, err
@@ -1056,6 +1069,9 @@ func (s *RevisionService) verifyAndAppend(
 	sourceRefID *uint,
 	changeSummary string,
 	operatorID uint,
+	inheritedPreGenSessionID *uint,
+	inheritedIntentKind string,
+	inheritedProposedItemsJSON datatypes.JSON,
 ) (*models.DocumentRevision, []models.SectionEvidence, error) {
 	dtRev, err := s.docTypeRepo.GetRevisionByID(ctx, docTypeRevID)
 	if err != nil {
@@ -1091,6 +1107,15 @@ func (s *RevisionService) verifyAndAppend(
 	}
 	histRefSpecs := buildHistoricalRefDocSpecs(ctx, s.refDocSvc, priorEvRows, activeRefSpecs)
 
+	effIntentKind := models.NormalizeIntentKind(inheritedIntentKind)
+	effProposedItems := unmarshalVerifierProposedItems(inheritedProposedItemsJSON)
+	effProposedJSON := datatypes.JSON("[]")
+	if len(effProposedItems) > 0 {
+		if b, mErr := json.Marshal(effProposedItems); mErr == nil {
+			effProposedJSON = datatypes.JSON(b)
+		}
+	}
+
 	vRes := s.verifier.Verify(verifier.VerifyInput{
 		CommitSHA:         commitSHA,
 		RepoMap:           providedRepoMap,
@@ -1098,6 +1123,8 @@ func (s *RevisionService) verifyAndAppend(
 		RepoRoot:          repoRoot,
 		ActiveRefDocs:     activeRefSpecs,
 		HistoricalRefDocs: histRefSpecs,
+		IntentKind:        effIntentKind,
+		ProposedItems:     effProposedItems,
 		Slots:             asset.Meta.Slots,
 		Policy:            asset.Meta.VerifyPolicy,
 		Sections:          sectionInputs,
@@ -1120,6 +1147,9 @@ func (s *RevisionService) verifyAndAppend(
 		DocTypeRevisionID:  docTypeRevID,
 		Source:             source,
 		SourceRefID:        sourceRefID,
+		PreGenSessionID:    inheritedPreGenSessionID,
+		IntentKind:         effIntentKind,
+		ProposedItemsJSON:  effProposedJSON,
 		ChangeSummary:      changeSummary,
 		SectionsJSON:       datatypes.JSON(sectionsJSON),
 		FullMarkdown:       fullMD,
@@ -1217,11 +1247,17 @@ func evidenceAnchorsToCandidates(anchors []models.EvidenceAnchor) []verifier.Cit
 	}
 	out := make([]verifier.CitedAnchorCandidate, 0, len(anchors))
 	for _, a := range anchors {
+		scope := strings.TrimSpace(a.Scope)
+		if scope == "" && a.EvidenceLevel == verifier.EvidenceLevelProposedDesign {
+			scope = "proposed"
+		}
 		out = append(out, verifier.CitedAnchorCandidate{
 			FilePath:   a.FilePath,
 			FQSymbol:   a.FQSymbol,
 			SymbolKind: a.SymbolKind,
-			Scope:      a.Scope,
+			Scope:      scope,
+			LineStart:  a.LineStart,
+			LineEnd:    a.LineEnd,
 		})
 	}
 	return out
@@ -1320,6 +1356,9 @@ func (s *RevisionService) buildDocumentDetailVO(
 			CommitSHA:        rev.CommitSHA,
 			Source:           rev.Source,
 			SourceRefID:      rev.SourceRefID,
+			PreGenSessionID:  rev.PreGenSessionID,
+			IntentKind:       models.NormalizeIntentKind(rev.IntentKind),
+			ProposedItems:    unmarshalVerifierProposedItems(rev.ProposedItemsJSON),
 			ChangeSummary:    rev.ChangeSummary,
 			VerifierPassed:   rev.VerifierPassed,
 			CanApprove:       rev.CanApprove,

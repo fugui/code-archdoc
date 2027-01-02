@@ -186,8 +186,12 @@ func DetectCodeDrift(ctx context.Context, in CodeDriftInput) CodeDriftResult {
 		// 统计本章节已具备细粒度符号级锚点的文件集合：
 		// 若同一文件同时存在 file 级提及与精确符号锚点（如 cpp_func），文件修改时仅以细粒度符号指纹判定漂移，
 		// 避免修改同文件内其他无关函数导致整文件级 file_modified 误报（ADR-03 / SC-11）。
+		// ADR-16 D-5.1：两处循环均统一跳过 proposed_design / scope="proposed" 拟新增契约，避免对未落地文件误报漂移。
 		symbolCoveredFiles := make(map[string]bool)
 		for _, anchor := range sec.Evidences {
+			if isProposedDesignAnchor(anchor) {
+				continue
+			}
 			hasSnippet := strings.TrimSpace(anchor.SnippetHash) != "" && anchor.LineStart > 0
 			if hasSnippet || (anchor.SymbolKind != "file" && strings.TrimSpace(anchor.FQSymbol) != "") {
 				if rel := normalizeRelPath(anchor.FilePath); rel != "" {
@@ -197,7 +201,7 @@ func DetectCodeDrift(ctx context.Context, in CodeDriftInput) CodeDriftResult {
 		}
 
 		for _, anchor := range sec.Evidences {
-			if anchor.SymbolKind == "module_doc" {
+			if isProposedDesignAnchor(anchor) || anchor.SymbolKind == "module_doc" {
 				// module_doc 锚点由 ModuleDigestDrift 独立评估并与 Git Diff 漂移合并
 				continue
 			}
@@ -433,6 +437,11 @@ func normalizeRelPath(p string) string {
 		return ""
 	}
 	return cleaned
+}
+
+func isProposedDesignAnchor(a AnchorEvidenceInput) bool {
+	return strings.EqualFold(strings.TrimSpace(a.EvidenceLevel), "proposed_design") ||
+		strings.EqualFold(strings.TrimSpace(a.Scope), "proposed")
 }
 
 func mapKeysSorted(m map[string]bool) []string {

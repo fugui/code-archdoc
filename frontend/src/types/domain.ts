@@ -47,6 +47,9 @@ export interface DocTypeMeta {
   description?: string;
   is_active?: boolean;
   is_builtin?: boolean;
+  default_intent_kind?: IntentKind;
+  default_interaction_mode?: InteractionMode;
+  exclude_from_baseline_coverage?: boolean;
   preferred_model?: string;
   timeout_seconds?: number;
   max_output_tokens?: number;
@@ -306,12 +309,17 @@ export interface ApiErrorBody {
   details?: Record<string, unknown>;
 }
 
-export type EvidenceLevel = 'exact_contract' | 'text_match' | 'file_exists' | 'unverified';
+export type EvidenceLevel =
+  | 'exact_contract'
+  | 'text_match'
+  | 'file_exists'
+  | 'proposed_design'
+  | 'unverified';
 
 export interface EvidenceAnchor {
   anchor_id: string;
   anchor_key: string;
-  scope?: 'module' | 'repo' | 'module_doc' | '';
+  scope?: 'module' | 'repo' | 'module_doc' | 'proposed' | '';
   file_path: string;
   symbol_kind: string;
   fq_symbol: string;
@@ -712,6 +720,9 @@ export interface DocTypeSummaryVO {
   description: string;
   is_builtin: boolean;
   is_active: boolean;
+  default_intent_kind?: IntentKind;
+  default_interaction_mode?: InteractionMode;
+  exclude_from_baseline_coverage?: boolean;
   preferred_model: string;
   timeout_seconds: number;
   slot_count: number;
@@ -1023,6 +1034,9 @@ export interface ViewingRevisionVO {
   commit_sha: string;
   source: RevisionSource;
   source_ref_id?: number | null;
+  pregen_session_id?: number | null;
+  intent_kind?: IntentKind;
+  proposed_items?: ProposedItemSpec[];
   change_summary: string;
   verifier_passed: boolean;
   can_approve: boolean;

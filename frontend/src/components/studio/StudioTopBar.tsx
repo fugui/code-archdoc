@@ -2,6 +2,7 @@ import React from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
+  ClipboardCheck,
   Code2,
   Download,
   History,
@@ -34,6 +35,7 @@ export interface StudioTopBarProps {
   onBackToRepos: () => void;
   onToggleDrawer: () => void;
   onOpenEvidence?: () => void;
+  onOpenPreGenDecisions?: () => void;
   onOpenHistory: () => void;
   onOpenChatRefine: () => void;
   onOpenReviewBasket?: () => void;
@@ -75,6 +77,7 @@ export const StudioTopBar: React.FC<StudioTopBarProps> = ({
   onBackToRepos,
   onToggleDrawer,
   onOpenEvidence,
+  onOpenPreGenDecisions,
   onOpenHistory,
   onOpenChatRefine,
   onOpenReviewBasket,
@@ -182,6 +185,21 @@ export const StudioTopBar: React.FC<StudioTopBarProps> = ({
         )}
 
         <div className="code-archdoc-studio-actions">
+          {doc &&
+            typeof doc.viewing_revision.pregen_session_id === 'number' &&
+            doc.viewing_revision.pregen_session_id > 0 &&
+            onOpenPreGenDecisions && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-small"
+                onClick={onOpenPreGenDecisions}
+                title="查看本文档立项时的目标约束、预分析发现与问答决策档案（只读）"
+              >
+                <ClipboardCheck size={13} />
+                <span>立项与问答决策</span>
+              </button>
+            )}
+
           {doc?.can_write && (
             <button
               type="button"

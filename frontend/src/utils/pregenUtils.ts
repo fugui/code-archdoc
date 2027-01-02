@@ -1,10 +1,17 @@
 import type {
+  DocTypeSummaryVO,
+  EvidenceAnchor,
+  EvidenceLevel,
+  IntentKind,
+  InteractionMode,
   PreGenAnswer,
   PreGenQuestion,
   PreGenQuestionPriority,
   PreGenRound,
   PreGenSessionVO,
   PreGenStatus,
+  ProposedItemSpec,
+  SectionVO,
 } from '../types';
 
 export type PreGenWizardStep = 1 | 2 | 3;
@@ -215,4 +222,188 @@ export function buildActiveDraftSummary(sess: PreGenSessionVO): {
     stepLabel: getPreGenStepLabel(sess.status),
     contextDrift: Boolean(sess.context_drift),
   };
+}
+
+export interface InitialDocTypeSelectionResult {
+  slugs: string[];
+  interactionMode: InteractionMode;
+  intentKind: IntentKind;
+}
+
+/**
+ * 计算生成弹窗打开时的默认选中模板、交互模式与意图类型（ADR-16 Wave 3）：
+ * - 批量模式默认排除 exclude_from_baseline_coverage=true 的特性/方案模板，且强制直出 + reverse_focus；
+ * - 单篇模式若预选单个 default_interaction_mode === 'guided' 的模板（如 feature-design），自动切入引导模式并预置 default_intent_kind。
+ */
+export function resolveInitialModalDocTypeSelection(
+  activeDocTypes: readonly Pick<
+    DocTypeSummaryVO,
+    'slug' | 'default_intent_kind' | 'default_interaction_mode' | 'exclude_from_baseline_coverage'
+  >[],
+  options: {
+    batchMode: boolean;
+    initialDocTypeSlugs?: readonly string[];
+  },
+): InitialDocTypeSelectionResult {
+  const bySlug = new Map(activeDocTypes.map((dt) => [dt.slug, dt]));
+  const baselineTypes = activeDocTypes.filter((dt) => !dt.exclude_from_baseline_coverage);
+
+  if (options.batchMode) {
+    const provided = (options.initialDocTypeSlugs ?? []).filter((s) => bySlug.has(s));
+    const slugs =
+      provided.length > 0
+        ? provided
+        : baselineTypes.length > 0
+          ? [baselineTypes[0].slug]
+          : activeDocTypes.length > 0
+            ? [activeDocTypes[0].slug]
+            : [];
+    return {
+      slugs,
+      interactionMode: 'direct',
+      intentKind: 'reverse_focus',
+    };
+  }
+
+  const provided = (options.initialDocTypeSlugs ?? []).filter((s) => bySlug.has(s));
+  const slugs =
+    provided.length > 0
+      ? provided
+      : baselineTypes.length > 0
+        ? [baselineTypes[0].slug]
+        : activeDocTypes.length > 0
+          ? [activeDocTypes[0].slug]
+          : [];
+
+  if (slugs.length === 1) {
+    const target = bySlug.get(slugs[0]);
+    if (target) {
+      const nextIntent: IntentKind =
+        target.default_intent_kind === 'feature_design' ? 'feature_design' : 'reverse_focus';
+      const nextMode: InteractionMode =
+        target.default_interaction_mode === 'guided' ? 'guided' : 'direct';
+      return {
+        slugs,
+        interactionMode: nextMode,
+        intentKind: nextIntent,
+      };
+    }
+  }
+
+  return {
+    slugs,
+    interactionMode: 'direct',
+    intentKind: 'reverse_focus',
+  };
+}
+
+export function isProposedDesignEvidence(ev: Pick<EvidenceAnchor, 'evidence_level' | 'scope'>): boolean {
+  return ev.evidence_level === 'proposed_design' || ev.scope === 'proposed';
+}
+
+export interface ProposedContractDisplayItem {
+  key: string;
+  file_path: string;
+  symbol_kind?: string;
+  fq_symbol?: string;
+  note?: string;
+  status: 'pending' | 'promoted';
+  slot_ids: string[];
+  promoted_level?: EvidenceLevel;
+}
+
+function normalizeContractPath(p: string): string {
+  return p.trim().replace(/^\.\//, '');
+}
+
+const REAL_LEVEL_RANK: Partial<Record<EvidenceLevel, number>> = {
+  exact_contract: 3,
+  text_match: 2,
+  file_exists: 1,
+};
+
+/**
+ * 聚合文档《拟新增契约清单》（ADR-16 Wave 3）：
+ * 1. 合并修订固化的 viewing_revision.proposed_items 与各章节中的 proposed_design 锚点；
+ * 2. 若某项拟新增文件在当前章节真实代码证据中已命中（exact_contract / text_match / file_exists），自动标注 status='promoted'（已落地转正）；
+ * 3. 与真实源码证据严格分离，不在源码预览中发起 404 请求。
+ */
+export function aggregateProposedContracts(
+  sections: readonly Pick<SectionVO, 'slot_id' | 'evidences'>[],
+  declaredItems?: readonly ProposedItemSpec[],
+): ProposedContractDisplayItem[] {
+  const realFileLevel = new Map<string, EvidenceLevel>();
+  const proposedByKey = new Map<string, ProposedContractDisplayItem>();
+
+  for (const sec of sections ?? []) {
+    for (const ev of sec.evidences ?? []) {
+      const normPath = normalizeContractPath(ev.file_path || '');
+      if (!normPath) continue;
+      if (isProposedDesignEvidence(ev)) {
+        const sym = (ev.fq_symbol || '').trim();
+        const key = `${normPath}#${sym}`;
+        const existing = proposedByKey.get(key);
+        if (existing) {
+          if (!existing.slot_ids.includes(sec.slot_id)) {
+            existing.slot_ids.push(sec.slot_id);
+          }
+          if (!existing.symbol_kind && ev.symbol_kind) {
+            existing.symbol_kind = ev.symbol_kind;
+          }
+        } else {
+          proposedByKey.set(key, {
+            key,
+            file_path: normPath,
+            symbol_kind: ev.symbol_kind || undefined,
+            fq_symbol: sym || undefined,
+            status: 'pending',
+            slot_ids: [sec.slot_id],
+          });
+        }
+      } else {
+        const lvl: EvidenceLevel =
+          ev.evidence_level || (ev.confidence === 'exact' ? 'exact_contract' : 'text_match');
+        const prev = realFileLevel.get(normPath);
+        if (!prev || (REAL_LEVEL_RANK[lvl] ?? 0) > (REAL_LEVEL_RANK[prev] ?? 0)) {
+          realFileLevel.set(normPath, lvl);
+        }
+      }
+    }
+  }
+
+  for (const item of declaredItems ?? []) {
+    const normPath = normalizeContractPath(item.file_path || '');
+    const sym = (item.fq_symbol || '').trim();
+    if (!normPath && !sym) continue;
+    const key = `${normPath}#${sym}`;
+    const existing = proposedByKey.get(key);
+    if (existing) {
+      if (!existing.note && item.note) existing.note = item.note;
+      if (!existing.symbol_kind && item.symbol_kind) existing.symbol_kind = item.symbol_kind;
+      continue;
+    }
+    const promotedLvl = normPath ? realFileLevel.get(normPath) : undefined;
+    // 若该文件路径已经存在带不同 symbol 的 proposed 锚点，检查是否仍未落地
+    const hasPendingSameFile = Array.from(proposedByKey.values()).some(
+      (p) => p.file_path === normPath && p.status === 'pending',
+    );
+    proposedByKey.set(key, {
+      key,
+      file_path: normPath,
+      symbol_kind: item.symbol_kind || undefined,
+      fq_symbol: sym || undefined,
+      note: item.note || undefined,
+      status: promotedLvl && !hasPendingSameFile ? 'promoted' : 'pending',
+      slot_ids: [],
+      promoted_level: promotedLvl && !hasPendingSameFile ? promotedLvl : undefined,
+    });
+  }
+
+  // 排序：待落地拟新增优先，其次已转正，内部按 file_path 字典序
+  return Array.from(proposedByKey.values()).sort((a, b) => {
+    if (a.status !== b.status) {
+      return a.status === 'pending' ? -1 : 1;
+    }
+    return a.key.localeCompare(b.key);
+  });
 }

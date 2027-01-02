@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Code2, History, ListChecks, Maximize2, MessageSquareText, Minimize2, X } from 'lucide-react';
 import type {
   ChatIntentMode,
@@ -6,6 +6,7 @@ import type {
   ReviewCommentAnchor,
   ReviewCommentVO,
 } from '../../types';
+import { aggregateProposedContracts } from '../../utils/pregenUtils';
 import ChatRefineTab from './ChatRefineTab';
 import EvidenceSourceTab, { type EvidenceInspectRequest } from './EvidenceSourceTab';
 import type { RefDocPreviewTarget } from './RefDocPreviewDrawer';
@@ -36,6 +37,7 @@ export interface RightUtilityDrawerProps {
   onClearDraftContext?: () => void;
   onAppliedProposal?: (appliedSlots: string[], commentIds: number[]) => void;
   onInspectRefDoc?: (target: RefDocPreviewTarget) => void;
+  onJumpToSlot?: (slotId: string) => void;
 }
 
 function renderDrawerTitle(
@@ -97,8 +99,16 @@ export const RightUtilityDrawer: React.FC<RightUtilityDrawerProps> = ({
   onClearDraftContext,
   onAppliedProposal,
   onInspectRefDoc,
+  onJumpToSlot,
 }) => {
   const openCount = reviewComments.filter((c) => c.status === 'open').length;
+  const proposedContracts = useMemo(
+    () =>
+      doc
+        ? aggregateProposedContracts(doc.sections, doc.viewing_revision.proposed_items)
+        : [],
+    [doc],
+  );
 
   return (
     <aside className="code-archdoc-studio-right">
@@ -133,7 +143,11 @@ export const RightUtilityDrawer: React.FC<RightUtilityDrawerProps> = ({
 
       <div className="code-archdoc-right-body">
         {activeTab === 'evidence' ? (
-          <EvidenceSourceTab request={evidenceRequest} />
+          <EvidenceSourceTab
+            request={evidenceRequest}
+            proposedContracts={proposedContracts}
+            onJumpToSlot={onJumpToSlot}
+          />
         ) : activeTab === 'chat' ? (
           doc ? (
             <ChatRefineTab

@@ -1,9 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Code2, Crosshair, FileCode2, Loader2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Code2,
+  Crosshair,
+  FileCode2,
+  FilePlus2,
+  Loader2,
+} from 'lucide-react';
 import { EmptyState } from '@code/common';
 import { getSourcePreview } from '../../api/documents';
 import type { SourcePreviewVO } from '../../types';
 import { formatApiError } from '../../utils/errorMessages';
+import type { ProposedContractDisplayItem } from '../../utils/pregenUtils';
 import { shortSha } from '../../utils/urlQuery';
 
 export interface EvidenceInspectRequest {
@@ -19,9 +28,15 @@ export interface EvidenceInspectRequest {
 
 export interface EvidenceSourceTabProps {
   request: EvidenceInspectRequest | null;
+  proposedContracts?: ProposedContractDisplayItem[];
+  onJumpToSlot?: (slotId: string) => void;
 }
 
-export const EvidenceSourceTab: React.FC<EvidenceSourceTabProps> = ({ request }) => {
+export const EvidenceSourceTab: React.FC<EvidenceSourceTabProps> = ({
+  request,
+  proposedContracts = [],
+  onJumpToSlot,
+}) => {
   const [loading, setLoading] = useState<boolean>(false);
   const [preview, setPreview] = useState<SourcePreviewVO | null>(null);
   const [errorTitle, setErrorTitle] = useState<string>('');
@@ -84,20 +99,92 @@ export const EvidenceSourceTab: React.FC<EvidenceSourceTabProps> = ({ request })
     return preview.content.replace(/\r\n/g, '\n').split('\n');
   }, [preview]);
 
+  const pendingProposedCount = proposedContracts.filter((p) => p.status === 'pending').length;
+  const promotedProposedCount = proposedContracts.filter((p) => p.status === 'promoted').length;
+
+  const renderProposedPanel = () => {
+    if (proposedContracts.length === 0) return null;
+    return (
+      <section className="code-archdoc-proposed-panel">
+        <div className="code-archdoc-proposed-panel-head">
+          <div className="code-archdoc-proposed-panel-title">
+            <FilePlus2 size={14} />
+            <span>《拟新增契约清单》（{proposedContracts.length}）</span>
+          </div>
+          <div className="code-archdoc-proposed-panel-stats">
+            {pendingProposedCount > 0 && (
+              <span className="code-badge code-badge--purple">待落地 {pendingProposedCount}</span>
+            )}
+            {promotedProposedCount > 0 && (
+              <span className="code-badge code-badge--success">
+                <CheckCircle2 size={11} />
+                <span>已转正 {promotedProposedCount}</span>
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="code-archdoc-proposed-panel-hint">
+          拟新增设计契约与真实源码证据严格隔离展示，不计入代码 404 深链；待代码创建后刷新文档将自动转正为真实代码证据。
+        </div>
+        <div className="code-archdoc-proposed-panel-list">
+          {proposedContracts.map((item) => (
+            <div key={item.key} className="code-archdoc-proposed-item">
+              <div className="code-archdoc-proposed-item-head">
+                <code className="code-archdoc-mono text-truncate" title={item.file_path}>
+                  {item.file_path}
+                </code>
+                {item.status === 'promoted' ? (
+                  <span className="code-badge code-badge--success">已落地转正</span>
+                ) : (
+                  <span className="code-badge code-badge--purple">拟新增·未落地</span>
+                )}
+              </div>
+              <div className="code-archdoc-proposed-item-meta">
+                {item.symbol_kind && (
+                  <span className="code-badge code-badge--muted">{item.symbol_kind}</span>
+                )}
+                {item.fq_symbol && (
+                  <code className="code-archdoc-mono">{item.fq_symbol}</code>
+                )}
+                {item.slot_ids.map((sid) => (
+                  <button
+                    key={sid}
+                    type="button"
+                    className="btn btn-text btn-small"
+                    onClick={() => onJumpToSlot?.(sid)}
+                  >
+                    [{sid}]
+                  </button>
+                ))}
+              </div>
+              {item.note && (
+                <div className="code-archdoc-proposed-item-note">{item.note}</div>
+              )}
+            </div>
+          ))}
+        </div>
+      </section>
+    );
+  };
+
   if (!request) {
     return (
-      <EmptyState
-        compact
-        type="folder"
-        icon={<Code2 size={32} />}
-        title="点击正文中的源码证据标签"
-        description="支持按快照 Commit 只读预览沙箱源码、精确高亮引用行区间及跨提交符号重定位。"
-      />
+      <div className="code-archdoc-evidence-tab">
+        {renderProposedPanel()}
+        <EmptyState
+          compact
+          type="folder"
+          icon={<Code2 size={32} />}
+          title="点击正文中的源码证据标签"
+          description="支持按快照 Commit 只读预览沙箱源码、精确高亮引用行区间及跨提交符号重定位。"
+        />
+      </div>
     );
   }
 
   return (
     <div className="code-archdoc-evidence-tab">
+      {renderProposedPanel()}
       <div className="code-archdoc-evidence-meta">
         <div className="code-archdoc-evidence-path-row">
           <FileCode2 size={15} />

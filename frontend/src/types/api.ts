@@ -5,6 +5,7 @@ import type {
   DriftFilterType,
   FrozenBlueprint,
   IntentKind,
+  InteractionMode,
   ModuleDigestSourceConfig,
   ModuleDiscoveryStrategy,
   PreGenAnswer,
@@ -266,6 +267,9 @@ export interface CreateDocTypePayload {
   category?: string;
   description: string;
   is_active?: boolean;
+  default_intent_kind?: IntentKind;
+  default_interaction_mode?: InteractionMode;
+  exclude_from_baseline_coverage?: boolean;
   preferred_model?: string;
   timeout_seconds: number;
   max_output_tokens?: number;

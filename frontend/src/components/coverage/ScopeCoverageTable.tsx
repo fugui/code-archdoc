@@ -1,5 +1,6 @@
 import React from 'react';
 import type { DocTypeSummaryVO, RepoScopeCoverageVO } from '../../types';
+import { filterBaselineDocTypes } from '../../utils/docTypeUtils';
 import { shortSha } from '../../utils/urlQuery';
 import ArchElementBadge from './ArchElementBadge';
 import CoverageActionButtons from './CoverageActionButtons';
@@ -67,7 +68,7 @@ export const ScopeCoverageTable: React.FC<ScopeCoverageTableProps> = ({
           <th>仓库 / 子目录范围</th>
           {showArchColumn && <th>所属架构元素</th>}
           <th>负责人与提交</th>
-          <th>文档覆盖（{docTypes.length} 类）</th>
+          <th>文档覆盖（{filterBaselineDocTypes(docTypes).length} 类）</th>
           <th className="code-archdoc-coverage-actions-col">操作</th>
         </tr>
       </thead>

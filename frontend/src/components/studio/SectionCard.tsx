@@ -5,6 +5,7 @@ import {
   Check,
   Code2,
   Edit3,
+  FilePlus2,
   Lock,
   MessageSquarePlus,
   MessageSquareText,
@@ -22,6 +23,7 @@ import type {
 } from '../../types';
 import { buildInlineAnchorFromText } from '../../utils/reviewAnchor';
 import { formatRefCitationBadgeLabel } from '../../utils/refDocUtils';
+import { isProposedDesignEvidence } from '../../utils/pregenUtils';
 import type { EvidenceDeepLinkParams } from '../../utils/urlQuery';
 import SectionInlineEditor from './SectionInlineEditor';
 import SectionMarkdownRenderer from './SectionMarkdownRenderer';
@@ -378,56 +380,91 @@ export const SectionCard: React.FC<SectionCardProps> = ({
         </div>
       )}
 
-      {/* 章节证据锚点标签栏（ADR-15 四级证据分级展示） */}
-      {section.evidences && section.evidences.length > 0 && (
-        <div className="code-archdoc-evidence-bar">
-          <span className="code-archdoc-evidence-bar-label">
-            <Code2 size={13} />
-            <span>源码证据 ({section.evidences.length})</span>
-          </span>
-          <div className="code-archdoc-evidence-chips">
-            {section.evidences.map((ev) => {
-              const level =
-                ev.evidence_level ||
-                (ev.confidence === 'exact' ? 'exact_contract' : 'text_match');
-              const levelLabel =
-                level === 'exact_contract'
-                  ? '精确契约'
-                  : level === 'text_match'
-                    ? '文本命中'
-                    : level === 'file_exists'
-                      ? '文件存在'
-                      : '待核实';
-              const isExact = level === 'exact_contract' || level === 'text_match';
-              return (
-                <button
-                  key={ev.anchor_id || `${ev.file_path}-${ev.line_start}-${ev.fq_symbol}`}
-                  type="button"
-                  className={`code-archdoc-evidence-chip ${
-                    isExact
-                      ? 'code-archdoc-evidence-chip--exact'
-                      : 'code-archdoc-evidence-chip--heuristic'
-                  }`}
-                  onClick={() => onInspectEvidence(ev)}
-                  title={`${ev.fq_symbol || ev.file_path} (${ev.file_path}:${ev.line_start}-${ev.line_end}) · ${levelLabel}${ev.snippet_hash ? ` · ${ev.snippet_hash}` : ''}`}
-                >
-                  <span className="code-badge code-badge--muted">{levelLabel}</span>
-                  <span className="code-archdoc-evidence-chip-file">{ev.file_path}</span>
-                  {ev.line_start > 0 && (
-                    <span className="code-archdoc-evidence-chip-lines">
-                      L{ev.line_start}
-                      {ev.line_end > ev.line_start ? `-${ev.line_end}` : ''}
-                    </span>
-                  )}
-                  {ev.fq_symbol && (
-                    <span className="code-archdoc-evidence-chip-sym">{ev.fq_symbol}</span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
+      {/* 章节证据锚点标签栏（ADR-15 四级证据 + ADR-16 拟新增契约独立分离展示） */}
+      {(() => {
+        const allEv = section.evidences ?? [];
+        const realEvidences = allEv.filter((ev) => !isProposedDesignEvidence(ev));
+        const proposedEvidences = allEv.filter((ev) => isProposedDesignEvidence(ev));
+        return (
+          <>
+            {realEvidences.length > 0 && (
+              <div className="code-archdoc-evidence-bar">
+                <span className="code-archdoc-evidence-bar-label">
+                  <Code2 size={13} />
+                  <span>源码证据 ({realEvidences.length})</span>
+                </span>
+                <div className="code-archdoc-evidence-chips">
+                  {realEvidences.map((ev) => {
+                    const level =
+                      ev.evidence_level ||
+                      (ev.confidence === 'exact' ? 'exact_contract' : 'text_match');
+                    const levelLabel =
+                      level === 'exact_contract'
+                        ? '精确契约'
+                        : level === 'text_match'
+                          ? '文本命中'
+                          : level === 'file_exists'
+                            ? '文件存在'
+                            : '待核实';
+                    const isExact = level === 'exact_contract' || level === 'text_match';
+                    return (
+                      <button
+                        key={ev.anchor_id || `${ev.file_path}-${ev.line_start}-${ev.fq_symbol}`}
+                        type="button"
+                        className={`code-archdoc-evidence-chip ${
+                          isExact
+                            ? 'code-archdoc-evidence-chip--exact'
+                            : 'code-archdoc-evidence-chip--heuristic'
+                        }`}
+                        onClick={() => onInspectEvidence(ev)}
+                        title={`${ev.fq_symbol || ev.file_path} (${ev.file_path}:${ev.line_start}-${ev.line_end}) · ${levelLabel}${ev.snippet_hash ? ` · ${ev.snippet_hash}` : ''}`}
+                      >
+                        <span className="code-badge code-badge--muted">{levelLabel}</span>
+                        <span className="code-archdoc-evidence-chip-file">{ev.file_path}</span>
+                        {ev.line_start > 0 && (
+                          <span className="code-archdoc-evidence-chip-lines">
+                            L{ev.line_start}
+                            {ev.line_end > ev.line_start ? `-${ev.line_end}` : ''}
+                          </span>
+                        )}
+                        {ev.fq_symbol && (
+                          <span className="code-archdoc-evidence-chip-sym">{ev.fq_symbol}</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {proposedEvidences.length > 0 && (
+              <div className="code-archdoc-proposed-bar">
+                <span className="code-archdoc-evidence-bar-label">
+                  <FilePlus2 size={13} />
+                  <span>拟新增契约 ({proposedEvidences.length})</span>
+                </span>
+                <div className="code-archdoc-evidence-chips">
+                  {proposedEvidences.map((ev) => (
+                    <button
+                      key={ev.anchor_id || `proposed-${ev.file_path}-${ev.fq_symbol}`}
+                      type="button"
+                      className="code-archdoc-proposed-chip"
+                      onClick={() => onInspectEvidence(ev)}
+                      title={`拟新增设计契约（尚未编码落地）：${ev.file_path}${ev.fq_symbol ? ` · ${ev.fq_symbol}` : ''} — 点击查看《拟新增契约清单》`}
+                    >
+                      <span className="code-badge code-badge--purple">拟新增</span>
+                      <span className="code-archdoc-evidence-chip-file">{ev.file_path}</span>
+                      {ev.fq_symbol && (
+                        <span className="code-archdoc-evidence-chip-sym">{ev.fq_symbol}</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </>
+        );
+      })()}
 
       {/* 架构参考文档引用徽章（严格与真实源码证据分离展示，ADR-10） */}
       {section.ref_citations && section.ref_citations.length > 0 && (

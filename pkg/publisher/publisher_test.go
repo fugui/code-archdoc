@@ -460,3 +460,37 @@ func TestRenderMarkdownTargetAwareAndGraduateToGit(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderMarkdownSkipsProposedDeepLinksAndMapsProposalDocKind(t *testing.T) {
+	if got := MapFrontmatterDocKind("feature-design", "feature_design"); got != "proposal" {
+		t.Fatalf("期望 feature-design 映射为 proposal，实际 %q", got)
+	}
+
+	out := RenderMarkdown(RenderInput{
+		Frontmatter: FrontmatterData{
+			Title:     "多轴急停特性设计",
+			Repo:      "motion-ctrl",
+			DocType:   "feature-design",
+			DocKind:   MapFrontmatterDocKind("feature-design", "feature_design"),
+			DocID:     88,
+			CommitSHA: "abc1234",
+		},
+		BodyMarkdown: "已有代码 `motion/planner.cpp` 与拟新增文件 `motion/estop_coordinator.h` [拟新增]。",
+		Evidences: []EvidenceRef{
+			{FilePath: "motion/planner.cpp", EvidenceLevel: "file_exists", LineStart: 1, LineEnd: 10},
+			{Scope: "proposed", FilePath: "motion/estop_coordinator.h", EvidenceLevel: "proposed_design"},
+		},
+	})
+	if !strings.Contains(out.Markdown, `doc_kind: "proposal"`) {
+		t.Fatalf("期望 Frontmatter 包含 doc_kind: \"proposal\":\n%s", out.Markdown)
+	}
+	if !strings.Contains(out.Markdown, "/archdoc/docs/88/evidence?") {
+		t.Fatalf("期望已有代码文件正常改写为源码深链:\n%s", out.Markdown)
+	}
+	if strings.Contains(out.Markdown, "estop_coordinator.h&") || strings.Contains(out.Markdown, "file=motion%2Festop_coordinator.h") {
+		t.Fatalf("拟新增文件不应改写为 404 深链:\n%s", out.Markdown)
+	}
+	if !strings.Contains(out.Markdown, "`motion/estop_coordinator.h`") {
+		t.Fatalf("拟新增文件反引号文本应保持原样:\n%s", out.Markdown)
+	}
+}

@@ -17,25 +17,25 @@ func TestBuiltinSeedIdempotentAndNoOverwrite(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. 首次 Seed 应写出全部 5 类内置 DocType，且总槽位数严格为 19
+	// 1. 首次 Seed 应写出全部 6 类内置 DocType（ADR-16 新增 feature-design），且总槽位数严格为 24
 	seeded1, err := reg.SeedBuiltin()
 	if err != nil {
 		t.Fatalf("首次 Seed 失败: %v", err)
 	}
-	if len(seeded1) != 5 {
-		t.Fatalf("期望首次 Seed 5 类 DocType，实际 %d (%v)", len(seeded1), seeded1)
+	if len(seeded1) != 6 {
+		t.Fatalf("期望首次 Seed 6 类 DocType，实际 %d (%v)", len(seeded1), seeded1)
 	}
 
 	bundles1, err := reg.LoadAll()
 	if err != nil {
 		t.Fatalf("首次 LoadAll 失败: %v", err)
 	}
-	if len(bundles1) != 5 {
-		t.Fatalf("期望加载 5 类 DocType，实际 %d", len(bundles1))
+	if len(bundles1) != 6 {
+		t.Fatalf("期望加载 6 类 DocType，实际 %d", len(bundles1))
 	}
 
 	totalSlots := 0
-	hashBefore := make(map[string]string, 5)
+	hashBefore := make(map[string]string, 6)
 	for _, b := range bundles1 {
 		totalSlots += len(b.Meta.Slots)
 		hashBefore[b.Slug] = b.AggregateHash
@@ -46,8 +46,8 @@ func TestBuiltinSeedIdempotentAndNoOverwrite(t *testing.T) {
 			t.Fatalf("内置类型 %s 应包含非空 short_name 与 category，实际=%+v", b.Slug, b.Meta)
 		}
 	}
-	if totalSlots != 19 {
-		t.Fatalf("期望 5 类内置 DocType 共计 19 个稳定槽位，实际 %d", totalSlots)
+	if totalSlots != 24 {
+		t.Fatalf("期望 6 类内置 DocType 共计 24 个稳定槽位，实际 %d", totalSlots)
 	}
 
 	// 验证 5 套内置模板已升级为蓝图 v2（schema_version=2，无旧 IR/预算/工具字段，含 instruction/acceptance_criteria/focus_globs）
@@ -316,8 +316,8 @@ func TestSeedBuiltinUpgradesV1WithBackup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("v1->v2 升级 SeedBuiltin 失败: %v", err)
 	}
-	if len(seeded) != 5 {
-		t.Fatalf("期望 1 升级 + 4 新建 = 5，实际 %v", seeded)
+	if len(seeded) != 6 {
+		t.Fatalf("期望 1 升级 + 5 新建 = 6，实际 %v", seeded)
 	}
 
 	// 验证旧目录已备份至 .backup_v1/

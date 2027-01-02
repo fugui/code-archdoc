@@ -1,0 +1,115 @@
+{
+  "schema_version": 2,
+  "name": "feature-design",
+  "display_name": "新特性与变更设计",
+  "short_name": "特性设计",
+  "category": "方案设计",
+  "description": "面向新特性开发与存量模块变更的 Spec-First 方案设计文档：对齐业务目标、现状基线与影响面、核心架构与拟新增接口/表/结构契约、边界取舍及 TDD 灰度回滚预案",
+  "is_active": true,
+  "is_builtin": true,
+  "timeout_seconds": 7200,
+  "default_intent_kind": "feature_design",
+  "default_interaction_mode": "guided",
+  "exclude_from_baseline_coverage": true,
+  "scope_profile": {
+    "max_depth": 12,
+    "include_tests": false
+  },
+  "slots": [
+    {
+      "slot_id": "background_and_goals",
+      "title": "1. 背景、业务目标与明确 Non-Goals",
+      "ownership": "hybrid",
+      "required": true,
+      "min_chars": 40,
+      "focus_globs": [
+        "README*",
+        "docs/**"
+      ],
+      "instruction": "结合用户初始意图、已敲定决策与待确认假设，清晰阐述本次特性或变更的业务背景、核心验收目标、已知约束以及明确不做（Non-Goals）的范围边界。",
+      "acceptance_criteria": [
+        "清晰列出本次设计的核心目标、量化约束与明确不做（Non-Goals）",
+        "完整呈现前期对齐中敲定的关键决策与待确认假设"
+      ]
+    },
+    {
+      "slot_id": "current_state_and_impact",
+      "title": "2. 现有代码基线切入点、上位约束与影响面",
+      "ownership": "auto",
+      "required": true,
+      "min_chars": 40,
+      "focus_globs": [
+        "src/**",
+        "internal/**",
+        "pkg/**",
+        "services/**",
+        "proto/**"
+      ],
+      "instruction": "基于真实源码与挂载参考文档说明现有实现切入点、扩展点位置、命中的上位架构约束及上下游跨模块影响面。所有已有文件路径与符号必须严格锚定当前真实代码。",
+      "acceptance_criteria": [
+        "准确定位现有代码切入点并附带真实文件路径与行号引用",
+        "列出受影响的上下游模块、协议或配置兼容性评估"
+      ]
+    },
+    {
+      "slot_id": "design_and_contracts",
+      "title": "3. 核心架构方案、状态流转与拟新增契约",
+      "ownership": "hybrid",
+      "required": true,
+      "min_chars": 40,
+      "focus_globs": [
+        "src/**",
+        "services/**",
+        "models/**",
+        "handlers/**",
+        "proto/**"
+      ],
+      "instruction": "给出核心架构演进方案、Mermaid 时序图或状态流转图，以及拟新增的文件、类/函数、HTTP/RPC 接口、数据表或结构契约。对于尚不存在于当前代码仓的拟新增路径或符号，必须在正文反引号旁标注 [拟新增] 并在 cited_anchors 中声明 scope: \"proposed\"。",
+      "acceptance_criteria": [
+        "包含合规的 Mermaid 架构图/时序图/状态机图展示核心演进链路",
+        "清晰区分已有源码基线与 [拟新增] 接口/结构/文件契约"
+      ]
+    },
+    {
+      "slot_id": "risks_and_boundaries",
+      "title": "4. 异常/并发/安全边界条件与方案取舍",
+      "ownership": "auto",
+      "required": true,
+      "min_chars": 40,
+      "focus_globs": [
+        "src/**",
+        "services/**",
+        "pkg/**",
+        "config/**"
+      ],
+      "instruction": "系统分析并发竞争、超时中断、权限越界、凭据防泄漏、幂等防重与异常回滚等边界条件，并记录备选方案对比与最终取舍理由。",
+      "acceptance_criteria": [
+        "覆盖并发安全、权限与敏感数据隔离、异常降级等关键边界",
+        "给出明确的候选方案对比与最终选型依据"
+      ]
+    },
+    {
+      "slot_id": "verification_and_rollout",
+      "title": "5. TDD 测试矩阵、兼容性灰度与回滚预案",
+      "ownership": "auto",
+      "required": true,
+      "min_chars": 40,
+      "focus_globs": [
+        "Makefile",
+        "config/**",
+        "scripts/**"
+      ],
+      "instruction": "给出面向研发与测试落地的 TDD 单测/集成测试用例矩阵（正常、边界、异常、越权路径）、数据迁移或兼容性开关、灰度发布步骤与快速回滚预案。",
+      "acceptance_criteria": [
+        "提供可执行的 TDD 验收用例矩阵（覆盖正向、边界、异常与权限拦截）",
+        "明确兼容性切换、上线观测指标与失败回滚步骤"
+      ]
+    }
+  ],
+  "verify_policy": {
+    "strict_symbol_check": false,
+    "require_mermaid": true,
+    "max_mermaid_nodes": 35,
+    "max_mermaid_edges": 60
+  }
+}

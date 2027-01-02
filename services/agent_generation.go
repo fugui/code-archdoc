@@ -27,16 +27,19 @@ import (
 )
 
 type docTypeExecPlan struct {
-	slug           string
-	asset          *doctype.AssetBundle
-	revID          uint
-	existingDoc    *models.Document
-	priorCommitSHA string
-	priorOrdered   []models.DocumentSectionSnapshot
-	priorEvRows    []models.SectionEvidence
-	priorSections  map[string]models.DocumentSectionSnapshot
-	priorEvAnchors map[string][]models.EvidenceAnchor
-	reviewGuidance map[string][]string
+	slug                 string
+	asset                *doctype.AssetBundle
+	revID                uint
+	existingDoc          *models.Document
+	priorCommitSHA       string
+	priorEvRows          []models.SectionEvidence
+	priorOrdered         []models.DocumentSectionSnapshot
+	priorSections        map[string]models.DocumentSectionSnapshot
+	priorEvAnchors       map[string][]models.EvidenceAnchor
+	priorPreGenSessionID *uint
+	priorIntentKind      string
+	priorProposedItems   []verifier.ProposedItemSpec
+	reviewGuidance       map[string][]string
 }
 
 // WithAgentRunner 注入 ADR-15 单常驻 OpenCode AgentRunner 防腐层及可选并发上限。
@@ -395,6 +398,9 @@ func (o *GenerationOrchestrator) executeGenerateTaskWithAgentRunner(
 			if exDoc.CurrentRevisionNo > 0 {
 				if prevRev, prevEvs, pErr := o.docRepo.GetRevisionWithSections(dbCtx, exDoc.ID, exDoc.CurrentRevisionNo); pErr == nil && prevRev != nil {
 					plan.priorCommitSHA = prevRev.CommitSHA
+					plan.priorPreGenSessionID = prevRev.PreGenSessionID
+					plan.priorIntentKind = prevRev.IntentKind
+					plan.priorProposedItems = unmarshalVerifierProposedItems(prevRev.ProposedItemsJSON)
 					plan.priorEvRows = prevEvs
 					snaps := overlaySectionMetadata(unmarshalSectionSnapshots(prevRev.SectionsJSON), prevEvs)
 					plan.priorOrdered = snaps
@@ -832,16 +838,19 @@ func (o *GenerationOrchestrator) executeIncrementalRefreshWithAgentRunner(
 
 	priorOrdered := overlaySectionMetadata(unmarshalSectionSnapshots(prevRev.SectionsJSON), prevEvs)
 	plan := &docTypeExecPlan{
-		slug:           latestDoc.DocTypeSlug,
-		asset:          asset,
-		revID:          dtRev.ID,
-		existingDoc:    latestDoc,
-		priorCommitSHA: prevRev.CommitSHA,
-		priorOrdered:   priorOrdered,
-		priorEvRows:    prevEvs,
-		priorSections:  make(map[string]models.DocumentSectionSnapshot, len(priorOrdered)),
-		priorEvAnchors: make(map[string][]models.EvidenceAnchor, len(prevEvs)),
-		reviewGuidance: o.buildReviewGuidanceMap(dbCtx, latestDoc.ID),
+		slug:                 latestDoc.DocTypeSlug,
+		asset:                asset,
+		revID:                dtRev.ID,
+		existingDoc:          latestDoc,
+		priorCommitSHA:       prevRev.CommitSHA,
+		priorPreGenSessionID: prevRev.PreGenSessionID,
+		priorIntentKind:      prevRev.IntentKind,
+		priorProposedItems:   unmarshalVerifierProposedItems(prevRev.ProposedItemsJSON),
+		priorOrdered:         priorOrdered,
+		priorEvRows:          prevEvs,
+		priorSections:        make(map[string]models.DocumentSectionSnapshot, len(priorOrdered)),
+		priorEvAnchors:       make(map[string][]models.EvidenceAnchor, len(prevEvs)),
+		reviewGuidance:       o.buildReviewGuidanceMap(dbCtx, latestDoc.ID),
 	}
 	for _, sn := range priorOrdered {
 		plan.priorSections[sn.SlotID] = sn
@@ -1230,6 +1239,9 @@ func (o *GenerationOrchestrator) executeSingleSlotRetryWithAgentRunner(
 		if exDoc.CurrentRevisionNo > 0 {
 			if prevRev, prevEvs, pErr := o.docRepo.GetRevisionWithSections(dbCtx, exDoc.ID, exDoc.CurrentRevisionNo); pErr == nil && prevRev != nil {
 				plan.priorCommitSHA = prevRev.CommitSHA
+				plan.priorPreGenSessionID = prevRev.PreGenSessionID
+				plan.priorIntentKind = prevRev.IntentKind
+				plan.priorProposedItems = unmarshalVerifierProposedItems(prevRev.ProposedItemsJSON)
 				plan.priorEvRows = prevEvs
 				plan.priorOrdered = overlaySectionMetadata(unmarshalSectionSnapshots(prevRev.SectionsJSON), prevEvs)
 				for _, sn := range plan.priorOrdered {
@@ -1501,6 +1513,26 @@ func (o *GenerationOrchestrator) persistAgentGeneratedDocument(
 		historicalRefSpecs = extractHistoricalRefDocSpecs(plan.priorEvRows)
 	}
 
+	var (
+		revPreGenID      = plan.priorPreGenSessionID
+		revIntentKind    = models.NormalizeIntentKind(plan.priorIntentKind)
+		revProposedItems = plan.priorProposedItems
+	)
+	if taskRow, _, tErr := o.taskRepo.GetTaskWithSlots(dbCtx, taskID); tErr == nil && taskRow != nil {
+		if taskRow.PreGenSessionID != nil && *taskRow.PreGenSessionID > 0 {
+			revPreGenID = taskRow.PreGenSessionID
+		}
+		if strings.TrimSpace(taskRow.IntentKind) != "" {
+			revIntentKind = models.NormalizeIntentKind(taskRow.IntentKind)
+		}
+		if extracted := extractProposedItemsFromBriefJSON(taskRow.GenerationBriefJSON); len(extracted) > 0 {
+			revProposedItems = extracted
+		}
+	}
+	if revIntentKind == models.IntentKindReverseFocus && plan.asset != nil && strings.TrimSpace(plan.asset.Meta.DefaultIntentKind) == models.IntentKindFeatureDesign && plan.priorIntentKind == "" {
+		revIntentKind = models.IntentKindFeatureDesign
+	}
+
 	vRes := o.verifier.Verify(verifier.VerifyInput{
 		CommitSHA:         commitSHA,
 		RepoMap:           rm,
@@ -1509,6 +1541,8 @@ func (o *GenerationOrchestrator) persistAgentGeneratedDocument(
 		ModuleDigestsV2:   moduleDigestsV2,
 		ActiveRefDocs:     activeRefSpecs,
 		HistoricalRefDocs: historicalRefSpecs,
+		IntentKind:        revIntentKind,
+		ProposedItems:     revProposedItems,
 		Slots:             plan.asset.Meta.Slots,
 		Policy:            plan.asset.Meta.VerifyPolicy,
 		Sections:          verifySections,
@@ -1541,6 +1575,13 @@ func (o *GenerationOrchestrator) persistAgentGeneratedDocument(
 		changeSummary = "OpenCode 章节级增量刷新"
 	}
 
+	proposedItemsJSON := datatypes.JSON("[]")
+	if len(revProposedItems) > 0 {
+		if b, mErr := json.Marshal(revProposedItems); mErr == nil {
+			proposedItemsJSON = datatypes.JSON(b)
+		}
+	}
+
 	rev := &models.DocumentRevision{
 		DocumentID:         doc.ID,
 		SnapshotID:         snapID,
@@ -1548,6 +1589,9 @@ func (o *GenerationOrchestrator) persistAgentGeneratedDocument(
 		DocTypeRevisionID:  plan.revID,
 		Source:             revSource,
 		SourceRefID:        &taskID,
+		PreGenSessionID:    revPreGenID,
+		IntentKind:         revIntentKind,
+		ProposedItemsJSON:  proposedItemsJSON,
 		ChangeSummary:      changeSummary,
 		SectionsJSON:       datatypes.JSON(sectionsJSON),
 		FullMarkdown:       fullMD,
@@ -1872,4 +1916,58 @@ func ComputeRefDocsDigest(snaps []models.TaskReferenceDocSnapshot) string {
 	sort.Strings(parts)
 	sum := sha256.Sum256([]byte(strings.Join(parts, "|")))
 	return hex.EncodeToString(sum[:])[:16]
+}
+
+// unmarshalVerifierProposedItems 解析修订或蓝图中固化的拟新增契约清单（ADR-16 Wave 3）。
+func unmarshalVerifierProposedItems(raw datatypes.JSON) []verifier.ProposedItemSpec {
+	if len(raw) <= 2 {
+		return nil
+	}
+	var items []verifier.ProposedItemSpec
+	if err := json.Unmarshal(raw, &items); err != nil || len(items) == 0 {
+		return nil
+	}
+	out := make([]verifier.ProposedItemSpec, 0, len(items))
+	for _, it := range items {
+		it.FilePath = strings.TrimSpace(it.FilePath)
+		it.SymbolKind = strings.TrimSpace(it.SymbolKind)
+		it.FQSymbol = strings.TrimSpace(it.FQSymbol)
+		it.Note = strings.TrimSpace(it.Note)
+		if it.FilePath == "" && it.FQSymbol == "" {
+			continue
+		}
+		out = append(out, it)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// extractProposedItemsFromBriefJSON 从 GenTask.GenerationBriefJSON（支持 FrozenBlueprint 或直接数组载荷）提取拟新增契约清单。
+func extractProposedItemsFromBriefJSON(raw datatypes.JSON) []verifier.ProposedItemSpec {
+	if len(raw) <= 2 {
+		return nil
+	}
+	var obj struct {
+		ProposedItems []verifier.ProposedItemSpec `json:"proposed_items"`
+	}
+	if err := json.Unmarshal(raw, &obj); err != nil || len(obj.ProposedItems) == 0 {
+		return nil
+	}
+	out := make([]verifier.ProposedItemSpec, 0, len(obj.ProposedItems))
+	for _, it := range obj.ProposedItems {
+		it.FilePath = strings.TrimSpace(it.FilePath)
+		it.SymbolKind = strings.TrimSpace(it.SymbolKind)
+		it.FQSymbol = strings.TrimSpace(it.FQSymbol)
+		it.Note = strings.TrimSpace(it.Note)
+		if it.FilePath == "" && it.FQSymbol == "" {
+			continue
+		}
+		out = append(out, it)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }

@@ -1,17 +1,24 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { PreGenRound, PreGenSessionVO } from '../types';
+import type { DocTypeSummaryVO, PreGenRound, PreGenSessionVO, SectionVO } from '../types';
 import {
   adoptAllRecommendedAnswers,
+  aggregateProposedContracts,
   buildActiveDraftSummary,
   buildInitialAnswerMap,
   derivePreGenStep,
   findUnansweredQuestions,
   parseFocusHintsInput,
+  resolveInitialModalDocTypeSelection,
   serializeAnswerMap,
   sortPreGenQuestions,
   validateFocusHintsClient,
 } from './pregenUtils.ts';
+import {
+  DOC_TYPE_CATEGORY_PRESETS,
+  filterBaselineDocTypes,
+  summarizeScopeDocs,
+} from './docTypeUtils.ts';
 
 const sampleRounds: PreGenRound[] = [
   {
@@ -99,5 +106,201 @@ describe('ADR-16 前置交互对齐向导纯函数 (pregenUtils)', () => {
     assert.ok(validateFocusHintsClient(['../secret.go']));
     assert.ok(validateFocusHintsClient(['config/.env.prod']));
     assert.ok(validateFocusHintsClient(Array.from({ length: 11 }, (_, i) => `src/f${i}.go`)));
+  });
+
+  it('Wave 3: feature-design 分母隔离（不计入基线必齐 5 类分母，但已生成时仍展示并计数）', () => {
+    assert.ok(DOC_TYPE_CATEGORY_PRESETS.includes('方案设计'));
+    const mkDT = (
+      slug: string,
+      exclude = false,
+      mode: 'direct' | 'guided' = 'direct',
+      intent: 'reverse_focus' | 'feature_design' = 'reverse_focus',
+    ): DocTypeSummaryVO => ({
+      id: 1,
+      slug,
+      display_name: slug,
+      short_name: slug,
+      category: exclude ? '方案设计' : '架构设计',
+      description: '',
+      is_builtin: true,
+      is_active: true,
+      default_intent_kind: intent,
+      default_interaction_mode: mode,
+      exclude_from_baseline_coverage: exclude,
+      preferred_model: '',
+      timeout_seconds: 600,
+      slot_count: 5,
+      latest_revision_id: 1,
+      latest_revision_no: 1,
+      latest_aggregate_hash: 'h',
+      published_doc_count: 0,
+      updated_at: '2027-01-01T00:00:00Z',
+    });
+
+    const allSix = [
+      mkDT('system-architecture'),
+      mkDT('code-walkthrough'),
+      mkDT('data-and-contract'),
+      mkDT('ops-and-config'),
+      mkDT('agents-context'),
+      mkDT('feature-design', true, 'guided', 'feature_design'),
+    ];
+    assert.equal(filterBaselineDocTypes(allSix).length, 5);
+
+    const s1 = summarizeScopeDocs(
+      {
+        doc_statuses: {
+          'system-architecture': {
+            document_id: 1,
+            status: 'approved',
+            current_revision_no: 1,
+            published_revision_no: 1,
+            has_code_drift: false,
+            has_spec_drift: false,
+            affected_slot_count: 0,
+            verifier_passed: true,
+            can_approve: true,
+            updated_at: '2027-01-01T00:00:00Z',
+          },
+          'code-walkthrough': {
+            document_id: 2,
+            status: 'draft',
+            current_revision_no: 1,
+            published_revision_no: 0,
+            has_code_drift: false,
+            has_spec_drift: false,
+            affected_slot_count: 0,
+            verifier_passed: true,
+            can_approve: true,
+            updated_at: '2027-01-01T00:00:00Z',
+          },
+        },
+      },
+      allSix,
+    );
+    assert.equal(s1.totalTypes, 5);
+    assert.equal(s1.generatedCount, 2);
+    assert.equal(s1.extraGeneratedCount, 0);
+    assert.equal(s1.missingCount, 3);
+    assert.equal(s1.missingItems.some((m) => m.slug === 'feature-design'), false);
+
+    const fullStatuses: Record<string, (typeof s1.generatedItems)[0]['statusSummary']> = {};
+    allSix.forEach((dt, idx) => {
+      fullStatuses[dt.slug] = {
+        document_id: idx + 1,
+        status: 'approved',
+        current_revision_no: 1,
+        published_revision_no: 1,
+        has_code_drift: false,
+        has_spec_drift: false,
+        affected_slot_count: 0,
+        verifier_passed: true,
+        can_approve: true,
+        updated_at: '2027-01-01T00:00:00Z',
+      };
+    });
+    const s2 = summarizeScopeDocs({ doc_statuses: fullStatuses }, allSix);
+    assert.equal(s2.totalTypes, 5);
+    assert.equal(s2.generatedCount, 5);
+    assert.equal(s2.extraGeneratedCount, 1);
+    assert.equal(s2.generatedItems.length, 6);
+    assert.equal(s2.missingCount, 0);
+  });
+
+  it('Wave 3: resolveInitialModalDocTypeSelection 支持批量排除非基线与 feature-design 自动切入引导模式', () => {
+    const types = [
+      {
+        slug: 'feature-design',
+        default_intent_kind: 'feature_design' as const,
+        default_interaction_mode: 'guided' as const,
+        exclude_from_baseline_coverage: true,
+      },
+      {
+        slug: 'system-architecture',
+        default_intent_kind: 'reverse_focus' as const,
+        default_interaction_mode: 'direct' as const,
+        exclude_from_baseline_coverage: false,
+      },
+    ];
+
+    const batchDef = resolveInitialModalDocTypeSelection(types, { batchMode: true });
+    assert.deepEqual(batchDef, {
+      slugs: ['system-architecture'],
+      interactionMode: 'direct',
+      intentKind: 'reverse_focus',
+    });
+
+    const fdSingle = resolveInitialModalDocTypeSelection(types, {
+      batchMode: false,
+      initialDocTypeSlugs: ['feature-design'],
+    });
+    assert.deepEqual(fdSingle, {
+      slugs: ['feature-design'],
+      interactionMode: 'guided',
+      intentKind: 'feature_design',
+    });
+  });
+
+  it('Wave 3: aggregateProposedContracts 聚合待落地拟新增项并自动识别已落地转正项', () => {
+    const sections: Pick<SectionVO, 'slot_id' | 'evidences'>[] = [
+      {
+        slot_id: 'design_and_contracts',
+        evidences: [
+          {
+            anchor_id: 'a1',
+            anchor_key: 'k1',
+            scope: 'proposed',
+            file_path: 'include/order/estop_coordinator.h',
+            symbol_kind: 'class',
+            fq_symbol: 'order::EstopCoordinator',
+            evidence_level: 'proposed_design',
+            content_fingerprint: 'fp1',
+            commit_sha: 'abc',
+            line_start: 0,
+            line_end: 0,
+            confidence: 'heuristic',
+          },
+          {
+            anchor_id: 'a2',
+            anchor_key: 'k2',
+            scope: 'module',
+            file_path: 'include/order/already_landed.h',
+            symbol_kind: 'class',
+            fq_symbol: 'order::AlreadyLanded',
+            evidence_level: 'text_match',
+            content_fingerprint: 'fp2',
+            commit_sha: 'abc',
+            line_start: 1,
+            line_end: 10,
+            confidence: 'exact',
+          },
+        ],
+      },
+    ];
+
+    const items = aggregateProposedContracts(sections, [
+      {
+        file_path: 'include/order/estop_coordinator.h',
+        symbol_kind: 'class',
+        fq_symbol: 'order::EstopCoordinator',
+        note: '新增急停协调器',
+      },
+      {
+        file_path: 'include/order/already_landed.h',
+        symbol_kind: 'class',
+        fq_symbol: 'order::AlreadyLanded',
+        note: '已编码落地的新类',
+      },
+    ]);
+
+    assert.equal(items.length, 2);
+    assert.equal(items[0].file_path, 'include/order/estop_coordinator.h');
+    assert.equal(items[0].status, 'pending');
+    assert.equal(items[0].note, '新增急停协调器');
+    assert.deepEqual(items[0].slot_ids, ['design_and_contracts']);
+
+    assert.equal(items[1].file_path, 'include/order/already_landed.h');
+    assert.equal(items[1].status, 'promoted');
+    assert.equal(items[1].promoted_level, 'text_match');
   });
 });

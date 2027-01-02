@@ -199,11 +199,11 @@ func TestDocTypeSeedSyncAndReadOnlyAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res2.SyncedCount != 5 || res2.NewRevisions != 0 {
+	if res2.SyncedCount != 6 || res2.NewRevisions != 0 {
 		t.Fatalf("二次启动同步应严格幂等: %+v", res2)
 	}
 
-	// 2. GET /api/doc-types 返回 5 类内置 DocType 与完整槽位和修订元信息（AC-M2-04）
+	// 2. GET /api/doc-types 返回 6 类内置 DocType 与完整槽位和修订元信息（ADR-16 新增 feature-design）
 	req := httptest.NewRequest(http.MethodGet, "/api/doc-types?active_only=true", nil)
 	req.Header.Set("Authorization", "Bearer "+env.ownerTok)
 	rec := httptest.NewRecorder()
@@ -217,17 +217,27 @@ func TestDocTypeSeedSyncAndReadOnlyAPI(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
 		t.Fatal(err)
 	}
-	if len(listResp.Items) != 5 {
-		t.Fatalf("期望返回 5 类内置 DocType，实际 %d", len(listResp.Items))
+	if len(listResp.Items) != 6 {
+		t.Fatalf("期望返回 6 类内置 DocType，实际 %d", len(listResp.Items))
 	}
 	totalSlots := 0
+	foundFeatureDesign := false
 	for _, item := range listResp.Items {
 		if item.LatestRevisionNo != 1 || item.LatestRevisionID == nil || item.LatestAggregateHash == "" {
 			t.Fatalf("DocType %s 修订元信息缺失: %+v", item.Slug, item)
 		}
+		if item.Slug == "feature-design" {
+			foundFeatureDesign = true
+			if item.DefaultIntentKind != "feature_design" || item.DefaultInteractionMode != "guided" || !item.ExcludeFromBaselineCoverage {
+				t.Fatalf("feature-design 元数据穿透不正确: %+v", item)
+			}
+		}
 		totalSlots += item.SlotCount
 	}
-	if totalSlots != 19 {
+	if !foundFeatureDesign {
+		t.Fatal("GET /api/doc-types 应包含第 6 个内置模板 feature-design")
+	}
+	if totalSlots != 24 {
 		t.Fatalf("期望总槽位数 19，实际 %d", totalSlots)
 	}
 

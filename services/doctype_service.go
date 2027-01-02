@@ -33,22 +33,25 @@ func (e *DocTypeInUseError) Unwrap() error {
 
 // DocTypeSummaryVO 对应 GET /api/doc-types 列表条目（对齐 01-http-api-contract.md §3.3）。
 type DocTypeSummaryVO struct {
-	ID                  uint      `json:"id"`
-	Slug                string    `json:"slug"`
-	DisplayName         string    `json:"display_name"`
-	ShortName           string    `json:"short_name"`
-	Category            string    `json:"category"`
-	Description         string    `json:"description"`
-	IsBuiltin           bool      `json:"is_builtin"`
-	IsActive            bool      `json:"is_active"`
-	PreferredModel      string    `json:"preferred_model"`
-	TimeoutSeconds      int       `json:"timeout_seconds"`
-	SlotCount           int       `json:"slot_count"`
-	LatestRevisionID    *uint     `json:"latest_revision_id"`
-	LatestRevisionNo    int       `json:"latest_revision_no"`
-	LatestAggregateHash string    `json:"latest_aggregate_hash"`
-	PublishedDocCount   int64     `json:"published_doc_count"`
-	UpdatedAt           time.Time `json:"updated_at"`
+	ID                          uint      `json:"id"`
+	Slug                        string    `json:"slug"`
+	DisplayName                 string    `json:"display_name"`
+	ShortName                   string    `json:"short_name"`
+	Category                    string    `json:"category"`
+	Description                 string    `json:"description"`
+	IsBuiltin                   bool      `json:"is_builtin"`
+	IsActive                    bool      `json:"is_active"`
+	PreferredModel              string    `json:"preferred_model"`
+	TimeoutSeconds              int       `json:"timeout_seconds"`
+	DefaultIntentKind           string    `json:"default_intent_kind"`
+	DefaultInteractionMode      string    `json:"default_interaction_mode"`
+	ExcludeFromBaselineCoverage bool      `json:"exclude_from_baseline_coverage"`
+	SlotCount                   int       `json:"slot_count"`
+	LatestRevisionID            *uint     `json:"latest_revision_id"`
+	LatestRevisionNo            int       `json:"latest_revision_no"`
+	LatestAggregateHash         string    `json:"latest_aggregate_hash"`
+	PublishedDocCount           int64     `json:"published_doc_count"`
+	UpdatedAt                   time.Time `json:"updated_at"`
 }
 
 // DocTypeRevisionSummaryVO 对应 GET /api/doc-types/:slug/revisions 条目。
@@ -88,39 +91,45 @@ type DocTypeSyncResult struct {
 
 // DocTypeAuditSnapshot 面向 P0 审计 Diff 的结构化精简视图（避免大模板撑爆审计日志表）。
 type DocTypeAuditSnapshot struct {
-	Slug                string   `json:"slug"`
-	DisplayName         string   `json:"display_name"`
-	ShortName           string   `json:"short_name"`
-	Category            string   `json:"category"`
-	Description         string   `json:"description"`
-	IsActive            bool     `json:"is_active"`
-	IsBuiltin           bool     `json:"is_builtin"`
-	PreferredModel      string   `json:"preferred_model"`
-	TimeoutSeconds      int      `json:"timeout_seconds"`
-	LatestRevisionID    *uint    `json:"latest_revision_id"`
-	LatestRevisionNo    int      `json:"latest_revision_no"`
-	LatestAggregateHash string   `json:"latest_aggregate_hash"`
-	SlotIDs             []string `json:"slot_ids"`
+	Slug                        string   `json:"slug"`
+	DisplayName                 string   `json:"display_name"`
+	ShortName                   string   `json:"short_name"`
+	Category                    string   `json:"category"`
+	Description                 string   `json:"description"`
+	IsActive                    bool     `json:"is_active"`
+	IsBuiltin                   bool     `json:"is_builtin"`
+	PreferredModel              string   `json:"preferred_model"`
+	TimeoutSeconds              int      `json:"timeout_seconds"`
+	DefaultIntentKind           string   `json:"default_intent_kind"`
+	DefaultInteractionMode      string   `json:"default_interaction_mode"`
+	ExcludeFromBaselineCoverage bool     `json:"exclude_from_baseline_coverage"`
+	LatestRevisionID            *uint    `json:"latest_revision_id"`
+	LatestRevisionNo            int      `json:"latest_revision_no"`
+	LatestAggregateHash         string   `json:"latest_aggregate_hash"`
+	SlotIDs                     []string `json:"slot_ids"`
 }
 
 // ─── W2 管理员写请求 DTO ───
 
 type CreateDocTypeRequest struct {
-	Slug               string                          `json:"slug"`
-	DisplayName        string                          `json:"display_name"`
-	ShortName          string                          `json:"short_name"`
-	Category           string                          `json:"category"`
-	Description        string                          `json:"description"`
-	IsActive           *bool                           `json:"is_active"`
-	PreferredModel     string                          `json:"preferred_model"`
-	TimeoutSeconds     int                             `json:"timeout_seconds"`
-	ScopeProfile       *doctype.ScopeProfileConfig     `json:"scope_profile,omitempty"`
-	ModuleDigestSource *doctype.ModuleDigestSourceSpec `json:"module_digest_source,omitempty"`
-	Slots              []doctype.SlotSpec              `json:"slots"`
-	VerifyPolicy       *doctype.VerifyPolicy           `json:"verify_policy,omitempty"`
-	TemplateMD         string                          `json:"template_md"`
-	GenerationPromptMD string                          `json:"generation_prompt_md"`
-	RefinePromptMD     string                          `json:"refine_prompt_md"`
+	Slug                        string                          `json:"slug"`
+	DisplayName                 string                          `json:"display_name"`
+	ShortName                   string                          `json:"short_name"`
+	Category                    string                          `json:"category"`
+	Description                 string                          `json:"description"`
+	IsActive                    *bool                           `json:"is_active"`
+	PreferredModel              string                          `json:"preferred_model"`
+	TimeoutSeconds              int                             `json:"timeout_seconds"`
+	DefaultIntentKind           string                          `json:"default_intent_kind,omitempty"`
+	DefaultInteractionMode      string                          `json:"default_interaction_mode,omitempty"`
+	ExcludeFromBaselineCoverage bool                            `json:"exclude_from_baseline_coverage,omitempty"`
+	ScopeProfile                *doctype.ScopeProfileConfig     `json:"scope_profile,omitempty"`
+	ModuleDigestSource          *doctype.ModuleDigestSourceSpec `json:"module_digest_source,omitempty"`
+	Slots                       []doctype.SlotSpec              `json:"slots"`
+	VerifyPolicy                *doctype.VerifyPolicy           `json:"verify_policy,omitempty"`
+	TemplateMD                  string                          `json:"template_md"`
+	GenerationPromptMD          string                          `json:"generation_prompt_md"`
+	RefinePromptMD              string                          `json:"refine_prompt_md"`
 }
 
 type CloneDocTypeRequest struct {
@@ -251,19 +260,22 @@ func (s *DocTypeService) Create(ctx context.Context, req CreateDocTypeRequest, o
 		isActive = *req.IsActive
 	}
 	meta := doctype.Meta{
-		Name:               slug,
-		DisplayName:        strings.TrimSpace(req.DisplayName),
-		ShortName:          strings.TrimSpace(req.ShortName),
-		Category:           strings.TrimSpace(req.Category),
-		Description:        strings.TrimSpace(req.Description),
-		IsActive:           isActive,
-		IsBuiltin:          false,
-		PreferredModel:     strings.TrimSpace(req.PreferredModel),
-		TimeoutSeconds:     req.TimeoutSeconds,
-		ScopeProfile:       req.ScopeProfile,
-		ModuleDigestSource: req.ModuleDigestSource,
-		Slots:              req.Slots,
-		VerifyPolicy:       req.VerifyPolicy,
+		Name:                        slug,
+		DisplayName:                 strings.TrimSpace(req.DisplayName),
+		ShortName:                   strings.TrimSpace(req.ShortName),
+		Category:                    strings.TrimSpace(req.Category),
+		Description:                 strings.TrimSpace(req.Description),
+		IsActive:                    isActive,
+		IsBuiltin:                   false,
+		DefaultIntentKind:           strings.TrimSpace(req.DefaultIntentKind),
+		DefaultInteractionMode:      strings.TrimSpace(req.DefaultInteractionMode),
+		ExcludeFromBaselineCoverage: req.ExcludeFromBaselineCoverage,
+		PreferredModel:              strings.TrimSpace(req.PreferredModel),
+		TimeoutSeconds:              req.TimeoutSeconds,
+		ScopeProfile:                req.ScopeProfile,
+		ModuleDigestSource:          req.ModuleDigestSource,
+		Slots:                       req.Slots,
+		VerifyPolicy:                req.VerifyPolicy,
 	}
 
 	mu := s.lockSlugOp(slug)
@@ -630,17 +642,26 @@ func (s *DocTypeService) syncBundle(ctx context.Context, b *doctype.AssetBundle,
 		return false, err
 	}
 
+	defaultIntent := models.NormalizeIntentKind(b.Meta.DefaultIntentKind)
+	defaultMode := strings.TrimSpace(b.Meta.DefaultInteractionMode)
+	if !models.IsValidInteractionMode(defaultMode) {
+		defaultMode = models.InteractionModeDirect
+	}
+
 	dt := &models.DocType{
-		Slug:           b.Slug,
-		DisplayName:    b.Meta.DisplayName,
-		ShortName:      strings.TrimSpace(b.Meta.ShortName),
-		Category:       strings.TrimSpace(b.Meta.Category),
-		Description:    b.Meta.Description,
-		IsBuiltin:      b.Meta.IsBuiltin,
-		IsActive:       b.Meta.IsActive,
-		PreferredModel: strings.TrimSpace(b.Meta.PreferredModel),
-		TimeoutSeconds: b.Meta.TimeoutSeconds,
-		UpdatedBy:      operatorID,
+		Slug:                        b.Slug,
+		DisplayName:                 b.Meta.DisplayName,
+		ShortName:                   strings.TrimSpace(b.Meta.ShortName),
+		Category:                    strings.TrimSpace(b.Meta.Category),
+		Description:                 b.Meta.Description,
+		IsBuiltin:                   b.Meta.IsBuiltin,
+		IsActive:                    b.Meta.IsActive,
+		PreferredModel:              strings.TrimSpace(b.Meta.PreferredModel),
+		TimeoutSeconds:              b.Meta.TimeoutSeconds,
+		DefaultIntentKind:           defaultIntent,
+		DefaultInteractionMode:      defaultMode,
+		ExcludeFromBaselineCoverage: b.Meta.ExcludeFromBaselineCoverage,
+		UpdatedBy:                   operatorID,
 	}
 
 	newRev := &models.DocTypeRevision{
@@ -747,19 +768,22 @@ func buildDocTypeAuditSnapshot(d *DocTypeDetailVO) *DocTypeAuditSnapshot {
 		slotIDs = append(slotIDs, sl.SlotID)
 	}
 	return &DocTypeAuditSnapshot{
-		Slug:                d.Slug,
-		DisplayName:         d.DisplayName,
-		ShortName:           d.ShortName,
-		Category:            d.Category,
-		Description:         d.Description,
-		IsActive:            d.IsActive,
-		IsBuiltin:           d.IsBuiltin,
-		PreferredModel:      d.PreferredModel,
-		TimeoutSeconds:      d.TimeoutSeconds,
-		LatestRevisionID:    d.LatestRevisionID,
-		LatestRevisionNo:    d.LatestRevisionNo,
-		LatestAggregateHash: d.LatestAggregateHash,
-		SlotIDs:             slotIDs,
+		Slug:                        d.Slug,
+		DisplayName:                 d.DisplayName,
+		ShortName:                   d.ShortName,
+		Category:                    d.Category,
+		Description:                 d.Description,
+		IsActive:                    d.IsActive,
+		IsBuiltin:                   d.IsBuiltin,
+		PreferredModel:              d.PreferredModel,
+		TimeoutSeconds:              d.TimeoutSeconds,
+		DefaultIntentKind:           d.DefaultIntentKind,
+		DefaultInteractionMode:      d.DefaultInteractionMode,
+		ExcludeFromBaselineCoverage: d.ExcludeFromBaselineCoverage,
+		LatestRevisionID:            d.LatestRevisionID,
+		LatestRevisionNo:            d.LatestRevisionNo,
+		LatestAggregateHash:         d.LatestAggregateHash,
+		SlotIDs:                     slotIDs,
 	}
 }
 
@@ -781,23 +805,31 @@ func toModelSlotDefs(specs []doctype.SlotSpec) []models.SlotDefinition {
 }
 
 func toDocTypeSummaryVO(dt *models.DocType, slotCount int, pubCount int64) DocTypeSummaryVO {
+	defaultIntent := models.NormalizeIntentKind(dt.DefaultIntentKind)
+	defaultMode := strings.TrimSpace(dt.DefaultInteractionMode)
+	if !models.IsValidInteractionMode(defaultMode) {
+		defaultMode = models.InteractionModeDirect
+	}
 	return DocTypeSummaryVO{
-		ID:                  dt.ID,
-		Slug:                dt.Slug,
-		DisplayName:         dt.DisplayName,
-		ShortName:           doctype.EffectiveShortName(dt.Slug, dt.ShortName, dt.DisplayName),
-		Category:            doctype.EffectiveCategory(dt.Slug, dt.Category),
-		Description:         dt.Description,
-		IsBuiltin:           dt.IsBuiltin,
-		IsActive:            dt.IsActive,
-		PreferredModel:      dt.PreferredModel,
-		TimeoutSeconds:      dt.TimeoutSeconds,
-		SlotCount:           slotCount,
-		LatestRevisionID:    dt.LatestRevisionID,
-		LatestRevisionNo:    dt.LatestRevisionNo,
-		LatestAggregateHash: dt.LatestAggregateHash,
-		PublishedDocCount:   pubCount,
-		UpdatedAt:           dt.UpdatedAt,
+		ID:                          dt.ID,
+		Slug:                        dt.Slug,
+		DisplayName:                 dt.DisplayName,
+		ShortName:                   doctype.EffectiveShortName(dt.Slug, dt.ShortName, dt.DisplayName),
+		Category:                    doctype.EffectiveCategory(dt.Slug, dt.Category),
+		Description:                 dt.Description,
+		IsBuiltin:                   dt.IsBuiltin,
+		IsActive:                    dt.IsActive,
+		PreferredModel:              dt.PreferredModel,
+		TimeoutSeconds:              dt.TimeoutSeconds,
+		DefaultIntentKind:           defaultIntent,
+		DefaultInteractionMode:      defaultMode,
+		ExcludeFromBaselineCoverage: dt.ExcludeFromBaselineCoverage,
+		SlotCount:                   slotCount,
+		LatestRevisionID:            dt.LatestRevisionID,
+		LatestRevisionNo:            dt.LatestRevisionNo,
+		LatestAggregateHash:         dt.LatestAggregateHash,
+		PublishedDocCount:           pubCount,
+		UpdatedAt:                   dt.UpdatedAt,
 	}
 }
 

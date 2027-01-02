@@ -205,43 +205,49 @@ type ModuleDigestSourceSpec struct {
 
 // Meta 描述 DocType meta.json v2 完整声明式配置，并通过 ExtraFields 无损保留所有未知扩展键。
 type Meta struct {
-	SchemaVersion      int                        `json:"schema_version"`
-	Name               string                     `json:"name"`
-	DisplayName        string                     `json:"display_name"`
-	ShortName          string                     `json:"short_name,omitempty"`
-	Category           string                     `json:"category,omitempty"`
-	Description        string                     `json:"description,omitempty"`
-	IsActive           bool                       `json:"is_active"`
-	IsBuiltin          bool                       `json:"is_builtin"`
-	PreferredModel     string                     `json:"preferred_model,omitempty"`
-	TimeoutSeconds     int                        `json:"timeout_seconds,omitempty"`
-	ScopeProfile       *ScopeProfileConfig        `json:"scope_profile,omitempty"`
-	ModuleDigestSource *ModuleDigestSourceSpec    `json:"module_digest_source,omitempty"`
-	Slots              []SlotSpec                 `json:"slots"`
-	VerifyPolicy       *VerifyPolicy              `json:"verify_policy,omitempty"`
-	ExtraFields        map[string]json.RawMessage `json:"-"`
+	SchemaVersion               int                        `json:"schema_version"`
+	Name                        string                     `json:"name"`
+	DisplayName                 string                     `json:"display_name"`
+	ShortName                   string                     `json:"short_name,omitempty"`
+	Category                    string                     `json:"category,omitempty"`
+	Description                 string                     `json:"description,omitempty"`
+	IsActive                    bool                       `json:"is_active"`
+	IsBuiltin                   bool                       `json:"is_builtin"`
+	PreferredModel              string                     `json:"preferred_model,omitempty"`
+	TimeoutSeconds              int                        `json:"timeout_seconds,omitempty"`
+	DefaultIntentKind           string                     `json:"default_intent_kind,omitempty"`
+	DefaultInteractionMode      string                     `json:"default_interaction_mode,omitempty"`
+	ExcludeFromBaselineCoverage bool                       `json:"exclude_from_baseline_coverage,omitempty"`
+	ScopeProfile                *ScopeProfileConfig        `json:"scope_profile,omitempty"`
+	ModuleDigestSource          *ModuleDigestSourceSpec    `json:"module_digest_source,omitempty"`
+	Slots                       []SlotSpec                 `json:"slots"`
+	VerifyPolicy                *VerifyPolicy              `json:"verify_policy,omitempty"`
+	ExtraFields                 map[string]json.RawMessage `json:"-"`
 }
 
 var knownMetaKeys = map[string]bool{
-	"schema_version":       true,
-	"name":                 true,
-	"display_name":         true,
-	"short_name":           true,
-	"category":             true,
-	"description":          true,
-	"is_active":            true,
-	"is_builtin":           true,
-	"model_tier":           true,
-	"preferred_model":      true,
-	"timeout_seconds":      true,
-	"max_output_tokens":    true,
-	"scope_profile":        true,
-	"ir_facets":            true,
-	"context_inputs":       true,
-	"repo_ir_facets":       true,
-	"module_digest_source": true,
-	"slots":                true,
-	"verify_policy":        true,
+	"schema_version":                 true,
+	"name":                           true,
+	"display_name":                   true,
+	"short_name":                     true,
+	"category":                       true,
+	"description":                    true,
+	"is_active":                      true,
+	"is_builtin":                     true,
+	"model_tier":                     true,
+	"preferred_model":                true,
+	"timeout_seconds":                true,
+	"max_output_tokens":              true,
+	"default_intent_kind":            true,
+	"default_interaction_mode":       true,
+	"exclude_from_baseline_coverage": true,
+	"scope_profile":                  true,
+	"ir_facets":                      true,
+	"context_inputs":                 true,
+	"repo_ir_facets":                 true,
+	"module_digest_source":           true,
+	"slots":                          true,
+	"verify_policy":                  true,
 }
 
 var builtinShortNames = map[string]string{
@@ -250,6 +256,7 @@ var builtinShortNames = map[string]string{
 	"code-walkthrough":    "代码导读",
 	"ops-and-config":      "运维与配置",
 	"agents-context":      "Agent 上下文",
+	"feature-design":      "特性设计",
 }
 
 var builtinCategories = map[string]string{
@@ -258,6 +265,7 @@ var builtinCategories = map[string]string{
 	"code-walkthrough":    "研发指南",
 	"ops-and-config":      "运维交付",
 	"agents-context":      "AI 上下文",
+	"feature-design":      "方案设计",
 }
 
 // EffectiveShortName 解析文档类型短标题：优先显式 short_name，其次内置默认短名，最后回退 display_name。
@@ -408,6 +416,12 @@ func (m *Meta) Validate(expectedSlug string) error {
 	}
 	if utf8.RuneCountInString(strings.TrimSpace(m.PreferredModel)) > 80 {
 		return fmt.Errorf("%w: preferred_model 长度不能超过 80 个字符", ErrInvalidMeta)
+	}
+	if ik := strings.TrimSpace(m.DefaultIntentKind); ik != "" && ik != "reverse_focus" && ik != "feature_design" {
+		return fmt.Errorf("%w: default_intent_kind 非法 (%q)", ErrInvalidMeta, ik)
+	}
+	if im := strings.TrimSpace(m.DefaultInteractionMode); im != "" && im != "direct" && im != "guided" {
+		return fmt.Errorf("%w: default_interaction_mode 非法 (%q)", ErrInvalidMeta, im)
 	}
 	if m.ModuleDigestSource != nil {
 		if strings.TrimSpace(m.ModuleDigestSource.DocTypeSlug) != "" {

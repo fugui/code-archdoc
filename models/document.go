@@ -42,6 +42,9 @@ type DocumentRevision struct {
 	DocTypeRevisionID  uint           `gorm:"not null;index" json:"doc_type_revision_id"`
 	Source             string         `gorm:"size:32;not null" json:"source"`
 	SourceRefID        *uint          `json:"source_ref_id"`
+	PreGenSessionID    *uint          `gorm:"index" json:"pregen_session_id,omitempty"`
+	IntentKind         string         `gorm:"size:32;not null;default:'reverse_focus'" json:"intent_kind"`
+	ProposedItemsJSON  datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"proposed_items,omitempty"`
 	ChangeSummary      string         `gorm:"size:500;default:''" json:"change_summary"`
 	SectionsJSON       datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"sections"`
 	FullMarkdown       string         `gorm:"type:text;not null" json:"full_markdown"`

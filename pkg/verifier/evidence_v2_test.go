@@ -382,3 +382,113 @@ func TestStreamSecretScannerRepeatedAndUTF8Safe(t *testing.T) {
 		t.Fatalf("累计 Findings 应保持按指纹去重为 1 项，实际 %d", len(scanner.Findings()))
 	}
 }
+
+func TestVerifierFeatureDesignProposedExemptionRealCodeFirstPromotionAndHardBlocks(t *testing.T) {
+	dir := t.TempDir()
+	existingPath := filepath.Join(dir, "motion", "planner.cpp")
+	if err := os.MkdirAll(filepath.Dir(existingPath), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(existingPath, []byte("namespace motion {\nvoid Submit() {}\n}\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	v := verifier.New()
+	slots := []doctype.SlotSpec{{
+		SlotID: "design_and_contracts", Title: "设计契约", Ownership: "hybrid", Required: true, MinChars: 20,
+	}}
+	strictPolicy := &doctype.VerifyPolicy{StrictSymbolCheck: true}
+
+	// 1. 代码尚未落地：Step 1 proposed 锚点 + Step 2 反引号命中 ProposedItems 与邻近 [拟新增] 均豁免为 proposed_design
+	res1 := v.Verify(verifier.VerifyInput{
+		CommitSHA:  "abc1234",
+		ScopeRoot:  dir,
+		IntentKind: "feature_design",
+		ProposedItems: []verifier.ProposedItemSpec{
+			{FilePath: "motion/estop_coordinator.h", SymbolKind: "class", FQSymbol: "motion::EstopCoordinator"},
+		},
+		Slots:  slots,
+		Policy: strictPolicy,
+		Sections: []verifier.SectionInput{{
+			SlotID:   "design_and_contracts",
+			Title:    "设计契约",
+			Markdown: "基于 `motion/planner.cpp` 扩展，计划新增 `motion/estop_coordinator.h` 与 [拟新增] `motion/estop_state.cpp`，完整描述联动仲裁逻辑。",
+			CitedAnchors: []verifier.CitedAnchorCandidate{
+				{Scope: "", FilePath: "motion/planner.cpp", SymbolKind: "cpp_func", FQSymbol: "Submit", LineStart: 2, LineEnd: 2},
+				{Scope: "proposed", FilePath: "motion/estop_coordinator.h", SymbolKind: "class", FQSymbol: "motion::EstopCoordinator"},
+			},
+		}},
+	})
+	if !res1.Report.CanApprove || res1.Report.ErrorCount != 0 {
+		t.Fatalf("feature_design 拟新增契约应豁免 file_not_found，实际 report=%+v", res1.Report)
+	}
+	foundProposed := map[string]bool{}
+	for _, a := range res1.SectionEvidences["design_and_contracts"] {
+		if a.EvidenceLevel == verifier.EvidenceLevelProposedDesign {
+			foundProposed[a.FilePath] = true
+		}
+	}
+	if !foundProposed["motion/estop_coordinator.h"] || !foundProposed["motion/estop_state.cpp"] {
+		t.Fatalf("期望两条未落地文件均归为 proposed_design，实际=%+v", res1.SectionEvidences["design_and_contracts"])
+	}
+
+	// 2. 代码真实落地后刷新：真实代码优先自动转正为 text_match / file_exists（不再是 proposed_design）
+	landedFile := filepath.Join(dir, "motion", "estop_coordinator.h")
+	if err := os.WriteFile(landedFile, []byte("namespace motion {\nclass EstopCoordinator {};\n}\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	res2 := v.Verify(verifier.VerifyInput{
+		CommitSHA:  "def5678",
+		ScopeRoot:  dir,
+		IntentKind: "feature_design",
+		ProposedItems: []verifier.ProposedItemSpec{
+			{FilePath: "motion/estop_coordinator.h", SymbolKind: "class", FQSymbol: "motion::EstopCoordinator"},
+		},
+		Slots:  slots,
+		Policy: strictPolicy,
+		Sections: []verifier.SectionInput{{
+			SlotID:   "design_and_contracts",
+			Title:    "设计契约",
+			Markdown: "落地后验证 `motion/estop_coordinator.h` 协调器类实现，满足最小长度要求。",
+			CitedAnchors: []verifier.CitedAnchorCandidate{
+				{Scope: "proposed", FilePath: "motion/estop_coordinator.h", SymbolKind: "class", FQSymbol: "EstopCoordinator"},
+			},
+		}},
+	})
+	promoted := false
+	for _, a := range res2.SectionEvidences["design_and_contracts"] {
+		if a.FilePath == "motion/estop_coordinator.h" && a.FQSymbol == "EstopCoordinator" {
+			if a.EvidenceLevel != verifier.EvidenceLevelTextMatch {
+				t.Fatalf("代码真实落地后应优先自动转正为 text_match，实际 %s", a.EvidenceLevel)
+			}
+			if a.Scope == "proposed" {
+				t.Fatalf("转正后 Scope 不应保留 proposed: %+v", a)
+			}
+			promoted = true
+		}
+	}
+	if !promoted {
+		t.Fatalf("未找到已转正的 motion/estop_coordinator.h 锚点: %+v", res2.SectionEvidences["design_and_contracts"])
+	}
+
+	// 3. feature_design 下 path_escape / 越权 scope="repo" 依然硬阻断
+	res3 := v.Verify(verifier.VerifyInput{
+		CommitSHA:  "abc1234",
+		ScopeRoot:  dir,
+		IntentKind: "feature_design",
+		Slots:      slots,
+		Policy:     strictPolicy,
+		Sections: []verifier.SectionInput{{
+			SlotID:   "design_and_contracts",
+			Title:    "设计契约",
+			Markdown: "越权路径测试正文内容，满足最小字符长度校验要求。",
+			CitedAnchors: []verifier.CitedAnchorCandidate{
+				{Scope: "proposed", FilePath: "../etc/passwd"},
+				{Scope: "repo", FilePath: "other_module/secret.cpp"},
+			},
+		}},
+	})
+	if res3.Report.CanApprove || res3.Report.ErrorCount < 2 {
+		t.Fatalf("feature_design 下越权与目录穿越必须继续硬阻断，实际 report=%+v", res3.Report)
+	}
+}

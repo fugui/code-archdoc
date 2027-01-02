@@ -817,6 +817,24 @@ func (o *GenerationOrchestrator) SubmitIncrementalRefreshTask(
 		}
 	}
 	docID := in.Document.ID
+	var (
+		inheritedPreGenID *uint
+		inheritedIntent   = models.IntentKindReverseFocus
+		inheritedBrief    = datatypes.JSON("{}")
+	)
+	if in.Document.CurrentRevisionNo > 0 && o.docRepo != nil {
+		if latestRev, _, rErr := o.docRepo.GetRevisionWithSections(ctx, in.Document.ID, in.Document.CurrentRevisionNo); rErr == nil && latestRev != nil {
+			inheritedPreGenID = latestRev.PreGenSessionID
+			inheritedIntent = models.NormalizeIntentKind(latestRev.IntentKind)
+			if len(latestRev.ProposedItemsJSON) > 2 && strings.TrimSpace(string(latestRev.ProposedItemsJSON)) != "null" {
+				var propItems []agent.ProposedItemSpec
+				if json.Unmarshal(latestRev.ProposedItemsJSON, &propItems) == nil && len(propItems) > 0 {
+					bpBytes, _ := json.Marshal(map[string]any{"proposed_items": propItems})
+					inheritedBrief = datatypes.JSON(bpBytes)
+				}
+			}
+		}
+	}
 	task := &models.GenTask{
 		RepoID:                   repo.ID,
 		Subdirectory:             in.Document.Subdirectory,
@@ -824,6 +842,9 @@ func (o *GenerationOrchestrator) SubmitIncrementalRefreshTask(
 		TaskKind:                 models.TaskKindIncrementalRefresh,
 		Engine:                   engine,
 		ModelOverride:            modelOverride,
+		PreGenSessionID:          inheritedPreGenID,
+		IntentKind:               inheritedIntent,
+		GenerationBriefJSON:      inheritedBrief,
 		Priority:                 priority,
 		DocTypesJSON:             datatypes.JSON(docTypesJSON),
 		ReferenceDocSnapshotJSON: refSnapJSON,

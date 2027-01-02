@@ -80,6 +80,14 @@ export const ScopeDocCoverageCell: React.FC<ScopeDocCoverageCellProps> = ({
         <span className="code-archdoc-cov-ratio">
           <strong>{summary.generatedCount}</strong>
           <span className="text-muted"> / {summary.totalTypes}</span>
+          {summary.extraGeneratedCount > 0 && (
+            <span
+              className="code-badge code-badge--purple"
+              title={`另含 ${summary.extraGeneratedCount} 篇专项方案文档（不计入基线分母）`}
+            >
+              +{summary.extraGeneratedCount} 专项
+            </span>
+          )}
         </span>
 
         <div className="code-archdoc-cov-bar-track" aria-hidden="true">

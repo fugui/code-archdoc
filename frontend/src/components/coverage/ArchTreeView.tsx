@@ -20,7 +20,11 @@ import type {
   RepoScopeCoverageVO,
 } from '../../types';
 import { flattenArchTreeRows } from '../../utils/archTreeUtils';
-import { formatArchElementTypeLabel, summarizeScopeDocs } from '../../utils/docTypeUtils';
+import {
+  filterBaselineDocTypes,
+  formatArchElementTypeLabel,
+  summarizeScopeDocs,
+} from '../../utils/docTypeUtils';
 import { formatArchNodeRefDocBadgeText } from '../../utils/refDocUtils';
 import { shortSha } from '../../utils/urlQuery';
 import CoverageActionButtons from './CoverageActionButtons';
@@ -148,7 +152,7 @@ export const ArchTreeView: React.FC<ArchTreeViewProps> = ({
             <tr>
               <th>架构层级 / 关联源码</th>
               <th>负责人与基线</th>
-              <th>文档覆盖（{docTypes.length} 类）</th>
+              <th>文档覆盖（{filterBaselineDocTypes(docTypes).length} 类）</th>
               <th className="code-archdoc-coverage-actions-col">操作</th>
             </tr>
           </thead>

@@ -19,6 +19,7 @@ type FrontmatterData struct {
 	DocType         string
 	DocTypeName     string
 	DocTypeRevision int
+	DocKind         string // 可选：Docs-as-Code Frontmatter 1.0 枚举（如 feature-design 映射为 "proposal"）
 	DocID           uint
 	RevisionNo      int
 	RefName         string
@@ -38,13 +39,37 @@ type ChildModuleNavEntry struct {
 
 // EvidenceRef 描述用于渲染平台深链的已验证源码证据锚点。
 type EvidenceRef struct {
-	Scope      string // "" (默认 module) | "repo"
-	FilePath   string
-	SymbolKind string
-	FQSymbol   string
-	CommitSHA  string
-	LineStart  int
-	LineEnd    int
+	Scope         string // "" (默认 module) | "repo" | "proposed"
+	EvidenceLevel string // exact_contract | text_match | file_exists | proposed_design | unverified
+	FilePath      string
+	SymbolKind    string
+	FQSymbol      string
+	CommitSHA     string
+	LineStart     int
+	LineEnd       int
+}
+
+// MapFrontmatterDocKind 将 DocType slug 与写作定位映射为 Frontmatter 1.0 标准合法 doc_kind（ADR-16 D-5.1）。
+func MapFrontmatterDocKind(docTypeSlug, intentKind string) string {
+	slug := strings.TrimSpace(docTypeSlug)
+	intent := strings.TrimSpace(intentKind)
+	if slug == "feature-design" || intent == "feature_design" {
+		return "proposal"
+	}
+	switch slug {
+	case "system-architecture":
+		return "architecture"
+	case "data-and-contract":
+		return "contract"
+	case "ops-and-config":
+		return "runbook"
+	case "code-walkthrough":
+		return "guide"
+	case "agents-context":
+		return "reference"
+	default:
+		return ""
+	}
 }
 
 // RenderTarget 描述发布输出的目标环境（ADR-12 D-4 / ADR-14 §2.4）。
@@ -150,6 +175,9 @@ func RenderFrontmatter(fm FrontmatterData) string {
 		fmt.Fprintf(&sb, "parent_doc: %s\n", yamlQuote(fm.ParentDoc))
 	}
 	fmt.Fprintf(&sb, "doc_type: %s\n", yamlQuote(fm.DocType))
+	if fm.DocKind != "" {
+		fmt.Fprintf(&sb, "doc_kind: %s\n", yamlQuote(fm.DocKind))
+	}
 	if fm.DocTypeName != "" {
 		fmt.Fprintf(&sb, "doc_type_name: %s\n", yamlQuote(fm.DocTypeName))
 	}
@@ -357,7 +385,7 @@ func rewriteEvidenceLinksWithBuilder(markdown string, evidences []EvidenceRef, b
 	byFile := make(map[string]EvidenceRef)
 
 	for _, ev := range sortedEvs {
-		if ev.FilePath == "" {
+		if ev.FilePath == "" || strings.EqualFold(strings.TrimSpace(ev.EvidenceLevel), "proposed_design") || strings.EqualFold(strings.TrimSpace(ev.Scope), "proposed") {
 			continue
 		}
 		if ev.LineStart > 0 {

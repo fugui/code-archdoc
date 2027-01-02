@@ -16,7 +16,15 @@ type SectionInput struct {
 	CitedAnchors []CitedAnchorCandidate
 }
 
-// VerifyInput Verifier 四重确定性门禁完整入参（ADR-15 纯 Go 零 CodeIR 耦合）。
+// ProposedItemSpec 描述 feature_design 定位下声明的拟新增文件或符号契约（零 models 依赖，ADR-16 D-5.1）。
+type ProposedItemSpec struct {
+	FilePath   string `json:"file_path"`
+	SymbolKind string `json:"symbol_kind,omitempty"`
+	FQSymbol   string `json:"fq_symbol,omitempty"`
+	Note       string `json:"note,omitempty"`
+}
+
+// VerifyInput Verifier 四重确定性门禁完整入参（ADR-15/16 纯 Go 零 CodeIR 耦合）。
 type VerifyInput struct {
 	CommitSHA           string
 	RepoMap             *repomap.RepoMap   // ADR-15 D-4：纯 Go 轻量地图（含 Proto 契约与跨模块白名单）
@@ -26,6 +34,8 @@ type VerifyInput struct {
 	ModuleDigestsV2     []ModuleDigestSpec // ADR-15：整仓汇总引用的子模块摘要集合
 	ActiveRefDocs       []RefDocSpec       // 可选：当次生效的架构参考文档快照（ADR-10）
 	HistoricalRefDocs   []RefDocSpec       // 可选：上一修订已引用但可能已解绑的历史参考文档集合（ADR-10）
+	IntentKind          string             // ADR-16：reverse_focus (默认) | feature_design
+	ProposedItems       []ProposedItemSpec // ADR-16：feature_design 拟新增文件/符号契约清单
 	Slots               []doctype.SlotSpec
 	Policy              *doctype.VerifyPolicy
 	Sections            []SectionInput

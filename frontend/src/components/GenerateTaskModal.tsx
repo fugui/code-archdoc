@@ -69,6 +69,7 @@ import {
   buildInitialAnswerMap,
   derivePreGenStep,
   parseFocusHintsInput,
+  resolveInitialModalDocTypeSelection,
   serializeAnswerMap,
   validateFocusHintsClient,
   type PreGenWizardStep,
@@ -464,13 +465,11 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
 
     setTaskDetail(null);
     setSelectedModel('');
-    setInteractionMode('direct');
     setBriefExpanded(false);
     setBriefGoal('');
     setBriefConstraints('');
     setBriefNonGoals('');
     setBriefFocusHintsRaw('');
-    setIntentKind('reverse_focus');
     setPreGenSession(null);
     setActiveDraftSession(null);
     setPreGenStep(1);
@@ -480,14 +479,14 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
     setPreGenAnswerMap({});
     setPreGenFollowUpHint('');
     setPreGenBlueprint(null);
-    if (initialDocTypeSlugs && initialDocTypeSlugs.length > 0) {
-      setSelectedSlugs(initialDocTypeSlugs);
-    } else if (activeDocTypes.length > 0) {
-      setSelectedSlugs([activeDocTypes[0].slug]);
-    } else {
-      setSelectedSlugs([]);
-    }
-  }, [open, initialTaskId, initialDocTypeSlugs, initialMode, activeDocTypes]);
+    const initialSel = resolveInitialModalDocTypeSelection(activeDocTypes, {
+      batchMode,
+      initialDocTypeSlugs,
+    });
+    setSelectedSlugs(initialSel.slugs);
+    setInteractionMode(initialSel.interactionMode);
+    setIntentKind(initialSel.intentKind);
+  }, [open, batchMode, initialTaskId, initialDocTypeSlugs, initialMode, activeDocTypes]);
 
   // 关闭弹窗时立即中止进行中的预分析/汇总 SSE 与防抖定时器
   useEffect(() => {
@@ -647,9 +646,25 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
   }, [open, isSplitMonitor, splitSummary.activeCount, splitTasks, onTaskCompleted]);
 
   const toggleSlug = (slug: string) => {
-    setSelectedSlugs((prev) =>
-      prev.includes(slug) ? prev.filter((item) => item !== slug) : [...prev, slug],
-    );
+    setSelectedSlugs((prev) => {
+      const next = prev.includes(slug) ? prev.filter((item) => item !== slug) : [...prev, slug];
+      if (!batchMode) {
+        if (next.length === 1) {
+          const dt = activeDocTypes.find((d) => d.slug === next[0]);
+          if (dt?.default_intent_kind === 'feature_design') {
+            setIntentKind('feature_design');
+          } else {
+            setIntentKind('reverse_focus');
+          }
+          if (!prev.includes(slug) && dt?.default_interaction_mode === 'guided') {
+            setInteractionMode('guided');
+          }
+        } else if (next.length > 1) {
+          setIntentKind('reverse_focus');
+        }
+      }
+      return next;
+    });
   };
 
   const toggleModuleSubdir = (subdir: string) => {
@@ -1553,7 +1568,15 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
                     <PreGenStepBrief
                       activeDocTypes={activeDocTypes}
                       selectedSlug={guidedDocTypeSlug}
-                      onSelectSlug={(slug) => setSelectedSlugs([slug])}
+                      onSelectSlug={(slug) => {
+                        setSelectedSlugs([slug]);
+                        const dt = activeDocTypes.find((d) => d.slug === slug);
+                        setIntentKind(
+                          dt?.default_intent_kind === 'feature_design'
+                            ? 'feature_design'
+                            : 'reverse_focus',
+                        );
+                      }}
                       intentKind={intentKind}
                       onChangeIntentKind={setIntentKind}
                       goal={briefGoal}
@@ -1917,6 +1940,14 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
                       <div className="code-archdoc-doctype-option-meta">
                         {dt.category && (
                           <span className="code-badge code-badge--purple">{dt.category}</span>
+                        )}
+                        {dt.exclude_from_baseline_coverage && (
+                          <span
+                            className="code-badge code-badge--warning"
+                            title="专项设计类模板，不计入基线文档覆盖率分母，默认推荐引导共创"
+                          >
+                            专项方案
+                          </span>
                         )}
                         <span className="code-badge code-badge--muted">{dt.slug}</span>
                         <span

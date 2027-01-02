@@ -21,8 +21,8 @@ func TestBlueprintV2RoundTripAllBuiltinTemplates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadAll 失败: %v", err)
 	}
-	if len(bundles) != 5 {
-		t.Fatalf("期望 5 套内置模板，实际 %d", len(bundles))
+	if len(bundles) != 6 {
+		t.Fatalf("期望 6 套内置模板，实际 %d", len(bundles))
 	}
 
 	for _, b := range bundles {

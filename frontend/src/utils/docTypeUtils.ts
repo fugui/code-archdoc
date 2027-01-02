@@ -6,6 +6,7 @@ import type {
 
 export const DOC_TYPE_CATEGORY_PRESETS = [
   '架构设计',
+  '方案设计',
   '研发指南',
   '运维交付',
   'AI 上下文',
@@ -27,6 +28,7 @@ export interface ScopeDocSummaryItem {
 export interface ScopeDocsSummary {
   totalTypes: number;
   generatedCount: number;
+  extraGeneratedCount: number;
   approvedCount: number;
   draftCount: number;
   driftedCount: number;
@@ -34,6 +36,15 @@ export interface ScopeDocsSummary {
   missingCount: number;
   generatedItems: ScopeDocSummaryItem[];
   missingItems: DocTypeSummaryVO[];
+}
+
+/**
+ * 过滤纳入基线覆盖率分母的文档类型（ADR-16：排除 exclude_from_baseline_coverage=true 的特性/方案设计类模板）。
+ */
+export function filterBaselineDocTypes<
+  T extends Pick<DocTypeSummaryVO, 'exclude_from_baseline_coverage'>,
+>(docTypes: readonly T[]): T[] {
+  return docTypes.filter((dt) => !dt.exclude_from_baseline_coverage);
 }
 
 /**
@@ -99,28 +110,43 @@ export function groupDocTypesByCategory<T extends Pick<DocTypeSummaryVO, 'catego
 }
 
 /**
- * 汇总单个范围（整仓/子目录）在当前启用文档类型集合下的覆盖与健康状态（方案 A1 核心计算）。
+ * 汇总单个范围（整仓/子目录）在当前启用文档类型集合下的覆盖与健康状态（方案 A1 + ADR-16 分母隔离）。
+ * - 基线覆盖分母 (totalTypes / generatedCount / missingItems) 仅统计 exclude_from_baseline_coverage !== true 的基线模板；
+ * - 已生成的非基线模板（如 feature-design）仍纳入 generatedItems 展示与健康计数，并通过 extraGeneratedCount 区分。
  */
 export function summarizeScopeDocs(
   row: Pick<RepoScopeCoverageVO, 'doc_statuses'>,
   docTypes: readonly DocTypeSummaryVO[],
 ): ScopeDocsSummary {
   const docStatuses = row.doc_statuses ?? {};
-  const generatedItems: ScopeDocSummaryItem[] = [];
+  const baselineGenerated: ScopeDocSummaryItem[] = [];
+  const extraGenerated: ScopeDocSummaryItem[] = [];
   const missingItems: DocTypeSummaryVO[] = [];
 
+  let baselineTotal = 0;
   let approvedCount = 0;
   let draftCount = 0;
   let driftedCount = 0;
   let blockedCount = 0;
 
   for (const dt of docTypes) {
+    const isBaseline = !dt.exclude_from_baseline_coverage;
+    if (isBaseline) {
+      baselineTotal++;
+    }
     const ds = docStatuses[dt.slug];
     if (!ds) {
-      missingItems.push(dt);
+      if (isBaseline) {
+        missingItems.push(dt);
+      }
       continue;
     }
-    generatedItems.push({ docType: dt, statusSummary: ds });
+    const item: ScopeDocSummaryItem = { docType: dt, statusSummary: ds };
+    if (isBaseline) {
+      baselineGenerated.push(item);
+    } else {
+      extraGenerated.push(item);
+    }
     if (ds.status === 'approved') {
       approvedCount++;
       if (ds.has_code_drift || ds.has_spec_drift) {
@@ -135,14 +161,15 @@ export function summarizeScopeDocs(
   }
 
   return {
-    totalTypes: docTypes.length,
-    generatedCount: generatedItems.length,
+    totalTypes: baselineTotal,
+    generatedCount: baselineGenerated.length,
+    extraGeneratedCount: extraGenerated.length,
     approvedCount,
     draftCount,
     driftedCount,
     blockedCount,
     missingCount: missingItems.length,
-    generatedItems,
+    generatedItems: [...baselineGenerated, ...extraGenerated],
     missingItems,
   };
 }

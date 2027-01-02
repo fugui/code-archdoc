@@ -370,3 +370,41 @@ func TestSpecDriftV2FieldsAndMinCharsReverify(t *testing.T) {
 		t.Fatalf("修改 focus_globs 预期 slot_modified，实际 %+v", gotGlob)
 	}
 }
+
+func TestDetectCodeDriftSkipsProposedDesignAnchorsInBothLoops(t *testing.T) {
+	res := drift.DetectCodeDrift(context.Background(), drift.CodeDriftInput{
+		PublishedCommitSHA: "aaa1111",
+		RemoteHeadSHA:      "bbb2222",
+		ChangedFiles: []gitsync.ChangedFile{
+			{Path: "motion/estop_coordinator.h", Status: "D"},
+			{Path: "motion/planner.cpp", Status: "M"},
+		},
+		Sections: []drift.SectionEvidenceInput{{
+			SlotID:    "design_and_contracts",
+			SlotTitle: "核心架构方案",
+			Ownership: "hybrid",
+			Evidences: []drift.AnchorEvidenceInput{
+				{
+					Scope:         "proposed",
+					FilePath:      "motion/estop_coordinator.h",
+					SymbolKind:    "class",
+					FQSymbol:      "motion::EstopCoordinator",
+					EvidenceLevel: "proposed_design",
+				},
+				{
+					Scope:         "proposed",
+					FilePath:      "motion/planner.cpp",
+					SymbolKind:    "cpp_func",
+					FQSymbol:      "motion::NewProposedFunc",
+					EvidenceLevel: "proposed_design",
+					SnippetHash:   "sha256:0000000000000000",
+					LineStart:     10,
+					LineEnd:       12,
+				},
+			},
+		}},
+	})
+	if res.HasDrift || len(res.AffectedSlots) != 0 {
+		t.Fatalf("proposed_design 锚点在双循环中均应跳过，不应误报漂移: %+v", res)
+	}
+}
