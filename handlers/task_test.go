@@ -1600,3 +1600,184 @@ func TestTaskEventsSSEStaysOpenDuringSlotRetry(t *testing.T) {
 		t.Fatal("等待重试完成后 SSE 流正常关闭超时")
 	}
 }
+
+// TestWave1UserBriefValidationGate4AndRetryInheritance 验证 ADR-16 Wave 1：
+// 1. 多选 DocType 传入 feature_design 返 400 INVALID_TASK_PARAM；
+// 2. focus_hints 路径穿越返 400 INVALID_PREGEN_PARAM；
+// 3. user_brief 含明文凭据返 422 PREGEN_SECRET_BLOCKED（直出与批量全拦截）；
+// 4. 合法 user_brief 经 128-bit Nonce 栅栏透传至写作契约头，且 RetryTask 与 RetrySlotTask 100% 继承。
+func TestWave1UserBriefValidationGate4AndRetryInheritance(t *testing.T) {
+	env := setupM2TestEnv(t, 2)
+	configureMockLLMInDB(t, env, "http://127.0.0.1:0/v1")
+
+	var mu sync.Mutex
+	var capturedReqs []agent.DocGenRequest
+	failLastSlot := true
+
+	env.agentRunner.mu.Lock()
+	env.agentRunner.runDocFn = func(_ context.Context, req agent.DocGenRequest, _ agent.EventHandler) (*agent.DocGenResult, error) {
+		mu.Lock()
+		capturedReqs = append(capturedReqs, req)
+		shouldFailLast := failLastSlot && len(req.Slots) > 1
+		mu.Unlock()
+
+		slots := map[string]agent.SlotOutput{}
+		for i, sl := range req.Slots {
+			if shouldFailLast && i == len(req.Slots)-1 {
+				continue
+			}
+			out := agent.SlotOutput{
+				SlotID:   sl.SlotID,
+				Markdown: "基于聚焦意图生成的完整架构说明内容，覆盖核心链路与边界条件。",
+			}
+			slots[sl.SlotID] = out
+			if req.OnSlotCompleted != nil {
+				_ = req.OnSlotCompleted(out)
+			}
+		}
+		return &agent.DocGenResult{SessionID: "ses-w1-brief", InstanceGen: 1, Slots: slots}, nil
+	}
+	env.agentRunner.mu.Unlock()
+
+	postJSON := func(path string, payload map[string]any) *httptest.ResponseRecorder {
+		b, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(b))
+		req.Header.Set("Authorization", "Bearer "+env.ownerTok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		env.router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. 多选 DocType + feature_design 返 400 INVALID_TASK_PARAM
+	recMulti := postJSON("/api/tasks/generate", map[string]any{
+		"repo_id":     env.repo.ID,
+		"doc_types":   []string{"code-walkthrough", "system-architecture"},
+		"intent_kind": "feature_design",
+	})
+	if recMulti.Code != http.StatusBadRequest || !strings.Contains(recMulti.Body.String(), "INVALID_TASK_PARAM") {
+		t.Fatalf("多选模板传 feature_design 期望 400 INVALID_TASK_PARAM，实际 %d (%s)", recMulti.Code, recMulti.Body.String())
+	}
+
+	// 2. focus_hints 路径穿越返 400 INVALID_PREGEN_PARAM
+	recBadPath := postJSON("/api/tasks/generate", map[string]any{
+		"repo_id":   env.repo.ID,
+		"doc_types": []string{"code-walkthrough"},
+		"user_brief": map[string]any{
+			"goal":        "聚焦分析订单状态机",
+			"focus_hints": []string{"../etc/passwd"},
+		},
+	})
+	if recBadPath.Code != http.StatusBadRequest || !strings.Contains(recBadPath.Body.String(), "INVALID_PREGEN_PARAM") {
+		t.Fatalf("非法 focus_hints 期望 400 INVALID_PREGEN_PARAM，实际 %d (%s)", recBadPath.Code, recBadPath.Body.String())
+	}
+
+	// 3. user_brief 含明文凭据返 422 PREGEN_SECRET_BLOCKED（直出与批量双拦截）
+	secretGoal := "连接生产库密码 sk-live-1234567890abcdef1234567890abcdef"
+	recSec := postJSON("/api/tasks/generate", map[string]any{
+		"repo_id":   env.repo.ID,
+		"doc_types": []string{"code-walkthrough"},
+		"user_brief": map[string]any{
+			"goal": secretGoal,
+		},
+	})
+	if recSec.Code != http.StatusUnprocessableEntity || !strings.Contains(recSec.Body.String(), "PREGEN_SECRET_BLOCKED") {
+		t.Fatalf("含明文凭据 user_brief 期望 422 PREGEN_SECRET_BLOCKED，实际 %d (%s)", recSec.Code, recSec.Body.String())
+	}
+	if strings.Contains(recSec.Body.String(), "sk-live-1234567890abcdef") {
+		t.Fatalf("422 响应严禁泄露明文凭据: %s", recSec.Body.String())
+	}
+
+	recBatchSec := postJSON("/api/tasks/generate-batch", map[string]any{
+		"repo_id":            env.repo.ID,
+		"include_repo_scope": true,
+		"doc_types":          []string{"code-walkthrough"},
+		"user_brief": map[string]any{
+			"goal": secretGoal,
+		},
+	})
+	if recBatchSec.Code != http.StatusUnprocessableEntity || !strings.Contains(recBatchSec.Body.String(), "PREGEN_SECRET_BLOCKED") {
+		t.Fatalf("批量接口含明文凭据 user_brief 期望 422 PREGEN_SECRET_BLOCKED，实际 %d (%s)", recBatchSec.Code, recBatchSec.Body.String())
+	}
+
+	// 4. 合法 user_brief 落库、透传至 Nonce 栅栏上下文，且单槽位重试与任务重试均 100% 继承
+	goalText := "聚焦分析订单超时取消与幂等锁实现细节"
+	recOK := postJSON("/api/tasks/generate", map[string]any{
+		"repo_id":     env.repo.ID,
+		"doc_types":   []string{"code-walkthrough"},
+		"intent_kind": "feature_design",
+		"user_brief": map[string]any{
+			"goal":        goalText,
+			"constraints": "不改动现有数据库主表结构",
+			"non_goals":   "不涉及支付通道内部实现",
+			"focus_hints": []string{"src/order.cpp"},
+		},
+	})
+	if recOK.Code != http.StatusAccepted {
+		t.Fatalf("合法 user_brief 提交期望 202，实际 %d (%s)", recOK.Code, recOK.Body.String())
+	}
+	var created services.GenerateTaskSubmitResponse
+	if err := json.Unmarshal(recOK.Body.Bytes(), &created); err != nil {
+		t.Fatalf("解析响应失败: %v", err)
+	}
+	if created.IntentKind != "feature_design" || !strings.Contains(string(created.GenerationBrief), goalText) {
+		t.Fatalf("响应应回显 intent_kind 与 generation_brief: %+v", created)
+	}
+	env.genSvc.WaitAll()
+
+	// 校验初次执行收到的 DocGenRequest 含 Nonce 栅栏与目标文案
+	mu.Lock()
+	if len(capturedReqs) != 1 {
+		mu.Unlock()
+		t.Fatalf("期望 1 次初始 RunDocument，实际 %d", len(capturedReqs))
+	}
+	initReq := capturedReqs[0]
+	mu.Unlock()
+	if initReq.IntentKind != "feature_design" || !strings.Contains(initReq.GenerationBriefContext, goalText) || !strings.Contains(initReq.GenerationBriefContext, "<untrusted_user_input nonce=") {
+		t.Fatalf("初始 RunDocument 未透传 Nonce 栅栏 user_brief: intent=%q ctx=%q", initReq.IntentKind, initReq.GenerationBriefContext)
+	}
+
+	// 4a. 单槽位重试继承 user_brief 与 intent_kind
+	detailReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/tasks/%d", created.ID), nil)
+	detailReq.Header.Set("Authorization", "Bearer "+env.ownerTok)
+	detailRec := httptest.NewRecorder()
+	env.router.ServeHTTP(detailRec, detailReq)
+	var detail services.GenTaskDetailVO
+	_ = json.Unmarshal(detailRec.Body.Bytes(), &detail)
+	var failedSlotID uint
+	for _, sl := range detail.SlotTasks {
+		if sl.Status == models.SlotTaskFailed {
+			failedSlotID = sl.ID
+			break
+		}
+	}
+	if failedSlotID == 0 {
+		t.Fatalf("期望存在 1 个失败槽位供重试验证，实际 slots=%+v", detail.SlotTasks)
+	}
+	mu.Lock()
+	failLastSlot = false
+	mu.Unlock()
+	recSlotRetry := postJSON(fmt.Sprintf("/api/tasks/%d/slots/%d/retry", created.ID, failedSlotID), map[string]any{})
+	if recSlotRetry.Code != http.StatusAccepted {
+		t.Fatalf("单槽位重试期望 202，实际 %d (%s)", recSlotRetry.Code, recSlotRetry.Body.String())
+	}
+	env.genSvc.WaitAll()
+
+	// 4b. 整任务重试继承 user_brief 与 intent_kind
+	recTaskRetry := postJSON(fmt.Sprintf("/api/tasks/%d/retry", created.ID), map[string]any{})
+	if recTaskRetry.Code != http.StatusAccepted {
+		t.Fatalf("整任务重试期望 202，实际 %d (%s)", recTaskRetry.Code, recTaskRetry.Body.String())
+	}
+	env.genSvc.WaitAll()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(capturedReqs) != 3 {
+		t.Fatalf("期望累计 3 次 RunDocument（初始 + 单槽位重试 + 整任务重试），实际 %d", len(capturedReqs))
+	}
+	for idx, r := range capturedReqs {
+		if r.IntentKind != "feature_design" || !strings.Contains(r.GenerationBriefContext, goalText) {
+			t.Fatalf("第 %d 次 RunDocument 丢失意图继承: intent=%q ctx=%q", idx+1, r.IntentKind, r.GenerationBriefContext)
+		}
+	}
+}

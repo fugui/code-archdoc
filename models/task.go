@@ -28,6 +28,8 @@ type GenTask struct {
 	TargetDocumentID         *uint          `gorm:"index" json:"target_document_id"`
 	TargetSlotsJSON          datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"target_slots"`
 	ReferenceDocSnapshotJSON datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"reference_doc_snapshots"`
+	IntentKind               string         `gorm:"size:32;not null;default:'reverse_focus'" json:"intent_kind"`
+	GenerationBriefJSON      datatypes.JSON `gorm:"type:jsonb;not null;default:'{}'" json:"generation_brief,omitempty"`
 	Status                   string         `gorm:"size:24;not null;default:'pending';index" json:"status"`
 	ProgressPercent          int            `gorm:"default:0;not null" json:"progress_percent"`
 	ErrorCode                string         `gorm:"size:64;default:''" json:"error_code"`

@@ -86,6 +86,18 @@ func (o *GenerationOrchestrator) buildAgentModelRef(dbCtx context.Context, model
 	}, nil
 }
 
+func (o *GenerationOrchestrator) formatTaskBriefContext(task *models.GenTask) string {
+	if task == nil || len(task.GenerationBriefJSON) == 0 {
+		return ""
+	}
+	txt, err := agent.FormatGenerationBriefJSONForPrompt(task.IntentKind, task.GenerationBriefJSON)
+	if err != nil {
+		log.Printf("[%s] 格式化任务写作说明失败（安全降级忽略）: %v", config.ServiceName, err)
+		return ""
+	}
+	return txt
+}
+
 func (o *GenerationOrchestrator) buildRepoMapSummaryText(rm *repomap.RepoMap) string {
 	if rm == nil {
 		return ""
@@ -498,23 +510,25 @@ func (o *GenerationOrchestrator) executeGenerateTaskWithAgentRunner(
 				Timestamp:  time.Now(),
 			})
 			docRes, runErr = o.agentRunner.RunDocument(ctx, agent.DocGenRequest{
-				RunAttemptID:         runAttemptID,
-				BaseRevisionNo:       baseRevNo,
-				WorkDir:              viewDir,
-				RefDir:               refDir,
-				Model:                modelRef,
-				DocTypeSlug:          plan.slug,
-				DocTypeName:          plan.asset.Meta.DisplayName,
-				SystemPrompt:         plan.asset.GenerationPromptMD,
-				RepoMapSummary:       repoMapSummary,
-				RefDocsContext:       refDocsCtx,
-				ModuleDigestsContext: moduleDigestsCtx,
-				ReviewGuidance:       flattenReviewGuidance(plan.reviewGuidance),
-				Slots:                promptSlots,
-				BatchSize:            1,
-				TaskTimeout:          taskTimeout,
-				IdleTimeout:          idleTimeout,
-				OnSlotCompleted:      onSlotCompleted,
+				RunAttemptID:           runAttemptID,
+				BaseRevisionNo:         baseRevNo,
+				WorkDir:                viewDir,
+				RefDir:                 refDir,
+				Model:                  modelRef,
+				DocTypeSlug:            plan.slug,
+				DocTypeName:            plan.asset.Meta.DisplayName,
+				SystemPrompt:           plan.asset.GenerationPromptMD,
+				RepoMapSummary:         repoMapSummary,
+				RefDocsContext:         refDocsCtx,
+				ModuleDigestsContext:   moduleDigestsCtx,
+				ReviewGuidance:         flattenReviewGuidance(plan.reviewGuidance),
+				IntentKind:             models.NormalizeIntentKind(task.IntentKind),
+				GenerationBriefContext: o.formatTaskBriefContext(task),
+				Slots:                  promptSlots,
+				BatchSize:              1,
+				TaskTimeout:            taskTimeout,
+				IdleTimeout:            idleTimeout,
+				OnSlotCompleted:        onSlotCompleted,
 			}, onEvent)
 		} else {
 			docRes = &agent.DocGenResult{Slots: map[string]agent.SlotOutput{}}
@@ -882,23 +896,29 @@ func (o *GenerationOrchestrator) executeIncrementalRefreshWithAgentRunner(
 			Timestamp:  time.Now(),
 		})
 		incRefDir, incRefCtx := o.prepareAgentRefDocs(refSnaps)
+		incIntentKind := models.IntentKindReverseFocus
+		if taskRow != nil {
+			incIntentKind = models.NormalizeIntentKind(taskRow.IntentKind)
+		}
 		docRes, runErr = o.agentRunner.RunDocument(ctx, agent.DocGenRequest{
-			RunAttemptID:         runAttemptID,
-			BaseRevisionNo:       latestDoc.CurrentRevisionNo,
-			WorkDir:              viewDir,
-			RefDir:               incRefDir,
-			Model:                modelRef,
-			DocTypeSlug:          plan.slug,
-			DocTypeName:          asset.Meta.DisplayName,
-			SystemPrompt:         asset.GenerationPromptMD,
-			RepoMapSummary:       o.buildRepoMapSummaryText(rm),
-			RefDocsContext:       incRefCtx,
-			ModuleDigestsContext: moduleDigestsCtx,
-			ReviewGuidance:       flattenReviewGuidance(plan.reviewGuidance),
-			Slots:                promptSlots,
-			BatchSize:            1,
-			TaskTimeout:          taskTimeout,
-			IdleTimeout:          idleTimeout,
+			RunAttemptID:           runAttemptID,
+			BaseRevisionNo:         latestDoc.CurrentRevisionNo,
+			WorkDir:                viewDir,
+			RefDir:                 incRefDir,
+			Model:                  modelRef,
+			DocTypeSlug:            plan.slug,
+			DocTypeName:            asset.Meta.DisplayName,
+			SystemPrompt:           asset.GenerationPromptMD,
+			RepoMapSummary:         o.buildRepoMapSummaryText(rm),
+			RefDocsContext:         incRefCtx,
+			ModuleDigestsContext:   moduleDigestsCtx,
+			ReviewGuidance:         flattenReviewGuidance(plan.reviewGuidance),
+			IntentKind:             incIntentKind,
+			GenerationBriefContext: o.formatTaskBriefContext(taskRow),
+			Slots:                  promptSlots,
+			BatchSize:              1,
+			TaskTimeout:            taskTimeout,
+			IdleTimeout:            idleTimeout,
 			OnSlotCompleted: func(out agent.SlotOutput) error {
 				if st := slotTaskByID[out.SlotID]; st != nil {
 					nowT := time.Now()
@@ -1192,17 +1212,19 @@ func (o *GenerationOrchestrator) executeSingleSlotRetryWithAgentRunner(
 		Timestamp: time.Now(),
 	})
 	res, runErr := o.agentRunner.RunDocument(ctx, agent.DocGenRequest{
-		RunAttemptID:         runAttemptID,
-		WorkDir:              viewDir,
-		RefDir:               retryRefDir,
-		Model:                modelRef,
-		DocTypeSlug:          plan.slug,
-		DocTypeName:          asset.Meta.DisplayName,
-		SystemPrompt:         asset.GenerationPromptMD,
-		RepoMapSummary:       o.buildRepoMapSummaryText(rm),
-		RefDocsContext:       retryRefCtx,
-		ModuleDigestsContext: moduleDigestsCtx,
-		ReviewGuidance:       flattenReviewGuidance(plan.reviewGuidance),
+		RunAttemptID:           runAttemptID,
+		WorkDir:                viewDir,
+		RefDir:                 retryRefDir,
+		Model:                  modelRef,
+		DocTypeSlug:            plan.slug,
+		DocTypeName:            asset.Meta.DisplayName,
+		SystemPrompt:           asset.GenerationPromptMD,
+		RepoMapSummary:         o.buildRepoMapSummaryText(rm),
+		RefDocsContext:         retryRefCtx,
+		ModuleDigestsContext:   moduleDigestsCtx,
+		ReviewGuidance:         flattenReviewGuidance(plan.reviewGuidance),
+		IntentKind:             models.NormalizeIntentKind(task.IntentKind),
+		GenerationBriefContext: o.formatTaskBriefContext(task),
 		Slots: []agent.SlotPromptSpec{{
 			SlotID:                 targetSlot.SlotID,
 			Title:                  targetSlot.Title,

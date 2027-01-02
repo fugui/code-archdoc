@@ -10,6 +10,7 @@ import (
 	"code-archdoc/models"
 	"code-archdoc/pkg/doctype"
 	"code-archdoc/pkg/sandbox"
+	"code-archdoc/pkg/verifier"
 	commonModels "code-common/backend/models"
 
 	"gorm.io/datatypes"
@@ -162,6 +163,20 @@ func (o *GenerationOrchestrator) SubmitBatchGenerateTask(
 		}
 	}
 
+	briefJSON := datatypes.JSON("{}")
+	if req.UserBrief != nil {
+		bJSON, bErr := validateAndMarshalUserBrief(req.UserBrief, false)
+		if bErr != nil {
+			return nil, bErr
+		}
+		briefJSON = bJSON
+	} else if len(req.rawBriefJSON) > 2 && strings.TrimSpace(string(req.rawBriefJSON)) != "null" {
+		if findings := verifier.ScanChannelText(nil, "user_brief", string(req.rawBriefJSON)); len(findings) > 0 {
+			return nil, &PreGenSecretBlockedError{Findings: findings}
+		}
+		briefJSON = req.rawBriefJSON
+	}
+
 	var operatorID uint
 	if operator != nil {
 		operatorID = operator.ID
@@ -169,17 +184,19 @@ func (o *GenerationOrchestrator) SubmitBatchGenerateTask(
 
 	docTypesJSON, _ := json.Marshal(dedupSlugs)
 	parentTask := &models.GenTask{
-		RepoID:          repo.ID,
-		Subdirectory:    "",
-		RefName:         refName,
-		TaskKind:        models.TaskKindBatch,
-		Engine:          engine,
-		ModelOverride:   modelOverride,
-		Priority:        models.TaskPriorityBatch,
-		DocTypesJSON:    datatypes.JSON(docTypesJSON),
-		Status:          models.TaskStatusPending,
-		ProgressPercent: 0,
-		TriggeredBy:     operatorID,
+		RepoID:              repo.ID,
+		Subdirectory:        "",
+		RefName:             refName,
+		TaskKind:            models.TaskKindBatch,
+		Engine:              engine,
+		ModelOverride:       modelOverride,
+		Priority:            models.TaskPriorityBatch,
+		DocTypesJSON:        datatypes.JSON(docTypesJSON),
+		IntentKind:          models.IntentKindReverseFocus,
+		GenerationBriefJSON: briefJSON,
+		Status:              models.TaskStatusPending,
+		ProgressPercent:     0,
+		TriggeredBy:         operatorID,
 	}
 	if err := o.taskRepo.CreateTask(ctx, parentTask); err != nil {
 		return nil, fmt.Errorf("创建批量生成父任务失败: %w", err)
@@ -193,7 +210,7 @@ func (o *GenerationOrchestrator) SubmitBatchGenerateTask(
 	go func() {
 		defer o.wg.Done()
 		defer o.unregisterCancel(parentTask.ID)
-		o.executeBatchGenerateTask(parentCtx, parentTask.ID, repo, targetSubdirs, req.IncludeRepoScope, dedupSlugs, childMode, engine, modelOverride, refName, req.ExcludeRefDocIDs, operatorID)
+		o.executeBatchGenerateTask(parentCtx, parentTask.ID, repo, targetSubdirs, req.IncludeRepoScope, dedupSlugs, childMode, engine, modelOverride, refName, req.ExcludeRefDocIDs, briefJSON, operatorID)
 	}()
 
 	vo := toGenTaskDetailVO(parentTask, repo.Name, "", nil)
@@ -212,6 +229,7 @@ func (o *GenerationOrchestrator) executeBatchGenerateTask(
 	modelOverride string,
 	refName string,
 	excludeRefDocIDs []uint,
+	briefJSON datatypes.JSON,
 	operatorID uint,
 ) {
 	dbCtx := context.Background()
@@ -311,7 +329,7 @@ func (o *GenerationOrchestrator) executeBatchGenerateTask(
 				o.markBatchTaskCanceled(dbCtx, parentTaskID, models.TaskStatusGenerating)
 				return
 			}
-			childID, subErr := o.submitBatchChildTask(dbCtx, parentTaskID, repo, sub, resolvedRefName, []string{slug}, childMode, engine, modelOverride, excludeRefDocIDs, operatorID)
+			childID, subErr := o.submitBatchChildTask(dbCtx, parentTaskID, repo, sub, resolvedRefName, []string{slug}, childMode, engine, modelOverride, excludeRefDocIDs, briefJSON, operatorID)
 			if subErr != nil {
 				// 队列满等错误记录在父任务并跳过后续创建
 				o.cancelChildTasksByIDs(dbCtx, stage1IDs)
@@ -340,7 +358,7 @@ func (o *GenerationOrchestrator) executeBatchGenerateTask(
 				o.markBatchTaskCanceled(dbCtx, parentTaskID, models.TaskStatusGenerating)
 				return
 			}
-			repoChildID, subErr := o.submitBatchChildTask(dbCtx, parentTaskID, repo, "", resolvedRefName, []string{slug}, childMode, engine, modelOverride, excludeRefDocIDs, operatorID)
+			repoChildID, subErr := o.submitBatchChildTask(dbCtx, parentTaskID, repo, "", resolvedRefName, []string{slug}, childMode, engine, modelOverride, excludeRefDocIDs, briefJSON, operatorID)
 			if subErr != nil {
 				o.cancelChildTasksByIDs(dbCtx, stage2IDs)
 				o.markBatchTaskFailed(dbCtx, parentTaskID, models.TaskStatusGenerating, "BATCH_CHILD_DISPATCH_FAILED", subErr.Error())
@@ -401,6 +419,7 @@ func (o *GenerationOrchestrator) submitBatchChildTask(
 	engine string,
 	modelOverride string,
 	excludeRefDocIDs []uint,
+	briefJSON datatypes.JSON,
 	operatorID uint,
 ) (uint, error) {
 	docTypesJSON, _ := json.Marshal(slugs)
@@ -417,6 +436,9 @@ func (o *GenerationOrchestrator) submitBatchChildTask(
 			refSnapJSON = datatypes.JSON(b)
 		}
 	}
+	if len(briefJSON) == 0 {
+		briefJSON = datatypes.JSON("{}")
+	}
 	pID := parentTaskID
 	child := &models.GenTask{
 		ParentTaskID:             &pID,
@@ -429,6 +451,8 @@ func (o *GenerationOrchestrator) submitBatchChildTask(
 		Priority:                 models.TaskPriorityBatch,
 		DocTypesJSON:             datatypes.JSON(docTypesJSON),
 		ReferenceDocSnapshotJSON: refSnapJSON,
+		IntentKind:               models.IntentKindReverseFocus,
+		GenerationBriefJSON:      briefJSON,
 		Status:                   models.TaskStatusPending,
 		ProgressPercent:          0,
 		TriggeredBy:              operatorID,

@@ -3,6 +3,7 @@ import type {
   ChatIntentMode,
   ChatScopeType,
   DriftFilterType,
+  IntentKind,
   ModuleDigestSourceConfig,
   ModuleDiscoveryStrategy,
   RefDocRefineMode,
@@ -19,6 +20,7 @@ import type {
   SlotDefinition,
   TaskKindFilter,
   TaskStatusFilter,
+  UserBriefPayload,
   VerifyPolicyConfig,
 } from './domain';
 
@@ -47,6 +49,11 @@ export type ArchdocErrorCode =
   | 'INLINE_BASE64_IMAGE'
   | 'SECRET_DETECTED'
   | 'SECRET_CONFIRM_REQUIRED'
+  | 'INVALID_TASK_PARAM'
+  | 'INVALID_PREGEN_PARAM'
+  | 'PREGEN_SECRET_BLOCKED'
+  | 'PREGEN_BUSY_CONFLICT'
+  | 'PREGEN_MAX_ROUNDS_EXCEEDED'
   | 'INTERNAL_ERROR';
 
 export interface SwitchRepoBranchPayload {
@@ -87,6 +94,8 @@ export interface GenerateTaskPayload {
   model?: string;
   arch_element_id?: number;
   exclude_ref_doc_ids?: number[];
+  user_brief?: UserBriefPayload;
+  intent_kind?: IntentKind;
 }
 
 export interface BatchGenerateTaskPayload {
@@ -99,6 +108,7 @@ export interface BatchGenerateTaskPayload {
   mode?: 'generate' | 'regenerate';
   model?: string;
   exclude_ref_doc_ids?: number[];
+  user_brief?: UserBriefPayload;
 }
 
 export interface RetryTaskPayload {

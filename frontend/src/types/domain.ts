@@ -67,6 +67,15 @@ export type RevisionSource =
   | 'rollback';
 
 export type TaskKind = 'generate' | 'regenerate' | 'incremental_refresh' | 'batch';
+export type IntentKind = 'reverse_focus' | 'feature_design';
+export type InteractionMode = 'direct' | 'guided';
+
+export interface UserBriefPayload {
+  goal?: string;
+  constraints?: string;
+  non_goals?: string;
+  focus_hints?: string[];
+}
 export type TaskPriority = 'interactive' | 'batch';
 export type TaskStatus =
   | 'pending'
@@ -792,6 +801,8 @@ export interface GenTaskDetailVO {
   doc_types: string[];
   target_document_id?: number | null;
   target_slots?: string[];
+  intent_kind?: IntentKind;
+  generation_brief?: Record<string, unknown> | null;
   status: TaskStatus;
   progress_percent: number;
   estimated_tokens: number;

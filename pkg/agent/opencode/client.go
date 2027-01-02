@@ -405,7 +405,8 @@ func (c *ServeClient) RunDocument(ctx context.Context, req agent.DocGenRequest, 
 
 	return c.runSlotBatches(taskCtx, sessionID, req.RunAttemptID, req.BaseRevisionNo, req.DocTypeSlug, req.DocTypeName,
 		req.SystemPrompt, req.RepoMapSummary, req.RefDocsContext, req.ModuleDigestsContext, req.ReviewGuidance,
-		req.Slots, req.BatchSize, req.IdleTimeout, req.OnSlotCompleted, onEvent, true)
+		req.IntentKind, req.GenerationBriefContext,
+		req.Slots, req.BatchSize, req.IdleTimeout, req.OnSlotCompleted, onEvent, true, true)
 }
 
 // ContinueSession 复用既有会话续跑缺失槽位（先切模，再逐批补齐）。
@@ -428,7 +429,7 @@ func (c *ServeClient) ContinueSession(ctx context.Context, req agent.ContinueReq
 	}
 
 	return c.runSlotBatches(taskCtx, req.SessionID, req.RunAttemptID, req.BaseRevisionNo, req.DocTypeSlug, req.DocTypeName,
-		req.SystemPrompt, "", "", "", "", req.MissingSlots, req.BatchSize, req.IdleTimeout, req.OnSlotCompleted, onEvent, false)
+		req.SystemPrompt, "", "", "", "", "", "", req.MissingSlots, req.BatchSize, req.IdleTimeout, req.OnSlotCompleted, onEvent, false, false)
 }
 
 // SendChatTurn 执行 Canvas Studio 单轮对话/精修：同代次优先复用 Session，失效/跨代次自动无感重建。
@@ -498,12 +499,15 @@ func (c *ServeClient) runSlotBatches(
 	refDocsContext string,
 	moduleDigestsContext string,
 	reviewGuidance string,
+	intentKind string,
+	generationBriefContext string,
 	slots []agent.SlotPromptSpec,
 	batchSize int,
 	idleTimeout time.Duration,
 	onSlotCompleted func(slot agent.SlotOutput) error,
 	onEvent agent.EventHandler,
-	includeBootstrap bool,
+	includeEnvTour bool,
+	includeWritingContract bool,
 ) (*agent.DocGenResult, error) {
 	if batchSize <= 0 {
 		batchSize = 1
@@ -540,7 +544,8 @@ func (c *ServeClient) runSlotBatches(
 		promptText := buildSlotBatchPrompt(
 			docTypeSlug, docTypeName, systemPrompt,
 			repoMapSummary, refDocsContext, moduleDigestsContext, reviewGuidance,
-			batch, includeBootstrap && start == 0,
+			intentKind, generationBriefContext,
+			batch, includeEnvTour && start == 0, includeWritingContract && start == 0,
 		)
 		primarySlotID := batch[0].SlotID
 		msgID, answer, err := c.executePromptTurn(taskCtx, sessionID, runAttemptID, primarySlotID, promptText, idleTimeout, acc, onEvent, false)
@@ -1098,12 +1103,14 @@ func buildModelPayload(model agent.ModelRef) map[string]string {
 
 func buildSlotBatchPrompt(
 	docTypeSlug, docTypeName, systemPrompt,
-	repoMapSummary, refDocsContext, moduleDigestsContext, reviewGuidance string,
+	repoMapSummary, refDocsContext, moduleDigestsContext, reviewGuidance,
+	intentKind, generationBriefContext string,
 	batch []agent.SlotPromptSpec,
-	includeBootstrap bool,
+	includeEnvTour bool,
+	includeWritingContract bool,
 ) string {
 	var sb strings.Builder
-	if includeBootstrap {
+	if includeEnvTour || includeWritingContract {
 		sb.WriteString("你正在使用只读工具为代码仓生成《")
 		sb.WriteString(docTypeName)
 		sb.WriteString("》（")
@@ -1111,24 +1118,35 @@ func buildSlotBatchPrompt(
 		sb.WriteString("）。\n")
 		sb.WriteString("事实冲突仲裁原则：当前源码 > module > repo > group > subsystem > system。\n")
 		sb.WriteString("安全底线：严禁输出任何真实密码、私钥、API Key 或高熵凭据。\n\n")
+	}
+	if includeWritingContract {
 		if strings.TrimSpace(systemPrompt) != "" {
 			sb.WriteString("## 文档级写作规范\n")
 			sb.WriteString(strings.TrimSpace(systemPrompt))
 			sb.WriteString("\n\n")
 		}
+		if strings.TrimSpace(generationBriefContext) != "" {
+			sb.WriteString("## 用户写作意图与对齐契约\n")
+			sb.WriteString(strings.TrimSpace(generationBriefContext))
+			sb.WriteString("\n\n")
+		}
+	}
+	if includeEnvTour {
 		if strings.TrimSpace(repoMapSummary) != "" {
 			sb.WriteString("## 轻量仓库地图（RepoMap）\n")
 			sb.WriteString(strings.TrimSpace(repoMapSummary))
 			sb.WriteString("\n\n")
 		}
-		if strings.TrimSpace(moduleDigestsContext) != "" {
-			sb.WriteString("## 子模块摘要\n")
-			sb.WriteString(strings.TrimSpace(moduleDigestsContext))
-			sb.WriteString("\n\n")
-		}
 		if strings.TrimSpace(refDocsContext) != "" {
 			sb.WriteString("## 参考文档上下文\n")
 			sb.WriteString(strings.TrimSpace(refDocsContext))
+			sb.WriteString("\n\n")
+		}
+	}
+	if includeWritingContract {
+		if strings.TrimSpace(moduleDigestsContext) != "" {
+			sb.WriteString("## 子模块摘要\n")
+			sb.WriteString(strings.TrimSpace(moduleDigestsContext))
 			sb.WriteString("\n\n")
 		}
 		if strings.TrimSpace(reviewGuidance) != "" {
@@ -1167,6 +1185,9 @@ func buildSlotBatchPrompt(
 	sb.WriteString("引用锚点（cited_anchors）规则：\n")
 	sb.WriteString("- 当前模块/工作目录内的源码文件：`scope` 必须留空 `\"\"`（严禁填 `\"repo\"`），`file_path` 写相对当前工作目录路径；\n")
 	sb.WriteString("- 仅引用跨模块白名单内的仓库根级或共享文件时才填 `scope: \"repo\"`；\n")
+	if agent.NormalizeIntentKind(intentKind) == agent.IntentKindFeatureDesign {
+		sb.WriteString("- 新特性/变更设计中尚不存在的拟新增文件或符号：在 `cited_anchors` 中显式填写 `scope: \"proposed\"`，并在正文反引号旁标注 `[拟新增]`；已有代码文件与符号仍按真实源码锚定；\n")
+	}
 	sb.WriteString("- 引用参考文档时填 `scope: \"ref_doc\"`、`symbol_kind: \"ref_doc\"`、`file_path: \"ref_doc:<id>@v<ver>#<sec-id>\"`（不确定小节编号时直接写 `ref_doc:<id>@v<ver>`），且 `fq_symbol` 必须留空 `\"\"`。\n")
 	sb.WriteString("请严格仅输出合法 JSON 对象，格式如下（每个 slot_id 严禁重复出现）：\n")
 	sb.WriteString("```json\n{\"slots\": {\"<slot_id>\": {\"markdown\": \"章节正文（不含重复顶层 H2 标题）\", \"cited_anchors\": [{\"scope\": \"\", \"file_path\": \"相对路径\", \"symbol_kind\": \"function|proto_rpc|file\", \"fq_symbol\": \"全限定符号\", \"line_start\": 1, \"line_end\": 10}]}}}\n```\n")

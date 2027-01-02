@@ -1917,3 +1917,185 @@ body {
   white-space: nowrap;
   color: var(--color-text-primary);
 }
+
+/* ============================================================
+ * ADR-16: 双模式切换卡、写作说明折叠区与引导共创向导样式
+ * ============================================================ */
+
+.code-archdoc-mode-switch-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.code-archdoc-mode-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.code-archdoc-mode-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.35rem;
+  padding: 0.8rem 0.95rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-secondary);
+  color: var(--color-text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.code-archdoc-mode-card:hover:not(:disabled) {
+  border-color: var(--color-primary);
+  background: var(--color-bg-hover);
+}
+
+.code-archdoc-mode-card--active {
+  border-color: var(--color-primary);
+  background: var(--color-primary-bg);
+  box-shadow: 0 0 0 1px var(--color-primary);
+}
+
+.code-archdoc-mode-card--disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.code-archdoc-mode-card-head {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  width: 100%;
+}
+
+.code-archdoc-mode-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: var(--radius-sm);
+  flex-shrink: 0;
+}
+
+.code-archdoc-mode-card-icon--direct {
+  background: var(--color-bg-tertiary);
+  color: var(--color-primary);
+}
+
+.code-archdoc-mode-card-icon--guided {
+  background: var(--color-bg-tertiary);
+  color: var(--color-info, var(--color-primary));
+}
+
+.code-archdoc-mode-card-title {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.code-archdoc-mode-card-sub {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+
+.code-archdoc-mode-card-desc {
+  font-size: 0.74rem;
+  color: var(--color-text-muted);
+  line-height: 1.45;
+}
+
+.code-archdoc-pregen-draft-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.65rem 0.85rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-primary);
+  background: var(--color-primary-bg);
+  font-size: 0.8rem;
+  color: var(--color-text-primary);
+}
+
+.code-archdoc-pregen-draft-banner-text {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.code-archdoc-pregen-draft-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-shrink: 0;
+}
+
+.code-archdoc-brief-collapse {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-secondary);
+}
+
+.code-archdoc-brief-collapse-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  width: 100%;
+  padding: 0.55rem 0.75rem;
+  border: none;
+  background: transparent;
+  color: var(--color-text-primary);
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+}
+
+.code-archdoc-brief-collapse-toggle:hover {
+  background: var(--color-bg-hover);
+}
+
+.code-archdoc-brief-collapse-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 0.25rem 0.75rem 0.75rem;
+  border-top: 1px solid var(--color-border-light, var(--color-border));
+}
+
+.code-archdoc-brief-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.code-archdoc-brief-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+
+.code-archdoc-textarea {
+  width: 100%;
+  padding: 0.5rem 0.65rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-primary);
+  color: var(--color-text-primary);
+  font-family: inherit;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.code-archdoc-textarea:focus {
+  outline: none;
+  border-color: var(--color-primary);
+}

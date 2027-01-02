@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowLeft,
+  ChevronDown,
+  ChevronRight,
   Cpu,
   ExternalLink,
   FolderTree,
@@ -14,6 +16,7 @@ import {
 import { Modal, StatusTag, useConfirm, useToast, type StatusType } from '@code/common';
 import RefDocFrozenSummary from './coverage/RefDocFrozenSummary';
 import RefDocSelectionTree from './coverage/RefDocSelectionTree';
+import ModeSwitchCards from './pregen/ModeSwitchCards';
 import { getOpenCodeModels } from '../api/opencode';
 import { getEffectiveRefDocs } from '../api/refDocs';
 import { listRepoModules, refreshRepoModules } from '../api/repos';
@@ -31,12 +34,14 @@ import type {
   EffectiveRefDocVO,
   GenSlotTaskVO,
   GenTaskDetailVO,
+  InteractionMode,
   OpenCodeModelCatalogVO,
   RepoModuleVO,
   SlotTaskStatus,
   SwitchRepoBranchVO,
   TaskEventVO,
   TaskStatus,
+  UserBriefPayload,
 } from '../types';
 import { formatApiError, formatSlotFailureHint, formatTaskErrorCode } from '../utils/errorMessages';
 import { isBatchTaskKind } from '../utils/moduleUtils';
@@ -330,6 +335,13 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
   const [modelCatalog, setModelCatalog] = useState<OpenCodeModelCatalogVO | null>(null);
   const [selectedModel, setSelectedModel] = useState<string>('');
 
+  // ADR-16 Wave 1：顶层双模式切换（Wave 2 接入完整三步引导向导）与快捷轨可选写作说明
+  const [interactionMode, setInteractionMode] = useState<InteractionMode>('direct');
+  const [briefExpanded, setBriefExpanded] = useState<boolean>(false);
+  const [briefGoal, setBriefGoal] = useState<string>('');
+  const [briefConstraints, setBriefConstraints] = useState<string>('');
+  const [briefNonGoals, setBriefNonGoals] = useState<string>('');
+
   const notifiedReadyRef = useRef<number | null>(null);
   const notifiedReadyIdsRef = useRef<Set<number>>(new Set());
 
@@ -408,6 +420,11 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
 
     setTaskDetail(null);
     setSelectedModel('');
+    setInteractionMode('direct');
+    setBriefExpanded(false);
+    setBriefGoal('');
+    setBriefConstraints('');
+    setBriefNonGoals('');
     if (initialDocTypeSlugs && initialDocTypeSlugs.length > 0) {
       setSelectedSlugs(initialDocTypeSlugs);
     } else if (activeDocTypes.length > 0) {
@@ -578,6 +595,17 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
     setPollError('');
     try {
       const excludeRefDocIds = buildExcludedRefDocIds(effectiveRefDocs, checkedRefDocIds);
+      const trimmedGoal = briefGoal.trim();
+      const trimmedConstraints = briefConstraints.trim();
+      const trimmedNonGoals = briefNonGoals.trim();
+      const userBriefPayload: UserBriefPayload | undefined =
+        trimmedGoal || trimmedConstraints || trimmedNonGoals
+          ? {
+              goal: trimmedGoal || undefined,
+              constraints: trimmedConstraints || undefined,
+              non_goals: trimmedNonGoals || undefined,
+            }
+          : undefined;
       if (batchMode) {
         const created = await triggerBatchGenerateTask({
           repo_id: scope.repoId,
@@ -589,6 +617,7 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
           mode,
           model: selectedModel || undefined,
           exclude_ref_doc_ids: excludeRefDocIds.length > 0 ? excludeRefDocIds : undefined,
+          user_brief: userBriefPayload,
         });
         notifiedReadyRef.current = null;
         setSplitTasks([]);
@@ -605,6 +634,7 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
           model: selectedModel || undefined,
           arch_element_id: scope.archElementId,
           exclude_ref_doc_ids: excludeRefDocIds.length > 0 ? excludeRefDocIds : undefined,
+          user_brief: userBriefPayload,
         });
         const tasks = normalizeSubmittedTasks(submitResp);
         notifiedReadyRef.current = null;
@@ -772,7 +802,7 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
             ? `${isBatchTaskKind(taskDetail.task_kind) ? '批量任务监控' : '生成任务监控'} · #${taskDetail.id}`
             : batchMode
               ? '批量生成多模块 + 整仓分层文档'
-              : '触发代码设计文档反推'
+              : '代码文档生成与设计起草'
       }
       subtitle={
         scope
@@ -939,9 +969,17 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
           </div>
         )}
 
-        {/* 配置态：批量范围选择 + 双引擎选择 + 策略 + 1~N DocType */}
+        {/* 配置态：双模式切换卡 + 批量范围选择 + 策略 + 可选写作说明 + 1~N DocType */}
         {!isSplitMonitor && !taskDetail && !initialTaskId && (
           <>
+            <ModeSwitchCards
+              mode={interactionMode}
+              batchMode={batchMode}
+              guidedDisabled={!batchMode}
+              guidedDisabledHint="引导共创三步向导将在 Wave 2 开放，当前可先使用下方「补充关注点 / 写作说明」"
+              onChangeMode={setInteractionMode}
+            />
+
             {batchMode && branchRescanHint && (
               <div className="code-archdoc-branch-hint-banner">
                 <span>
@@ -1136,6 +1174,69 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
               isWholeRepoRollup={refDocsRollup}
               onChangeCheckedIds={setCheckedRefDocIds}
             />
+
+            <div className="code-archdoc-brief-collapse">
+              <button
+                type="button"
+                className="code-archdoc-brief-collapse-toggle"
+                onClick={() => setBriefExpanded((prev) => !prev)}
+                aria-expanded={briefExpanded}
+              >
+                {briefExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                <span>补充关注点 / 写作说明（可选）</span>
+                {(briefGoal.trim() || briefConstraints.trim() || briefNonGoals.trim()) && (
+                  <span className="code-badge code-badge--primary">已填写</span>
+                )}
+              </button>
+              {briefExpanded && (
+                <div className="code-archdoc-brief-collapse-body">
+                  <div className="code-archdoc-brief-field">
+                    <label className="code-archdoc-field-label" htmlFor="archdoc-direct-brief-goal">
+                      核心目标 / 重点关注说明（最多 2000 字）
+                    </label>
+                    <textarea
+                      id="archdoc-direct-brief-goal"
+                      className="code-archdoc-textarea"
+                      rows={3}
+                      maxLength={2000}
+                      placeholder="例如：重点剖析订单超时取消状态机、幂等防重锁机制与异常恢复链路..."
+                      value={briefGoal}
+                      onChange={(e) => setBriefGoal(e.target.value)}
+                    />
+                  </div>
+                  <div className="code-archdoc-brief-grid-2">
+                    <div className="code-archdoc-brief-field">
+                      <label className="code-archdoc-field-label" htmlFor="archdoc-direct-brief-constraints">
+                        已知约束（选填，最多 1000 字）
+                      </label>
+                      <textarea
+                        id="archdoc-direct-brief-constraints"
+                        className="code-archdoc-textarea"
+                        rows={2}
+                        maxLength={1000}
+                        placeholder="例如：需关注 2ms 延迟约束或兼容旧接口..."
+                        value={briefConstraints}
+                        onChange={(e) => setBriefConstraints(e.target.value)}
+                      />
+                    </div>
+                    <div className="code-archdoc-brief-field">
+                      <label className="code-archdoc-field-label" htmlFor="archdoc-direct-brief-nongoals">
+                        明确不做 / Non-Goals（选填，最多 1000 字）
+                      </label>
+                      <textarea
+                        id="archdoc-direct-brief-nongoals"
+                        className="code-archdoc-textarea"
+                        rows={2}
+                        maxLength={1000}
+                        placeholder="例如：本期不展开底层驱动帧格式细节..."
+                        value={briefNonGoals}
+                        onChange={(e) => setBriefNonGoals(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
 
             <div className="code-archdoc-doctype-grid">
               {activeDocTypes.map((dt) => {

@@ -403,3 +403,28 @@ func IsValidDocRepoScopeLevel(level string) bool {
 		return false
 	}
 }
+
+// ADR-16（M20）：文档写作定位与前置交互模式枚举
+const (
+	IntentKindReverseFocus  = "reverse_focus"
+	IntentKindFeatureDesign = "feature_design"
+
+	InteractionModeDirect = "direct"
+	InteractionModeGuided = "guided"
+)
+
+func IsValidIntentKind(v string) bool {
+	return v == IntentKindReverseFocus || v == IntentKindFeatureDesign
+}
+
+func NormalizeIntentKind(v string) string {
+	trimmed := strings.TrimSpace(v)
+	if trimmed == "" {
+		return IntentKindReverseFocus
+	}
+	return trimmed
+}
+
+func IsValidInteractionMode(v string) bool {
+	return v == InteractionModeDirect || v == InteractionModeGuided
+}

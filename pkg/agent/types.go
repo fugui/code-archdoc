@@ -117,23 +117,25 @@ type EventHandler func(ev AgentEvent)
 
 // DocGenRequest 定义文档生成或增量刷新请求。
 type DocGenRequest struct {
-	RunAttemptID         string
-	BaseRevisionNo       int
-	WorkDir              string // 目标只读快照目录（子模块模式为无 .git 只读导出目录）
-	RefDir               string // 可选平级脱敏只读参考文档目录
-	Model                ModelRef
-	DocTypeSlug          string
-	DocTypeName          string
-	SystemPrompt         string
-	RepoMapSummary       string
-	RefDocsContext       string
-	ModuleDigestsContext string
-	ReviewGuidance       string
-	Slots                []SlotPromptSpec
-	BatchSize            int           // 默认 1，最大 2（ADR-15 P0-3 同会话逐槽位/小批协议）
-	TaskTimeout          time.Duration // 默认 2h (7200s)
-	IdleTimeout          time.Duration // 默认 20m (1200s)
-	OnSlotCompleted      func(slot SlotOutput) error
+	RunAttemptID           string
+	BaseRevisionNo         int
+	WorkDir                string // 目标只读快照目录（子模块模式为无 .git 只读导出目录）
+	RefDir                 string // 可选平级脱敏只读参考文档目录
+	Model                  ModelRef
+	DocTypeSlug            string
+	DocTypeName            string
+	SystemPrompt           string
+	RepoMapSummary         string
+	RefDocsContext         string
+	ModuleDigestsContext   string
+	ReviewGuidance         string
+	IntentKind             string // reverse_focus | feature_design（ADR-16）
+	GenerationBriefContext string // 经 128-bit Nonce 栅栏包裹的用户意图或冻结蓝图（ADR-16）
+	Slots                  []SlotPromptSpec
+	BatchSize              int           // 默认 1，最大 2（ADR-15 P0-3 同会话逐槽位/小批协议）
+	TaskTimeout            time.Duration // 默认 2h (7200s)
+	IdleTimeout            time.Duration // 默认 20m (1200s)
+	OnSlotCompleted        func(slot SlotOutput) error
 }
 
 // ContinueRequest 定义同会话缺失槽位续跑请求。

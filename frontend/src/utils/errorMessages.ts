@@ -275,6 +275,36 @@ export function formatApiError(err: unknown, fallback = '操作失败，请稍�
           code: err.code,
           status: err.status,
         };
+      case 'PREGEN_SECRET_BLOCKED':
+        return {
+          title: '输入命中 Gate 4 凭据防泄漏门禁',
+          message:
+            err.rawMessage || '写作说明或回答中包含疑似明文私钥、Token 或高熵凭据，请先脱敏移除后再提交。',
+          code: err.code,
+          status: err.status,
+        };
+      case 'INVALID_PREGEN_PARAM':
+      case 'INVALID_TASK_PARAM':
+        return {
+          title: '任务或写作说明参数非法',
+          message: err.rawMessage || '请检查目标说明长度、关注路径或所选模板组合后重试。',
+          code: err.code,
+          status: err.status,
+        };
+      case 'PREGEN_BUSY_CONFLICT':
+        return {
+          title: '会话正在执行中',
+          message: err.rawMessage || '当前引导共创会话正在分析或汇总中，请等待当前步骤完成或点击中断后再操作。',
+          code: err.code,
+          status: err.status,
+        };
+      case 'PREGEN_MAX_ROUNDS_EXCEEDED':
+        return {
+          title: '已达到追问轮次上限',
+          message: err.rawMessage || '当前会话已完成全部追问轮次，请直接整理生成写作蓝图。',
+          code: err.code,
+          status: err.status,
+        };
       default:
         return {
           title: '请求执行失败',

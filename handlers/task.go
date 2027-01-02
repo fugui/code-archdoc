@@ -42,7 +42,18 @@ func (h *AppHandlers) TriggerGenerateTask(c *gin.Context) {
 	vo, err := h.genSvc.SubmitGenerateTask(c.Request.Context(), req, user.ID)
 	if err != nil {
 		var engErr *services.EngineUnavailableError
+		var secErr *services.PreGenSecretBlockedError
 		switch {
+		case errors.As(err, &secErr):
+			WriteError(c, http.StatusUnprocessableEntity, ErrCodePreGenSecretBlocked, secErr.Error(), gin.H{
+				"findings": secErr.Findings,
+			})
+		case errors.Is(err, services.ErrPreGenSecretBlocked):
+			WriteError(c, http.StatusUnprocessableEntity, ErrCodePreGenSecretBlocked, err.Error(), nil)
+		case errors.Is(err, services.ErrInvalidPreGenParam):
+			WriteError(c, http.StatusBadRequest, ErrCodeInvalidPreGenParam, err.Error(), nil)
+		case errors.Is(err, services.ErrMultiDocFeatureDesign):
+			WriteError(c, http.StatusBadRequest, ErrCodeInvalidTaskParam, err.Error(), nil)
 		case errors.As(err, &engErr):
 			WriteError(c, http.StatusBadRequest, ErrCodeEngineUnavailable, engErr.Error(), gin.H{
 				"engine": engErr.Engine,
@@ -108,7 +119,16 @@ func (h *AppHandlers) TriggerBatchGenerateTask(c *gin.Context) {
 	if err != nil {
 		var forbErr *services.BatchForbiddenError
 		var engErr *services.EngineUnavailableError
+		var secErr *services.PreGenSecretBlockedError
 		switch {
+		case errors.As(err, &secErr):
+			WriteError(c, http.StatusUnprocessableEntity, ErrCodePreGenSecretBlocked, secErr.Error(), gin.H{
+				"findings": secErr.Findings,
+			})
+		case errors.Is(err, services.ErrPreGenSecretBlocked):
+			WriteError(c, http.StatusUnprocessableEntity, ErrCodePreGenSecretBlocked, err.Error(), nil)
+		case errors.Is(err, services.ErrInvalidPreGenParam):
+			WriteError(c, http.StatusBadRequest, ErrCodeInvalidPreGenParam, err.Error(), nil)
 		case errors.As(err, &forbErr):
 			WriteError(c, http.StatusForbidden, ErrCodeForbidden, forbErr.Error(), gin.H{
 				"forbidden_scopes": forbErr.ForbiddenScopes,

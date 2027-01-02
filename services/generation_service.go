@@ -39,7 +39,52 @@ var (
 	ErrBatchForbidden = errors.New("批量生成包含无权操作的子目录或整仓范围")
 	// ErrEngineUnavailable 所选生成引擎非法、被禁用或 OpenCode CLI 探活不可用（HTTP 400 ENGINE_UNAVAILABLE）。
 	ErrEngineUnavailable = errors.New("所选文档生成引擎不可用")
+	// ErrInvalidPreGenParam 前置写作说明或引导共创参数非法（HTTP 400 INVALID_PREGEN_PARAM）。
+	ErrInvalidPreGenParam = errors.New("前置写作说明参数非法")
+	// ErrMultiDocFeatureDesign 多选文档类型时传入 feature_design（HTTP 400 INVALID_TASK_PARAM）。
+	ErrMultiDocFeatureDesign = errors.New("多选文档类型时不支持 feature_design 写作定位，请单选模板或使用引导共创")
+	// ErrPreGenSecretBlocked 用户输入或模型输出命中 Gate 4 明文凭据阻断（HTTP 422 PREGEN_SECRET_BLOCKED）。
+	ErrPreGenSecretBlocked = errors.New("输入内容命中 Gate 4 明文凭据防泄漏门禁，请移除敏感凭据后重试")
 )
+
+// PreGenSecretBlockedError 携带脱敏后的 Gate 4 凭据告警明细（严禁含明文）。
+type PreGenSecretBlockedError struct {
+	Findings []verifier.SecretFinding
+}
+
+func (e *PreGenSecretBlockedError) Error() string {
+	return ErrPreGenSecretBlocked.Error()
+}
+
+func (e *PreGenSecretBlockedError) Unwrap() error {
+	return ErrPreGenSecretBlocked
+}
+
+func validateAndMarshalUserBrief(brief *agent.UserBrief, requireGoal bool) (datatypes.JSON, error) {
+	if brief == nil {
+		if requireGoal {
+			if err := agent.ValidateUserBrief(nil, true); err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrInvalidPreGenParam, err)
+			}
+		}
+		return datatypes.JSON("{}"), nil
+	}
+	if err := agent.ValidateUserBrief(brief, requireGoal); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidPreGenParam, err)
+	}
+	norm := agent.NormalizeUserBrief(brief)
+	if norm == nil {
+		return datatypes.JSON("{}"), nil
+	}
+	if findings := verifier.ScanChannelText(nil, "user_brief", norm.CombinedText()); len(findings) > 0 {
+		return nil, &PreGenSecretBlockedError{Findings: findings}
+	}
+	b, err := json.Marshal(norm)
+	if err != nil {
+		return nil, fmt.Errorf("序列化写作说明失败: %w", err)
+	}
+	return datatypes.JSON(b), nil
+}
 
 // EngineUnavailableError 携带引擎名称与详细不可用原因，供 Handler 返回 400 ENGINE_UNAVAILABLE。
 type EngineUnavailableError struct {
@@ -88,18 +133,22 @@ func (e *BatchForbiddenError) Unwrap() error {
 	return ErrBatchForbidden
 }
 
-// BatchGenerateRequest 对应 POST /api/tasks/generate-batch 入参（ADR-04 D-5）。
+// BatchGenerateRequest 对应 POST /api/tasks/generate-batch 入参（ADR-04 D-5 / ADR-16）。
 type BatchGenerateRequest struct {
-	RepoID           uint     `json:"repo_id"`
-	RefName          string   `json:"ref_name"`
-	Subdirectories   []string `json:"subdirectories"`
-	AllModules       bool     `json:"all_modules"`
-	IncludeRepoScope bool     `json:"include_repo_scope"`
-	DocTypes         []string `json:"doc_types"`
-	Mode             string   `json:"mode"` // generate | regenerate
-	Engine           string   `json:"engine"`
-	Model            string   `json:"model,omitempty"`
-	ExcludeRefDocIDs []uint   `json:"exclude_ref_doc_ids,omitempty"`
+	RepoID           uint             `json:"repo_id"`
+	RefName          string           `json:"ref_name"`
+	Subdirectories   []string         `json:"subdirectories"`
+	AllModules       bool             `json:"all_modules"`
+	IncludeRepoScope bool             `json:"include_repo_scope"`
+	DocTypes         []string         `json:"doc_types"`
+	Mode             string           `json:"mode"` // generate | regenerate
+	Engine           string           `json:"engine"`
+	Model            string           `json:"model,omitempty"`
+	ExcludeRefDocIDs []uint           `json:"exclude_ref_doc_ids,omitempty"`
+	UserBrief        *agent.UserBrief `json:"user_brief,omitempty"`
+
+	// 内部重试无损继承字段，不对外反序列化
+	rawBriefJSON datatypes.JSON `json:"-"`
 }
 
 // BatchSummaryVO 批量父任务的聚合子任务进度摘要。
@@ -111,18 +160,24 @@ type BatchSummaryVO struct {
 	RunningChildren   int `json:"running_children"`
 }
 
-// GenerateTaskRequest 对应 POST /api/tasks/generate 入参。
+// GenerateTaskRequest 对应 POST /api/tasks/generate 入参（ADR-16 增量支持可选 user_brief 与 intent_kind）。
 type GenerateTaskRequest struct {
-	RepoID           uint     `json:"repo_id"`
-	Subdirectory     string   `json:"subdirectory"`
-	RefName          string   `json:"ref_name"`
-	DocType          string   `json:"doc_type"`
-	DocTypes         []string `json:"doc_types"`
-	Mode             string   `json:"mode"` // generate | regenerate
-	Engine           string   `json:"engine"`
-	Model            string   `json:"model,omitempty"`
-	ArchElementID    *uint    `json:"arch_element_id,omitempty"`
-	ExcludeRefDocIDs []uint   `json:"exclude_ref_doc_ids,omitempty"`
+	RepoID           uint             `json:"repo_id"`
+	Subdirectory     string           `json:"subdirectory"`
+	RefName          string           `json:"ref_name"`
+	DocType          string           `json:"doc_type"`
+	DocTypes         []string         `json:"doc_types"`
+	Mode             string           `json:"mode"` // generate | regenerate
+	Engine           string           `json:"engine"`
+	Model            string           `json:"model,omitempty"`
+	ArchElementID    *uint            `json:"arch_element_id,omitempty"`
+	ExcludeRefDocIDs []uint           `json:"exclude_ref_doc_ids,omitempty"`
+	UserBrief        *agent.UserBrief `json:"user_brief,omitempty"`
+	IntentKind       string           `json:"intent_kind,omitempty"`
+
+	// 内部重试/前置会话确认无损继承字段，不对外反序列化
+	rawBriefJSON             datatypes.JSON `json:"-"`
+	inheritedRefSnapshotJSON datatypes.JSON `json:"-"`
 }
 
 // RetryTaskRequest 对应 POST /api/tasks/:task_id/retry 入参（任务级重试或重新生成）。
@@ -176,6 +231,8 @@ type GenTaskDetailVO struct {
 	DocTypes         []string                          `json:"doc_types"`
 	TargetDocumentID *uint                             `json:"target_document_id,omitempty"`
 	TargetSlots      []string                          `json:"target_slots,omitempty"`
+	IntentKind       string                            `json:"intent_kind,omitempty"`
+	GenerationBrief  json.RawMessage                   `json:"generation_brief,omitempty"`
 	Status           string                            `json:"status"`
 	ProgressPercent  int                               `json:"progress_percent"`
 	ErrorCode        string                            `json:"error_code,omitempty"`
@@ -535,6 +592,28 @@ func (o *GenerationOrchestrator) SubmitGenerateTask(
 		return nil, fmt.Errorf("%w: doc_types 不能为空", ErrInvalidTaskParam)
 	}
 
+	intentKind := models.NormalizeIntentKind(req.IntentKind)
+	if !models.IsValidIntentKind(intentKind) {
+		return nil, fmt.Errorf("%w: intent_kind 仅支持 reverse_focus 或 feature_design", ErrInvalidTaskParam)
+	}
+	if len(dedupSlugs) > 1 && intentKind == models.IntentKindFeatureDesign {
+		return nil, ErrMultiDocFeatureDesign
+	}
+
+	briefJSON := datatypes.JSON("{}")
+	if req.UserBrief != nil {
+		bJSON, bErr := validateAndMarshalUserBrief(req.UserBrief, false)
+		if bErr != nil {
+			return nil, bErr
+		}
+		briefJSON = bJSON
+	} else if len(req.rawBriefJSON) > 2 && strings.TrimSpace(string(req.rawBriefJSON)) != "null" {
+		if findings := verifier.ScanChannelText(nil, "user_brief", string(req.rawBriefJSON)); len(findings) > 0 {
+			return nil, &PreGenSecretBlockedError{Findings: findings}
+		}
+		briefJSON = req.rawBriefJSON
+	}
+
 	refName, err := o.resolveAndValidateTaskBranch(ctx, repo, req.RefName)
 	if err != nil {
 		return nil, err
@@ -564,7 +643,9 @@ func (o *GenerationOrchestrator) SubmitGenerateTask(
 	for _, slug := range dedupSlugs {
 		docTypesJSON, _ := json.Marshal([]string{slug})
 		var refSnapJSON datatypes.JSON
-		if o.refDocSvc != nil {
+		if len(req.inheritedRefSnapshotJSON) > 2 && strings.TrimSpace(string(req.inheritedRefSnapshotJSON)) != "null" && len(dedupSlugs) == 1 {
+			refSnapJSON = req.inheritedRefSnapshotJSON
+		} else if o.refDocSvc != nil {
 			repoIDCopy := repo.ID
 			eff, effErr := o.refDocSvc.ResolveEffectiveRefDocs(ctx, ResolveEffectiveRefDocsRequest{
 				ArchElementID: req.ArchElementID,
@@ -594,6 +675,8 @@ func (o *GenerationOrchestrator) SubmitGenerateTask(
 			Priority:                 models.TaskPriorityInteractive,
 			DocTypesJSON:             datatypes.JSON(docTypesJSON),
 			ReferenceDocSnapshotJSON: refSnapJSON,
+			IntentKind:               intentKind,
+			GenerationBriefJSON:      briefJSON,
 			Status:                   models.TaskStatusPending,
 			ProgressPercent:          0,
 			TriggeredBy:              operatorID,
@@ -1145,13 +1228,16 @@ func (o *GenerationOrchestrator) RetryTask(
 			}
 		}
 		return o.SubmitGenerateTask(ctx, GenerateTaskRequest{
-			RepoID:       task.RepoID,
-			Subdirectory: task.Subdirectory,
-			RefName:      refName,
-			DocTypes:     docTypes,
-			Mode:         mode,
-			Engine:       engineInput,
-			Model:        task.ModelOverride,
+			RepoID:                   task.RepoID,
+			Subdirectory:             task.Subdirectory,
+			RefName:                  refName,
+			DocTypes:                 docTypes,
+			Mode:                     mode,
+			Engine:                   engineInput,
+			Model:                    task.ModelOverride,
+			IntentKind:               task.IntentKind,
+			rawBriefJSON:             task.GenerationBriefJSON,
+			inheritedRefSnapshotJSON: task.ReferenceDocSnapshotJSON,
 		}, operatorID)
 	}
 }
@@ -1262,6 +1348,8 @@ func (o *GenerationOrchestrator) retryBatchTask(
 		DocTypes:         batchDocTypes,
 		Mode:             mode,
 		Engine:           engineInput,
+		Model:            task.ModelOverride,
+		rawBriefJSON:     task.GenerationBriefJSON,
 	}, operator)
 	if err != nil {
 		return nil, err
@@ -1596,6 +1684,11 @@ func toGenTaskDetailVO(t *models.GenTask, repoName, commitSHA string, slots []mo
 		_ = json.Unmarshal(t.TargetSlotsJSON, &targetSlots)
 	}
 
+	var briefRaw json.RawMessage
+	if trimmed := strings.TrimSpace(string(t.GenerationBriefJSON)); trimmed != "" && trimmed != "{}" && trimmed != "null" {
+		briefRaw = json.RawMessage(trimmed)
+	}
+
 	return GenTaskDetailVO{
 		ID:               t.ID,
 		ParentTaskID:     t.ParentTaskID,
@@ -1616,6 +1709,8 @@ func toGenTaskDetailVO(t *models.GenTask, repoName, commitSHA string, slots []mo
 		DocTypes:         docTypes,
 		TargetDocumentID: t.TargetDocumentID,
 		TargetSlots:      targetSlots,
+		IntentKind:       models.NormalizeIntentKind(t.IntentKind),
+		GenerationBrief:  briefRaw,
 		Status:           t.Status,
 		ProgressPercent:  t.ProgressPercent,
 		ErrorCode:        t.ErrorCode,

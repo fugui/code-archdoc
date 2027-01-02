@@ -36,6 +36,13 @@ const (
 	ErrCodeDocRepoNotConfigured = "DOC_REPO_NOT_CONFIGURED"
 	ErrCodeGitAuthNotConfigured = "GIT_AUTH_NOT_CONFIGURED"
 	ErrCodeGitProviderError     = "GIT_PROVIDER_ERROR"
+
+	// ADR-16（M20）文档生成前置交互对齐与引导式设计起草错误码
+	ErrCodeInvalidTaskParam        = "INVALID_TASK_PARAM"
+	ErrCodeInvalidPreGenParam      = "INVALID_PREGEN_PARAM"
+	ErrCodePreGenSecretBlocked     = "PREGEN_SECRET_BLOCKED"
+	ErrCodePreGenBusyConflict      = "PREGEN_BUSY_CONFLICT"
+	ErrCodePreGenMaxRoundsExceeded = "PREGEN_MAX_ROUNDS_EXCEEDED"
 )
 
 // WriteError 输出统一机器可读错误响应（向后兼容 error 字段并附带 code 与可选 details）。
