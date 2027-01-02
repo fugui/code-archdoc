@@ -174,7 +174,7 @@ async function streamPreGenEndpoint(
       streamDone = true;
       break;
     }
-    buffer += decoder.decode(value, { stream: true });
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
     let idx = buffer.indexOf('\n\n');
     while (idx >= 0) {
       const block = buffer.slice(0, idx);

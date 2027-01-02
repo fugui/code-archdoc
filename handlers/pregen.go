@@ -154,6 +154,9 @@ func (h *AppHandlers) PatchPreGenSession(c *gin.Context) {
 	if _, hasExcl := rawMap["exclude_ref_doc_ids"]; hasExcl {
 		req.HasExcludeRefIDs = true
 	}
+	if _, hasAns := rawMap["draft_answers"]; hasAns {
+		req.HasDraftAnswers = true
+	}
 
 	vo, err := h.preGenSvc.UpdateDraft(c.Request.Context(), user, id, req)
 	if err != nil {

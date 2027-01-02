@@ -448,25 +448,93 @@ func (bp *FrozenBlueprint) CombinedText() string {
 	return string(raw)
 }
 
-// ExtractBalancedJSONObject 剥离模型前置说明与 ```json 围栏，定位并提取首个括号平衡的 JSON 对象（ADR-16 D-3.1）。
+// ExtractBalancedJSONObject 剥离模型前置说明与 ```json 围栏，定位并提取首个合法且括号平衡的 JSON 对象（ADR-16 D-3.1）。
 func ExtractBalancedJSONObject(raw string) (string, error) {
 	text := strings.TrimSpace(raw)
 	if text == "" {
 		return "", errors.New("模型输出为空，无法提取 JSON 对象")
 	}
-	// 若存在 ```json ... ``` 或 ``` ... ``` 代码围栏，优先在围栏内定位首个平衡对象
-	if idx := strings.Index(text, "```"); idx >= 0 {
-		rest := text[idx+3:]
+	// 1. 优先扫描显式 ```json 围栏，直接从围栏正文起点按 JSON 括号平衡扫描（不会被 JSON 字符串内的 ``` 截断）
+	lower := strings.ToLower(text)
+	searchFrom := 0
+	for searchFrom < len(text) {
+		relIdx := strings.Index(lower[searchFrom:], "```json")
+		if relIdx < 0 {
+			break
+		}
+		absIdx := searchFrom + relIdx + len("```json")
+		rest := text[absIdx:]
 		if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
 			rest = rest[nl+1:]
 		}
-		if end := strings.Index(rest, "```"); end >= 0 {
-			if obj, err := scanFirstBalancedObject(rest[:end]); err == nil {
+		if obj, err := scanFirstValidBalancedObject(rest); err == nil {
+			return obj, nil
+		}
+		searchFrom = absIdx
+	}
+
+	// 2. 次选扫描任意 ``` 围栏（跳过诸如 ```go func foo() {} ``` 这类不含合法非空 JSON 对象的代码片段）
+	var emptyValidFallback string
+	searchFrom = 0
+	for searchFrom < len(text) {
+		relIdx := strings.Index(text[searchFrom:], "```")
+		if relIdx < 0 {
+			break
+		}
+		absIdx := searchFrom + relIdx + 3
+		rest := text[absIdx:]
+		if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
+			rest = rest[nl+1:]
+		}
+		if obj, err := scanFirstValidBalancedObject(rest); err == nil {
+			if strings.TrimSpace(obj) != "{}" {
 				return obj, nil
 			}
+			if emptyValidFallback == "" {
+				emptyValidFallback = obj
+			}
 		}
+		searchFrom = absIdx
+	}
+
+	// 3. 回退全文本扫描所有顶层平衡对象，优先返回首个合法非空 JSON 对象
+	if obj, err := scanFirstValidBalancedObject(text); err == nil {
+		return obj, nil
+	}
+	if emptyValidFallback != "" {
+		return emptyValidFallback, nil
 	}
 	return scanFirstBalancedObject(text)
+}
+
+func scanFirstValidBalancedObject(s string) (string, error) {
+	var emptyFallback string
+	offset := 0
+	for offset < len(s) {
+		relStart := strings.IndexByte(s[offset:], '{')
+		if relStart < 0 {
+			break
+		}
+		start := offset + relStart
+		obj, endIdx, err := scanBalancedObjectAt(s, start)
+		if err != nil {
+			// 未闭合时不再继续向后无效推进
+			return "", err
+		}
+		if json.Valid([]byte(obj)) {
+			if strings.TrimSpace(obj) != "{}" {
+				return obj, nil
+			}
+			if emptyFallback == "" {
+				emptyFallback = obj
+			}
+		}
+		offset = endIdx + 1
+	}
+	if emptyFallback != "" {
+		return emptyFallback, nil
+	}
+	return "", errors.New("未找到合法的 JSON 对象")
 }
 
 func scanFirstBalancedObject(s string) (string, error) {
@@ -474,6 +542,11 @@ func scanFirstBalancedObject(s string) (string, error) {
 	if start < 0 {
 		return "", errors.New("模型输出未包含 JSON 对象起止花括号")
 	}
+	obj, _, err := scanBalancedObjectAt(s, start)
+	return obj, err
+}
+
+func scanBalancedObjectAt(s string, start int) (string, int, error) {
 	depth := 0
 	inString := false
 	escaped := false
@@ -501,11 +574,11 @@ func scanFirstBalancedObject(s string) (string, error) {
 		case '}':
 			depth--
 			if depth == 0 {
-				return s[start : i+1], nil
+				return s[start : i+1], i, nil
 			}
 		}
 	}
-	return "", errors.New("模型输出 JSON 对象括号未闭合")
+	return "", -1, errors.New("模型输出 JSON 对象括号未闭合")
 }
 
 // ParsePreGenAnalyzeOutput 抗围栏严格解析并校验预分析发现与澄清问题卡（ADR-16 D-3.1）。

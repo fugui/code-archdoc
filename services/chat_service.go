@@ -1474,6 +1474,8 @@ func candidatesToEvidenceAnchors(in []verifier.CitedAnchorCandidate) []models.Ev
 			FilePath:   c.FilePath,
 			SymbolKind: c.SymbolKind,
 			FQSymbol:   c.FQSymbol,
+			LineStart:  c.LineStart,
+			LineEnd:    c.LineEnd,
 		})
 	}
 	return out

@@ -49,7 +49,8 @@ type EvidenceRef struct {
 	LineEnd       int
 }
 
-// MapFrontmatterDocKind 将 DocType slug 与写作定位映射为 Frontmatter 1.0 标准合法 doc_kind（ADR-16 D-5.1）。
+// MapFrontmatterDocKind 将 DocType slug 与写作定位映射为 Frontmatter 1.0 标准合法 doc_kind
+// （严格对齐 pkg/frontmatter/linter.go validDocKinds: architecture|contract|runbook|adr|proposal|standard，ADR-16 D-5.1）。
 func MapFrontmatterDocKind(docTypeSlug, intentKind string) string {
 	slug := strings.TrimSpace(docTypeSlug)
 	intent := strings.TrimSpace(intentKind)
@@ -57,16 +58,14 @@ func MapFrontmatterDocKind(docTypeSlug, intentKind string) string {
 		return "proposal"
 	}
 	switch slug {
-	case "system-architecture":
+	case "system-architecture", "code-walkthrough":
 		return "architecture"
 	case "data-and-contract":
 		return "contract"
 	case "ops-and-config":
 		return "runbook"
-	case "code-walkthrough":
-		return "guide"
 	case "agents-context":
-		return "reference"
+		return "standard"
 	default:
 		return ""
 	}
@@ -293,8 +292,12 @@ func renderBusinessRepoFrontmatter(base FrontmatterData, biz *BusinessRepoFrontm
 	if biz.Service != "" {
 		fmt.Fprintf(&sb, "service: %s\n", yamlQuote(biz.Service))
 	}
-	if biz.DocKind != "" {
-		fmt.Fprintf(&sb, "doc_kind: %s\n", yamlQuote(biz.DocKind))
+	docKind := strings.TrimSpace(biz.DocKind)
+	if docKind == "" {
+		docKind = strings.TrimSpace(base.DocKind)
+	}
+	if docKind != "" {
+		fmt.Fprintf(&sb, "doc_kind: %s\n", yamlQuote(docKind))
 	}
 	if biz.Status != "" {
 		fmt.Fprintf(&sb, "status: %s\n", yamlQuote(biz.Status))

@@ -58,6 +58,7 @@ type UpdatePreGenDraftRequest struct {
 	HasExcludeRefIDs bool                   `json:"-"`
 	UserBrief        *agent.UserBrief       `json:"user_brief,omitempty"`
 	DraftAnswers     []agent.PreGenAnswer   `json:"draft_answers,omitempty"`
+	HasDraftAnswers  bool                   `json:"-"`
 	FrozenBlueprint  *agent.FrozenBlueprint `json:"frozen_blueprint,omitempty"`
 }
 
@@ -404,7 +405,7 @@ func (s *PreGenService) UpdateDraft(
 		}
 		updates["user_brief_json"] = bJSON
 	}
-	if len(req.DraftAnswers) > 0 {
+	if req.HasDraftAnswers || len(req.DraftAnswers) > 0 {
 		if err := agent.ValidatePreGenAnswers(req.DraftAnswers); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrInvalidPreGenParam, err)
 		}
@@ -413,7 +414,7 @@ func (s *PreGenService) UpdateDraft(
 		}
 		rounds := unmarshalPreGenRounds(sess.RoundsJSON)
 		if len(rounds) > 0 {
-			rounds[len(rounds)-1].Answers = req.DraftAnswers
+			rounds = mergeAnswersIntoRounds(rounds, req.DraftAnswers, req.HasDraftAnswers && len(req.DraftAnswers) == 0)
 			b, _ := json.Marshal(rounds)
 			updates["rounds_json"] = datatypes.JSON(b)
 		}
@@ -421,6 +422,13 @@ func (s *PreGenService) UpdateDraft(
 	if req.FrozenBlueprint != nil {
 		if err := agent.ValidateFrozenBlueprint(req.FrozenBlueprint); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrInvalidPreGenParam, err)
+		}
+		effIntent := sess.IntentKind
+		if req.IntentKind != nil {
+			effIntent = models.NormalizeIntentKind(*req.IntentKind)
+		}
+		if effIntent != models.IntentKindFeatureDesign {
+			req.FrozenBlueprint.ProposedItems = nil
 		}
 		if findings := verifier.ScanChannelText(nil, "pregen_blueprint", req.FrozenBlueprint.CombinedText()); len(findings) > 0 {
 			return nil, &PreGenSecretBlockedError{Findings: findings}
@@ -507,7 +515,7 @@ func (s *PreGenService) PrepareAnalyze(
 			return nil, &PreGenSecretBlockedError{Findings: findings}
 		}
 		if len(rounds) > 0 {
-			rounds[len(rounds)-1].Answers = req.PriorAnswers
+			rounds = mergeAnswersIntoRounds(rounds, req.PriorAnswers, false)
 		}
 	}
 
@@ -569,7 +577,13 @@ func (s *PreGenService) PrepareAnalyze(
 		updates["exclude_ref_doc_ids_json"] = datatypes.JSON(eb)
 	}
 
-	allowedFrom := []string{models.PreGenStatusDraft, models.PreGenStatusAwaitingAnswers, models.PreGenStatusFailed}
+	// 允许从 blueprint_ready 返回 Step 2 直接发起增量追问（ADR-16 状态机 blueprint_ready -> awaiting_answers -> analyzing）
+	allowedFrom := []string{
+		models.PreGenStatusDraft,
+		models.PreGenStatusAwaitingAnswers,
+		models.PreGenStatusBlueprintReady,
+		models.PreGenStatusFailed,
+	}
 	ok, tErr := s.preGenRepo.TransitionPreGenStatus(ctx, sess.ID, allowedFrom, models.PreGenStatusAnalyzing, updates)
 	if tErr != nil {
 		return nil, tErr
@@ -889,26 +903,7 @@ func (s *PreGenService) PrepareSynthesize(
 
 	rounds := unmarshalPreGenRounds(sess.RoundsJSON)
 	if len(rounds) > 0 && len(req.Answers) > 0 {
-		// 按 question_id 归并写入对应轮次，确保多轮作答完整保留
-		ansMap := make(map[string]agent.PreGenAnswer, len(req.Answers))
-		for _, a := range req.Answers {
-			ansMap[strings.TrimSpace(a.QuestionID)] = a
-		}
-		for rIdx := range rounds {
-			var roundAnswers []agent.PreGenAnswer
-			existingMap := make(map[string]agent.PreGenAnswer, len(rounds[rIdx].Answers))
-			for _, a := range rounds[rIdx].Answers {
-				existingMap[strings.TrimSpace(a.QuestionID)] = a
-			}
-			for _, q := range rounds[rIdx].Questions {
-				if a, ok := ansMap[q.ID]; ok {
-					roundAnswers = append(roundAnswers, a)
-				} else if a, ok := existingMap[q.ID]; ok {
-					roundAnswers = append(roundAnswers, a)
-				}
-			}
-			rounds[rIdx].Answers = roundAnswers
-		}
+		rounds = mergeAnswersIntoRounds(rounds, req.Answers, false)
 	}
 	roundsJSON, _ := json.Marshal(rounds)
 	runAttemptID := uuid.NewString()
@@ -999,6 +994,22 @@ func (s *PreGenService) ExecuteSynthesizeStream(ctx context.Context, prep *Prepa
 
 	var refSnaps []models.TaskReferenceDocSnapshot
 	_ = json.Unmarshal(sess.RefDocSnapshotsJSON, &refSnaps)
+	currentRefDigest := ComputeRefDocsDigest(refSnaps)
+	if s.refDocSvc != nil {
+		var excludeIDs []uint
+		_ = json.Unmarshal(sess.ExcludeRefDocIDsJSON, &excludeIDs)
+		repoIDCopy := prep.Repo.ID
+		if eff, rErr := s.refDocSvc.ResolveEffectiveRefDocs(dbCtx, ResolveEffectiveRefDocsRequest{
+			ArchElementID: sess.ArchElementID,
+			RepoID:        &repoIDCopy,
+			Subdirectory:  sess.Subdirectory,
+			DocTypeSlug:   sess.DocTypeSlug,
+			ExcludeDocIDs: excludeIDs,
+		}, nil); rErr == nil && eff != nil {
+			refSnaps = eff.Snapshots
+			currentRefDigest = ComputeRefDocsDigest(refSnaps)
+		}
+	}
 	refDir, _ := s.genSvc.prepareAgentRefDocs(refSnaps)
 
 	modelRef, mErr := s.genSvc.buildAgentModelRef(dbCtx, sess.ModelOverride, prep.Asset.Meta.PreferredModel)
@@ -1040,6 +1051,9 @@ func (s *PreGenService) ExecuteSynthesizeStream(ctx context.Context, prep *Prepa
 	reuseGen := int64(0)
 	if strings.TrimSpace(sess.AgentSessionID) != "" && sess.InstanceGen > 0 &&
 		(hc.InstanceGen == 0 || sess.InstanceGen == hc.InstanceGen) &&
+		strings.TrimSpace(sess.CommitSHA) != "" &&
+		strings.TrimSpace(sess.CommitSHA) == strings.TrimSpace(commitSHA) &&
+		strings.TrimSpace(sess.RefDocsDigest) == currentRefDigest &&
 		strings.TrimSpace(sess.WorkDirSnapshot) != "" &&
 		filepath.Clean(sess.WorkDirSnapshot) == filepath.Clean(viewDir) {
 		if probeErr := s.genSvc.agentRunner.ProbeSession(turnCtx, sess.AgentSessionID, viewDir); probeErr == nil {
@@ -1209,6 +1223,9 @@ func (s *PreGenService) ConfirmSession(
 	}
 	if err := agent.ValidateFrozenBlueprint(bp); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidPreGenParam, err)
+	}
+	if models.NormalizeIntentKind(sess.IntentKind) != models.IntentKindFeatureDesign {
+		bp.ProposedItems = nil
 	}
 	if findings := verifier.ScanChannelText(nil, "pregen_confirm", bp.CombinedText()); len(findings) > 0 {
 		return nil, &PreGenSecretBlockedError{Findings: findings}
@@ -1531,6 +1548,45 @@ func unmarshalPreGenRounds(raw datatypes.JSON) []agent.PreGenRound {
 	}
 	if rounds == nil {
 		rounds = []agent.PreGenRound{}
+	}
+	return rounds
+}
+
+// mergeAnswersIntoRounds 按 question_id 将作答精准归并至各自所属轮次（杜绝 Round 1/2 串轮覆盖）。
+func mergeAnswersIntoRounds(rounds []agent.PreGenRound, answers []agent.PreGenAnswer, clearAll bool) []agent.PreGenRound {
+	if len(rounds) == 0 {
+		return rounds
+	}
+	if clearAll {
+		for i := range rounds {
+			rounds[i].Answers = nil
+		}
+		return rounds
+	}
+	ansMap := make(map[string]agent.PreGenAnswer, len(answers))
+	for _, a := range answers {
+		qid := strings.TrimSpace(a.QuestionID)
+		if qid != "" {
+			ansMap[qid] = a
+		}
+	}
+	for rIdx := range rounds {
+		existingMap := make(map[string]agent.PreGenAnswer, len(rounds[rIdx].Answers))
+		for _, a := range rounds[rIdx].Answers {
+			qid := strings.TrimSpace(a.QuestionID)
+			if qid != "" {
+				existingMap[qid] = a
+			}
+		}
+		roundAnswers := make([]agent.PreGenAnswer, 0, len(rounds[rIdx].Questions))
+		for _, q := range rounds[rIdx].Questions {
+			if a, ok := ansMap[q.ID]; ok {
+				roundAnswers = append(roundAnswers, a)
+			} else if a, ok := existingMap[q.ID]; ok {
+				roundAnswers = append(roundAnswers, a)
+			}
+		}
+		rounds[rIdx].Answers = roundAnswers
 	}
 	return rounds
 }

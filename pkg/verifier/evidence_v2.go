@@ -180,17 +180,28 @@ func verifySectionWithRepoMap(
 	}
 
 	// ADR-16 D-5.1：feature_design 拟新增契约白名单索引（仅在目标物理不存在时豁免；真实存在时优先转正）
+	// 精确区分「整文件拟新增 (FQSymbol=="")」与「已有文件内指定符号拟新增 (file_path + fq_symbol)」，
+	// 避免因某已有文件声明了一个拟新增符号而掩盖同文件内其他未声明的幻觉符号。
 	isFeatureDesign := strings.TrimSpace(input.IntentKind) == "feature_design"
 	proposedPaths := make(map[string]bool, len(input.ProposedItems))
-	proposedSymbols := make(map[string]bool, len(input.ProposedItems))
+	proposedWholeFiles := make(map[string]bool, len(input.ProposedItems))
+	proposedFileSymbols := make(map[string]map[string]bool, len(input.ProposedItems))
 	sectionProposedPaths := make(map[string]bool)
 	if isFeatureDesign {
 		for _, item := range input.ProposedItems {
-			if np := normalizeCleanRel(item.FilePath); np != "" && !isSensitiveEnvPath(np) {
-				proposedPaths[np] = true
+			np := normalizeCleanRel(item.FilePath)
+			sym := strings.TrimSpace(item.FQSymbol)
+			if np == "" || isSensitiveEnvPath(np) {
+				continue
 			}
-			if sym := strings.TrimSpace(item.FQSymbol); sym != "" {
-				proposedSymbols[sym] = true
+			proposedPaths[np] = true
+			if sym == "" {
+				proposedWholeFiles[np] = true
+			} else {
+				if proposedFileSymbols[np] == nil {
+					proposedFileSymbols[np] = make(map[string]bool)
+				}
+				proposedFileSymbols[np][sym] = true
 			}
 		}
 	}
@@ -276,8 +287,11 @@ func verifySectionWithRepoMap(
 			continue
 		}
 
-		// ADR-16 D-5.1：判断是否满足 feature_design 拟新增候选条件（仅当 scope != "repo"）
-		isProposedCand := isFeatureDesign && scope != "repo" && (scope == "proposed" || proposedPaths[cleanPath] || (fqSym != "" && proposedSymbols[fqSym]))
+		// ADR-16 D-5.1：精确判断是否满足 feature_design 拟新增候选条件（仅当 scope != "repo"）：
+		// - 物理文件尚未存在时：显式 scope=="proposed" 或命中任一 ProposedItems.file_path；
+		// - 物理文件已存在但符号未命中时：仅当显式 scope=="proposed"、整文件拟新增，或精确命中 (cleanPath, fqSym) 对。
+		isProposedForMissingFile := isFeatureDesign && scope != "repo" && (scope == "proposed" || proposedPaths[cleanPath])
+		isProposedForExistingFileSymbol := isFeatureDesign && scope != "repo" && (scope == "proposed" || proposedWholeFiles[cleanPath] || (fqSym != "" && proposedFileSymbols[cleanPath][fqSym]))
 		effectiveScope := scope
 		if effectiveScope == "proposed" {
 			// 先按真实代码路径核验：若文件/符号已真实落地，自动转正为真实证据（scope 归一化为空）
@@ -342,7 +356,7 @@ func verifySectionWithRepoMap(
 				continue
 			}
 			if !exists {
-				if isProposedCand {
+				if isProposedForMissingFile {
 					emitProposedAnchor()
 					continue
 				}
@@ -367,7 +381,7 @@ func verifySectionWithRepoMap(
 		} else {
 			// 无物理目录时回退到 RepoMap 文件清单核查
 			if effectiveScope != "repo" && !knownScopeFiles[cleanPath] {
-				if isProposedCand {
+				if isProposedForMissingFile {
 					emitProposedAnchor()
 					continue
 				}
@@ -438,7 +452,7 @@ func verifySectionWithRepoMap(
 				})
 				continue
 			}
-			if isProposedCand {
+			if isProposedForExistingFileSymbol {
 				emitProposedAnchor()
 				continue
 			}
@@ -473,7 +487,7 @@ func verifySectionWithRepoMap(
 		}
 
 		// 无物理内容可读且非精确契约 -> proposed_design 豁免或 unverified
-		if isProposedCand {
+		if isProposedForExistingFileSymbol {
 			emitProposedAnchor()
 			continue
 		}

@@ -493,4 +493,48 @@ func TestRenderMarkdownSkipsProposedDeepLinksAndMapsProposalDocKind(t *testing.T
 	if !strings.Contains(out.Markdown, "`motion/estop_coordinator.h`") {
 		t.Fatalf("拟新增文件反引号文本应保持原样:\n%s", out.Markdown)
 	}
+
+	// 验证全部 6 类内置模板映射结果均为 pkg/frontmatter/linter.go 合法 doc_kind 枚举
+	validKinds := map[string]bool{
+		"architecture": true,
+		"contract":     true,
+		"runbook":      true,
+		"adr":          true,
+		"proposal":     true,
+		"standard":     true,
+	}
+	for _, slug := range []string{
+		"system-architecture",
+		"data-and-contract",
+		"ops-and-config",
+		"code-walkthrough",
+		"agents-context",
+		"feature-design",
+	} {
+		got := MapFrontmatterDocKind(slug, "")
+		if !validKinds[got] {
+			t.Fatalf("模板 %q 映射的 doc_kind=%q 不在 Frontmatter 1.0 合法枚举内", slug, got)
+		}
+	}
+
+	// business_repo 模式下若 BusinessFrontmatter.DocKind 留空，应自动回退使用 Frontmatter.DocKind
+	bizOut := RenderMarkdown(RenderInput{
+		Target: RenderTargetBusinessRepo,
+		Frontmatter: FrontmatterData{
+			Title:   "特性设计",
+			DocType: "feature-design",
+			DocKind: MapFrontmatterDocKind("feature-design", "feature_design"),
+		},
+		BusinessFrontmatter: &BusinessRepoFrontmatter{
+			ID:      "doc://motion/feature-design",
+			Layer:   "module",
+			Status:  "draft",
+			Owner:   "motion-team",
+			DocKind: "",
+		},
+		BodyMarkdown: "设计正文。",
+	})
+	if !strings.Contains(bizOut.Markdown, `doc_kind: "proposal"`) {
+		t.Fatalf("business_repo 模式下应回退输出 doc_kind: \"proposal\"，实际:\n%s", bizOut.Markdown)
+	}
 }

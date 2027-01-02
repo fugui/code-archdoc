@@ -766,6 +766,9 @@ func buildChatAgentPrompt(
 			slotList = append(slotList, sid)
 		}
 		fmt.Fprintf(&sb, "当前为章节精修模式，可修改的非锁定槽位列表: %v。请输出合法 JSON: {\"reply\": \"简洁说明本次修订要点\", \"slots\": {\"<slot_id>\": {\"markdown\": \"更新后的完整章节正文\", \"cited_anchors\": [{\"file_path\": \"...\", \"line_start\": 1, \"line_end\": 20}]}}}。\n", slotList)
+		if prep.CurrentRev != nil && models.NormalizeIntentKind(prep.CurrentRev.IntentKind) == models.IntentKindFeatureDesign {
+			sb.WriteString("注意：当前文档定位为「新特性 / 变更设计（feature_design）」；已有源码须锚定真实文件与行号，尚不存在的拟新增文件/符号请在 cited_anchors 中声明 scope: \"proposed\" 并在正文反引号旁保留 [拟新增] 标记。\n")
+		}
 	}
 	sb.WriteString("\n用户指令：\n")
 	sb.WriteString(strings.TrimSpace(prep.UserPrompt))

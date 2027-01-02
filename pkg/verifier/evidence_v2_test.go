@@ -491,4 +491,42 @@ func TestVerifierFeatureDesignProposedExemptionRealCodeFirstPromotionAndHardBloc
 	if res3.Report.CanApprove || res3.Report.ErrorCount < 2 {
 		t.Fatalf("feature_design 下越权与目录穿越必须继续硬阻断，实际 report=%+v", res3.Report)
 	}
+
+	// 4. 精确配对校验：已有文件仅豁免显式声明的 (file_path, fq_symbol) 拟新增符号，
+	// 严禁掩盖同已有文件内其他未声明的幻觉符号，也不得将拟新增符号错误豁免到其他不存在的文件上
+	res4 := v.Verify(verifier.VerifyInput{
+		CommitSHA:  "abc1234",
+		ScopeRoot:  dir,
+		IntentKind: "feature_design",
+		ProposedItems: []verifier.ProposedItemSpec{
+			{FilePath: "motion/planner.cpp", SymbolKind: "function", FQSymbol: "Planner::BroadcastEstop"},
+		},
+		Slots:  slots,
+		Policy: strictPolicy,
+		Sections: []verifier.SectionInput{{
+			SlotID:   "design_and_contracts",
+			Title:    "设计契约",
+			Markdown: "在已有 `motion/planner.cpp` 中扩展急停广播方法，并测试幻觉符号拦截。",
+			CitedAnchors: []verifier.CitedAnchorCandidate{
+				// 已在 ProposedItems 中为 motion/planner.cpp 声明 -> 应豁免为 proposed_design
+				{Scope: "", FilePath: "motion/planner.cpp", SymbolKind: "function", FQSymbol: "Planner::BroadcastEstop"},
+				// 同已有文件内的未声明幻觉符号 -> 必须报错 text_not_found
+				{Scope: "", FilePath: "motion/planner.cpp", SymbolKind: "function", FQSymbol: "Planner::HallucinatedOldMethod"},
+				// 不相关的不存在文件借用同一符号名 -> 必须报错 file_not_found
+				{Scope: "", FilePath: "motion/unrelated_fake.cpp", SymbolKind: "function", FQSymbol: "Planner::BroadcastEstop"},
+			},
+		}},
+	})
+	if res4.Report.CanApprove || res4.Report.ErrorCount != 2 {
+		t.Fatalf("已有文件未声明幻觉符号与不相关不存在文件必须报错 (期望 ErrorCount=2)，实际 report=%+v", res4.Report)
+	}
+	foundDeclaredProposed := false
+	for _, a := range res4.SectionEvidences["design_and_contracts"] {
+		if a.FilePath == "motion/planner.cpp" && a.FQSymbol == "Planner::BroadcastEstop" && a.EvidenceLevel == verifier.EvidenceLevelProposedDesign {
+			foundDeclaredProposed = true
+		}
+	}
+	if !foundDeclaredProposed {
+		t.Fatalf("已声明的 (motion/planner.cpp, Planner::BroadcastEstop) 应归入 proposed_design，实际=%+v", res4.SectionEvidences["design_and_contracts"])
+	}
 }

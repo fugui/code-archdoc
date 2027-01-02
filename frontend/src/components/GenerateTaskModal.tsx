@@ -499,7 +499,7 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
     }
   }, [open]);
 
-  // ADR-16 OQ-4：非批量打开弹窗时精确查询本人未完成引导共创草稿
+  // ADR-16 OQ-4：非批量打开弹窗或切换分支时精确查询本人未完成引导共创草稿
   useEffect(() => {
     if (!open || batchMode || initialTaskId || !scopeRepoId) {
       return;
@@ -510,7 +510,7 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
     void getActivePreGenSession({
       repo_id: scopeRepoId,
       subdirectory: scope?.subdirectory ?? '',
-      ref_name: scopeBranch,
+      ref_name: activeBranch || scopeBranch,
       doc_type_slug: exactDocType,
     })
       .then((draft) => {
@@ -522,7 +522,7 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
     return () => {
       active = false;
     };
-  }, [open, batchMode, initialTaskId, scopeRepoId, scope?.subdirectory, scopeBranch, initialDocTypeSlugs]);
+  }, [open, batchMode, initialTaskId, scopeRepoId, scope?.subdirectory, activeBranch, scopeBranch, initialDocTypeSlugs]);
 
   // 引导模式下已有草稿会话时，修改想法或回答按 800ms 防抖静默暂存（PATCH 免写审计）
   const schedulePreGenDraftPatch = useCallback(
@@ -801,14 +801,25 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
 
     try {
       let targetSession = preGenSession;
+      // 非追问场景（首轮启动、从 Step 2 返回修改想法后重跑、或基线漂移点击「重新分析」）若原会话已有轮次或漂移，
+      // 必须归档旧草稿并新建干净会话重新执行第 1 轮，避免命中 max_rounds 上限或把新分析混入旧基线轮次。
       if (
         !targetSession ||
         targetSession.doc_type_slug !== guidedDocTypeSlug ||
         targetSession.ref_name !== activeBranch ||
         targetSession.status === 'confirmed' ||
         targetSession.status === 'canceled' ||
-        targetSession.status === 'expired'
+        targetSession.status === 'expired' ||
+        (!isFollowUp && (targetSession.round_count > 0 || Boolean(targetSession.context_drift)))
       ) {
+        if (
+          targetSession &&
+          targetSession.status !== 'confirmed' &&
+          targetSession.status !== 'canceled' &&
+          targetSession.status !== 'expired'
+        ) {
+          await cancelPreGenSession(targetSession.id).catch(() => undefined);
+        }
         targetSession = await createPreGenSession({
           repo_id: scope.repoId,
           subdirectory: scope.subdirectory,
@@ -822,6 +833,8 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
           user_brief: briefPayload,
         });
         setPreGenSession(targetSession);
+        setPreGenAnswerMap({});
+        setPreGenBlueprint(null);
       }
 
       const priorAnswers = isFollowUp
@@ -1046,6 +1059,7 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
           arch_element_id: scope.archElementId,
           exclude_ref_doc_ids: excludeRefDocIds.length > 0 ? excludeRefDocIds : undefined,
           user_brief: userBriefPayload,
+          intent_kind: selectedSlugs.length === 1 ? intentKind : undefined,
         });
         const tasks = normalizeSubmittedTasks(submitResp);
         notifiedReadyRef.current = null;
@@ -1578,7 +1592,16 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
                         );
                       }}
                       intentKind={intentKind}
-                      onChangeIntentKind={setIntentKind}
+                      onChangeIntentKind={(nextIntent) => {
+                        setIntentKind(nextIntent);
+                        if (preGenSession && preGenSession.doc_type_slug === guidedDocTypeSlug) {
+                          schedulePreGenDraftPatch(preGenSession.id, async () => {
+                            await patchPreGenSession(preGenSession.id, {
+                              intent_kind: nextIntent,
+                            });
+                          });
+                        }
+                      }}
                       goal={briefGoal}
                       constraints={briefConstraints}
                       nonGoals={briefNonGoals}
@@ -1586,7 +1609,7 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
                       focusHintsError={focusHintsError}
                       onChangeGoal={(val) => {
                         setBriefGoal(val);
-                        if (preGenSession) {
+                        if (preGenSession && preGenSession.doc_type_slug === guidedDocTypeSlug) {
                           schedulePreGenDraftPatch(preGenSession.id, async () => {
                             await patchPreGenSession(preGenSession.id, {
                               user_brief: {
@@ -1599,9 +1622,56 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
                           });
                         }
                       }}
-                      onChangeConstraints={setBriefConstraints}
-                      onChangeNonGoals={setBriefNonGoals}
-                      onChangeFocusHintsRaw={setBriefFocusHintsRaw}
+                      onChangeConstraints={(val) => {
+                        setBriefConstraints(val);
+                        if (preGenSession && preGenSession.doc_type_slug === guidedDocTypeSlug) {
+                          schedulePreGenDraftPatch(preGenSession.id, async () => {
+                            await patchPreGenSession(preGenSession.id, {
+                              user_brief: {
+                                goal: briefGoal.trim(),
+                                constraints: val.trim() || undefined,
+                                non_goals: briefNonGoals.trim() || undefined,
+                                focus_hints: focusHintsParsed,
+                              },
+                            });
+                          });
+                        }
+                      }}
+                      onChangeNonGoals={(val) => {
+                        setBriefNonGoals(val);
+                        if (preGenSession && preGenSession.doc_type_slug === guidedDocTypeSlug) {
+                          schedulePreGenDraftPatch(preGenSession.id, async () => {
+                            await patchPreGenSession(preGenSession.id, {
+                              user_brief: {
+                                goal: briefGoal.trim(),
+                                constraints: briefConstraints.trim() || undefined,
+                                non_goals: val.trim() || undefined,
+                                focus_hints: focusHintsParsed,
+                              },
+                            });
+                          });
+                        }
+                      }}
+                      onChangeFocusHintsRaw={(val) => {
+                        setBriefFocusHintsRaw(val);
+                        const nextHints = parseFocusHintsInput(val);
+                        if (
+                          preGenSession &&
+                          preGenSession.doc_type_slug === guidedDocTypeSlug &&
+                          !validateFocusHintsClient(nextHints)
+                        ) {
+                          schedulePreGenDraftPatch(preGenSession.id, async () => {
+                            await patchPreGenSession(preGenSession.id, {
+                              user_brief: {
+                                goal: briefGoal.trim(),
+                                constraints: briefConstraints.trim() || undefined,
+                                non_goals: briefNonGoals.trim() || undefined,
+                                focus_hints: nextHints,
+                              },
+                            });
+                          });
+                        }
+                      }}
                       disabled={preGenStreaming || submitting}
                     />
                   </>

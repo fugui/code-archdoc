@@ -836,3 +836,152 @@ func TestWave3FeatureDesignLineageManualEditPublishAndAutoPromote(t *testing.T) 
 		t.Fatalf("未找到已自动转正的 include/order/estop_coordinator.h 真实代码锚点")
 	}
 }
+
+func TestPreGenBlueprintReadyFollowUpMultiRoundPatchAndReverseFocusStrip(t *testing.T) {
+	env, _, _, _, _, _ := setupPreGenTestEnv(t, 8)
+
+	env.agentRunner.mu.Lock()
+	env.agentRunner.health = agent.HealthStatus{Available: true, InstanceGen: 19}
+	callNum := 0
+	env.agentRunner.chatTurnFn = func(_ context.Context, req agent.ChatTurnRequest, _ agent.EventHandler) (*agent.ChatTurnResult, error) {
+		callNum++
+		switch callNum {
+		case 1:
+			// Round 1 预分析
+			return &agent.ChatTurnResult{
+				SessionID:   "ses-r1",
+				InstanceGen: 19,
+				PromptMsgID: "pm-1",
+				AnswerText: `{
+					"code_findings":[{"summary":"入口","file_path":"src/order.cpp","line_start":1,"line_end":5}],
+					"ref_doc_constraints":[],
+					"impact_risks":[],
+					"questions":[{"id":"q1","priority":"core_decision","title":"问题一","prompt":"选方案","allow_multiple":false,"options":[{"id":"a","label":"方案A","recommended":true},{"id":"b","label":"方案B","recommended":false}]}]
+				}`,
+			}, nil
+		case 2:
+			// 汇总进入 blueprint_ready
+			return &agent.ChatTurnResult{
+				SessionID:   "ses-r1",
+				InstanceGen: 19,
+				PromptMsgID: "pm-2",
+				AnswerText: `{
+					"goal":"深入剖析订单核心流程",
+					"decisions":[{"question_id":"q1","question_title":"问题一","chosen":"方案A","is_default_assumption":false}],
+					"assumptions":[],
+					"slot_outline":[{"slot_id":"directory_map","focus_points":["目录结构"]}],
+					"proposed_items":[]
+				}`,
+			}, nil
+		default:
+			// 从 blueprint_ready 返回 Step 2 发起 Round 2 追问
+			return &agent.ChatTurnResult{
+				SessionID:   "ses-r1",
+				InstanceGen: 19,
+				PromptMsgID: "pm-3",
+				AnswerText: `{
+					"code_findings":[],
+					"ref_doc_constraints":[],
+					"impact_risks":[],
+					"questions":[{"id":"q2","priority":"boundary","title":"问题二","prompt":"追问边界","allow_multiple":false,"options":[{"id":"x","label":"选项X","recommended":true},{"id":"y","label":"选项Y","recommended":false}]}]
+				}`,
+			}, nil
+		}
+	}
+	env.agentRunner.mu.Unlock()
+
+	// 1. 创建 reverse_focus 会话 -> Round 1 预分析 -> 汇总进入 blueprint_ready
+	doJSON := func(method, path, tok string, payload any) *httptest.ResponseRecorder {
+		var body *bytes.Reader
+		if payload != nil {
+			b, _ := json.Marshal(payload)
+			body = bytes.NewReader(b)
+		} else {
+			body = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, body)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		env.router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	wCreate := doJSON(http.MethodPost, "/api/pregen-sessions", env.ownerTok, map[string]any{
+		"repo_id":       env.repo.ID,
+		"doc_type_slug": "code-walkthrough",
+		"intent_kind":   "reverse_focus",
+		"user_brief":    map[string]any{"goal": "深入剖析订单模块状态机与并发边界"},
+	})
+	if wCreate.Code != http.StatusCreated {
+		t.Fatalf("创建会话失败: %d %s", wCreate.Code, wCreate.Body.String())
+	}
+	var sess services.PreGenSessionVO
+	_ = json.Unmarshal(wCreate.Body.Bytes(), &sess)
+
+	wA1 := doJSON(http.MethodPost, fmt.Sprintf("/api/pregen-sessions/%d/analyze", sess.ID), env.ownerTok, map[string]any{})
+	if wA1.Code != http.StatusOK {
+		t.Fatalf("Round 1 失败: %d %s", wA1.Code, wA1.Body.String())
+	}
+	wS1 := doJSON(http.MethodPost, fmt.Sprintf("/api/pregen-sessions/%d/synthesize", sess.ID), env.ownerTok, map[string]any{
+		"answers": []map[string]any{{"question_id": "q1", "selected_option_ids": []string{"a"}}},
+	})
+	if wS1.Code != http.StatusOK {
+		t.Fatalf("Synthesize 失败: %d %s", wS1.Code, wS1.Body.String())
+	}
+
+	// 2. 验证处于 blueprint_ready 且 round_count=1 < max_rounds=2 时允许直接发起 Round 2 追问
+	wA2 := doJSON(http.MethodPost, fmt.Sprintf("/api/pregen-sessions/%d/analyze", sess.ID), env.ownerTok, map[string]any{
+		"follow_up_hint": "请补充超时重试边界",
+	})
+	if wA2.Code != http.StatusOK || !strings.Contains(wA2.Body.String(), `"round_count":2`) {
+		t.Fatalf("blueprint_ready 返回 Step 2 发起 Round 2 追问应成功，实际 %d %s", wA2.Code, wA2.Body.String())
+	}
+
+	// 3. 验证多轮 PATCH draft_answers 按 question_id 精准归并至各自轮次（不串轮覆盖），且反向清空 [] 生效
+	wPatchMulti := doJSON(http.MethodPatch, fmt.Sprintf("/api/pregen-sessions/%d", sess.ID), env.ownerTok, map[string]any{
+		"draft_answers": []map[string]any{
+			{"question_id": "q1", "selected_option_ids": []string{"b"}, "custom_text": "改选 B"},
+			{"question_id": "q2", "selected_option_ids": []string{"y"}},
+		},
+		"frozen_blueprint": map[string]any{
+			"goal":           "深入剖析订单核心流程",
+			"decisions":      []any{},
+			"assumptions":    []any{},
+			"slot_outline":   []any{},
+			"proposed_items": []map[string]any{{"file_path": "src/should_be_stripped.go"}},
+		},
+	})
+	if wPatchMulti.Code != http.StatusOK {
+		t.Fatalf("多轮 PATCH 失败: %d %s", wPatchMulti.Code, wPatchMulti.Body.String())
+	}
+	var patched services.PreGenSessionVO
+	_ = json.Unmarshal(wPatchMulti.Body.Bytes(), &patched)
+	if len(patched.Rounds) != 2 {
+		t.Fatalf("期望 2 轮问答，实际 %d", len(patched.Rounds))
+	}
+	if len(patched.Rounds[0].Answers) != 1 || patched.Rounds[0].Answers[0].QuestionID != "q1" || patched.Rounds[0].Answers[0].SelectedOptionIDs[0] != "b" {
+		t.Fatalf("Round 1 回答未精准归并更新: %+v", patched.Rounds[0].Answers)
+	}
+	if len(patched.Rounds[1].Answers) != 1 || patched.Rounds[1].Answers[0].QuestionID != "q2" || patched.Rounds[1].Answers[0].SelectedOptionIDs[0] != "y" {
+		t.Fatalf("Round 2 回答未精准归并更新: %+v", patched.Rounds[1].Answers)
+	}
+	if patched.FrozenBlueprint != nil && len(patched.FrozenBlueprint.ProposedItems) != 0 {
+		t.Fatalf("reverse_focus 会话 PATCH 必须剥离 proposed_items，实际: %+v", patched.FrozenBlueprint.ProposedItems)
+	}
+
+	// 清空 draft_answers: [] 应落库生效
+	wPatchClear := doJSON(http.MethodPatch, fmt.Sprintf("/api/pregen-sessions/%d", sess.ID), env.ownerTok, map[string]any{
+		"draft_answers": []any{},
+	})
+	if wPatchClear.Code != http.StatusOK {
+		t.Fatalf("清空 draft_answers PATCH 失败: %d %s", wPatchClear.Code, wPatchClear.Body.String())
+	}
+	var cleared services.PreGenSessionVO
+	_ = json.Unmarshal(wPatchClear.Body.Bytes(), &cleared)
+	if len(cleared.Rounds[0].Answers) != 0 || len(cleared.Rounds[1].Answers) != 0 {
+		t.Fatalf("传空 draft_answers: [] 后各轮作答均应清空，实际 r1=%+v r2=%+v", cleared.Rounds[0].Answers, cleared.Rounds[1].Answers)
+	}
+}

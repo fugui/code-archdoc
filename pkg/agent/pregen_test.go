@@ -181,3 +181,36 @@ func TestExtractBalancedJSONAndParsePreGenOutputs(t *testing.T) {
 		t.Fatal("expected ValidateFrozenBlueprint to reject > 32KB payload")
 	}
 }
+
+func TestExtractBalancedJSONHandlesLeadingCodeFenceAndEmbeddedBackticks(t *testing.T) {
+	// 1. 前置非 JSON 代码块（含 {}）+ 后续 ```json 块（且 JSON 字符串内包含 ``` 围栏）
+	raw := "先看一个示例代码：\n```go\nfunc foo() {}\n```\n\n下面是结构化结果：\n```json\n" + `{
+  "code_findings": [{"summary": "示例含内嵌反引号 ` + "```code```" + ` 与花括号 {ok}", "file_path": "pkg/a.go", "line_start": 1, "line_end": 5}],
+  "ref_doc_constraints": [],
+  "impact_risks": [],
+  "questions": [
+    {
+      "id": "q1",
+      "priority": "core_decision",
+      "title": "协议版本",
+      "prompt": "请选择协议版本",
+      "allow_multiple": false,
+      "options": [
+        {"id": "a", "label": "v1 兼容扩展", "recommended": true},
+        {"id": "b", "label": "v2 独立接口", "recommended": false}
+      ]
+    }
+  ]
+}` + "\n```\n完成。"
+
+	parsed, err := ParsePreGenAnalyzeOutput(raw)
+	if err != nil {
+		t.Fatalf("期望正确跳过前置 go 代码块并容忍内嵌反引号，实际失败: %v", err)
+	}
+	if len(parsed.Questions) != 1 || parsed.Questions[0].ID != "q1" {
+		t.Fatalf("解析结果不符合预期: %+v", parsed)
+	}
+	if !strings.Contains(parsed.CodeFindings[0].Summary, "```code```") {
+		t.Fatalf("JSON 字符串内的内嵌反引号被截断: %q", parsed.CodeFindings[0].Summary)
+	}
+}
