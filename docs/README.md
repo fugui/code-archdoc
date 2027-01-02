@@ -63,7 +63,8 @@ docs/
 │   ├── 12-git-backed-document-versioning-and-branching.md # ADR-12 [Accepted]：多产品四级树作用域文档仓、双轨凭据与 RefDoc 提 MR 闭环（Phase 1/M18 已冻结实施）
 │   ├── 13-index-layer-and-lightweight-graph.md         # ADR-13 [Accepted]：PG 只读索引 7 表、qwen-embedding / pgvector RRF 混合检索、Recursive CTE 图谱与无状态 CLI
 │   ├── 14-mcp-server-and-codearts-mr-gate.md           # ADR-14 [Accepted]：只读 MCP Server (3 核心工具)、CodeArts GitLab v4 适配与三步走 MR 门禁
-│   └── 15-agent-first-generation-and-ir-simplification.md # ADR-15 [Accepted]：Agent-First 一次性重构、单托管 OpenCode Serve、极简内网读码与 2h 超时兜底
+│   ├── 15-agent-first-generation-and-ir-simplification.md # ADR-15 [Accepted]：Agent-First 一次性重构、单托管 OpenCode Serve、极简内网读码与 2h 超时兜底
+│   └── 16-pre-generation-interactive-alignment.md       # ADR-16 [Proposed]：文档生成前置交互对齐、双模式三步向导与三段式单 Session 接力
 └── 06-ops/          # 交付、运维与使用指南：双模联调、隔离测试、生产部署与宣讲底稿归档
     ├── 01-verification-and-deployment-guide.md  # 联调验证、自动化回归测试与生产部署操作指南
     └── 03-ai-era-vision-presentation.md         # AI 时代架构文档体系演进 PPT 大纲与演讲词归档（管理层/架构师宣讲底稿）
