@@ -268,8 +268,9 @@ Phase 1 / M18 (已冻结并实施 — 本次交付)
   ├── 落地 Git 文档仓单向拉取同步（含凭据硬门禁跳过与可选 ADR-13 自动增量索引）
   └── 落地 RefDoc Studio 精修后一键提 MR（POST /api/ref-docs/:id/submit-mr，幂等机器人分支防刷屏）
 
-Phase 2 (专项架构设计已由 ADR-17 承接 — 待评审后进入 M21 实施)
+Phase 2 (已拍板定稿 — 由 ADR-17 承接并拆解为 M21 作战卡)
   ├── 详见：docs/05-adr/17-repo-doc-git-delivery-and-mr-workflow.md
+  ├── 作战卡：docs/04-tasks/22-m21-repo-doc-git-delivery-and-mr-workflow.md
   ├── 两段式发布解耦（定稿发布门户 != 提 MR 入代码仓）+ 正交双状态机 + 三种托管模式
   ├── 仓库级聚合交付抽屉（Staging 勾选 / Pre-flight 预览 Diff / 外部手改冲突告警 / 幂等 MR）
   ├── Canvas Studio 轻量状态胶囊、四级架构树统一徽章与漂移雷达修复回流闭环

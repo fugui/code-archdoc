@@ -5,7 +5,7 @@ layer: service
 subsystem: archdoc
 service: code-archdoc
 doc_kind: adr
-status: draft
+status: active
 owner: "code-archdoc 模块负责人"
 depends_on:
   - "doc://archdoc/code-archdoc/adr/12"
@@ -15,8 +15,8 @@ depends_on:
 
 # ADR-17　业务代码仓文档交付架构、两段式发布与仓库级聚合提 MR 工作流
 
-- **日期**：2027-01-02（代码基线 `bf3ccf8`）
-- **状态**：提案待评审（`Proposed` — 承接并深化 [`ADR-12`](./12-git-backed-document-versioning-and-branching.md) Phase 2，聚焦业务代码仓反推文档的整体交互架构与工程落地方案）
+- **日期**：2027-01-02（定稿修订版，代码基线 `108e0a9`）
+- **状态**：已采纳（`Accepted` — `OQ-1` ~ `OQ-5` 已拍板定稿，承接并深化 [`ADR-12`](./12-git-backed-document-versioning-and-branching.md) Phase 2，可进入 `M21` 分波实施；详见 [`22-m21-repo-doc-git-delivery-and-mr-workflow.md`](../04-tasks/22-m21-repo-doc-git-delivery-and-mr-workflow.md)）
 - **范围**：解决反推设计文档（`Document`）与业务代码仓之间的交付关系，确立**「两段式发布解耦 + 策略前置 + 仓库级聚合交付抽屉（主入口）+ 审校页轻量状态胶囊（快捷入口）+ 四级树统一同步体验」**的全系统设计方案，并明确防外部覆盖、防自触发漂移死循环、门禁复用与 API 契约草案
 - **关联文档**：
   - [`00-north-star-vision.md`](../01-features/00-north-star-vision.md)（Git-first 活文档与双向自愈闭环）
@@ -246,13 +246,13 @@ flowchart LR
 | :--- | :--- | :--- |
 | `id` | `PK` | 主键 |
 | `repo_id` | `uint, uniqueIndex` | 关联共享台账 `repositories.id` |
-| `delivery_mode` | `varchar(24), not null` | `portal_only` \| `managed_sync` \| `graduate_to_git` |
+| `delivery_mode` | `varchar(24), not null, default 'managed_sync'` | `portal_only` \| `managed_sync` \| `graduate_to_git`（未建策略行时服务层缺省值亦为 `managed_sync`，仅用户显式触发提交 MR，零自动推送侵入） |
 | `managed_root_dir` | `varchar(256), default 'docs/archdoc'` | `managed_sync` 模式受管根目录（规范化相对路径） |
 | `path_overrides_json` | `jsonb, default '{}'` | 按 `doc_type_slug` 覆盖 `{ enabled, path_pattern }` |
 | `branch_prefix` | `varchar(64), default 'archdoc/sync'` | 机器人分支前缀（强制防直推主干） |
-| `append_skip_ci` | `boolean, default true` | Commit Message 是否默认附加 `[skip ci]` |
+| `append_skip_ci` | `boolean, default true` | Commit Message 是否默认附加 `[skip ci]`（已采纳 `OQ-4`，提交前允许单次取消） |
 | `auto_index_on_merge` | `boolean, default true` | 预留：MR 合入后是否联动 `ADR-13` 索引刷新 |
-| `omit_agents_frontmatter` | `boolean, default true` | `AGENTS.md` 入仓时是否省略 YAML Frontmatter（见 §6 `OQ-3`） |
+| `omit_agents_frontmatter` | `boolean, default true` | `AGENTS.md` 入仓时是否省略 YAML Frontmatter（已采纳 `OQ-3`，仅保留顶部单行引用元信息） |
 | `updated_by` / timestamps | `uint* / time` | 审计与更新时间 |
 
 #### 新增表 2：`archdoc_doc_git_deliveries`（`models.DocGitDelivery`）
@@ -323,8 +323,9 @@ flowchart LR
 | `PUT /api/repos/:repo_id/git-delivery-policy` | 创建/更新仓库交付策略（模式、根目录、路径覆写、`[skip ci]`） | `CheckScopeWritePermission` | `400` 路径穿越 / 非法枚举、`403` 越权 |
 | `GET /api/repos/:repo_id/git-delivery-plan` | 聚合返回本仓文档 Staging 分组清单、外部冲突四态、活跃 MR 与凭据状态 | 登录态 | `404` 仓不存在 |
 | `POST /api/repos/:repo_id/git-delivery/preview` | 对指定文档列表执行 `RenderTargetBusinessRepo` 渲染并与仓内现存文件生成 Unified Diff | `CheckScopeWritePermission` | `400` 非法 doc_id、`403` 越权 |
-| `POST /api/repos/:repo_id/git-delivery/submit-mr` | 聚合或单篇统一提 MR 入口（原子多文件 Commit + 幂等创建/更新机器人分支 MR） | `CheckScopeWritePermission` | `403` 越权、`409` 存在未确认外部冲突、`422` `VERIFIER_BLOCKED` / 未配置写凭据 / 含非 `approved` 文档 |
+| `POST /api/repos/:repo_id/git-delivery/submit-mr` | 聚合或单篇统一提 MR 入口（原子多文件 Commit + 幂等创建/更新机器人分支 MR） | `CheckScopeWritePermission` | `403` 越权、`409` 存在未确认外部冲突、`422` `VERIFIER_BLOCKED` / 未配置写凭据 / 含非 `approved` 文档（严禁 `draft` 直提） |
 | `POST /api/repos/:repo_id/git-delivery/refresh-mr-status` | 立即查询本仓活跃 MR 状态并执行合入/关闭状态收敛 | 登录态（写收敛幂等） | `502` Git 平台不可达 |
+| `POST /api/documents/:id/reclaim-from-git` | `OQ-2` 逃生口：将 `graduated`（已移交 Git 只读态）文档重新接管回平台修订/审校态（清空 `graduated_at` 并将 `git_sync_status` 置为 `pending_sync`）；请求体须含 `confirm: true` 与 `reason` | `CheckScopeWritePermission`（仓库负责人或管理员） | `400` 缺少二次确认、`403` 越权、`409` 文档当前非 `graduated` 态 |
 
 ---
 
@@ -349,10 +350,10 @@ Wave 1 — 底座模型、Render 适配与漂移护栏
   ├── 增强 pkg/publisher/renderer.go 支持 proposed_design 拟新增纯文本标注与 AGENTS.md 省略 Frontmatter
   └── 落地 pkg/drift/code_drift.go 与 drift_service.go 受管路径过滤 + 双 SHA 快速跳过
 
-Wave 2 — 业务仓交付服务与 6 个 REST API（TDD）
-  ├── 实现 services/repo_git_delivery_service.go（策略/默认映射/Staging 计划/冲突四态/预览 Diff/聚合提 MR/状态收敛）
-  ├── 注册 handlers/repo_git_delivery.go 全部 6 个路由与 commonAudit 审计
-  └── 补齐隔离库单测与端到端测试（正常/越权 403/未定稿 422/凭据阻断 422/冲突 409/幂等复用 MR/漂移零误报）
+Wave 2 — 业务仓交付服务与 7 个 REST API（TDD）
+  ├── 实现 services/repo_git_delivery_service.go（策略/默认映射/Staging 计划/冲突四态/预览 Diff/聚合提 MR/状态收敛/reclaim-from-git 逃生口）
+  ├── 注册 handlers/repo_git_delivery.go 全部 7 个路由与 commonAudit 审计
+  └── 补齐隔离库单测与端到端测试（正常/越权 403/未定稿 422/凭据阻断 422/冲突 409/幂等复用 MR/reclaim 二次确认与审计/漂移零误报）
 
 Wave 3 — 全系统 UI 交付与四级树统一
   ├── 新建 RepoGitDeliveryPolicyModal 与 RepoGitDeliveryDrawer（Staging/预览/Diff/冲突告警/聚合提 MR）
@@ -360,22 +361,22 @@ Wave 3 — 全系统 UI 交付与四级树统一
   ├── CanvasStudioPage / StudioTopBar 文案升级「定稿发布」+ Git 同步胶囊 + 单篇快捷提 MR + Toast 轻引导
   └── DriftRadarPage 联动展示修复后待更新代码仓 MR 状态与快捷抽屉入口
 
-Wave 4 — Graduate to Git 只读锁与收敛闭环验收
-  ├── graduated 状态顶部只读横幅与编辑/发布守卫（含管理员重新接管逃生口）
+Wave 4 — Graduate to Git 只读锁、重新接管逃生口与收敛闭环验收
+  ├── graduated 状态顶部只读横幅与编辑/发布守卫（含仓库负责人/管理员二次确认理由弹窗调用 POST /api/documents/:id/reclaim-from-git）
   ├── 后台巡检联动活跃 MR 状态收敛
   └── 全量 make test && make lint && make build-all 零警告通过
 ```
 
 ---
 
-## 6. 待评审拍板的开放议题清单（`OQ-1` ~ `OQ-5`）
+## 6. 已拍板决议清单（`OQ-1` ~ `OQ-5` — Decided）
 
-以下 5 项产品与治理默认值需在进入 `M21` SDD 契约冻结与实施前拍板确认：
+2027-01-02 评审确认，全部 5 项产品与治理默认值已按推荐方案正式拍板定稿，作为 [`M21` 作战卡](../04-tasks/22-m21-repo-doc-git-delivery-and-mr-workflow.md) 的不可违背约束：
 
-| 编号 | 评审议题 | 可选方案与建议默认项 | 影响范围 |
+| 编号 | 议题 | 最终拍板结论 | 工程落点 |
 | :---: | :--- | :--- | :--- |
-| **`OQ-1`** | **未显式配置策略时的仓库默认托管模式** | - A：`portal_only`（最保守，每仓需先手动开启）<br>- B：**`managed_sync`（推荐）**——默认就绪，仅在用户显式点击「提交 MR」时才触发远程动作，零自动推送侵入<br>- C：`graduate_to_git`（激进，首次合入即只读锁定） | 决定新接入仓库的零配置体验与安全性 |
-| **`OQ-2`** | **`graduate_to_git` 移交后转为只读的文档，是否保留「重新接管回平台」逃生口？** | - A：永久锁死只读，绝不允许平台再次修改<br>- B：**允许仓库负责人/管理员带二次确认与审计日志执行「重新接管」（推荐）**，以应对重大重构时需再次借助平台批量反推/审校的场景 | 决定只读态的可逆性与团队应急弹性 |
-| **`OQ-3`** | **`AGENTS.md` 入仓时是否默认省略 YAML Frontmatter？** | - A：写入完整 Frontmatter 1.0<br>- B：**默认省略 YAML Frontmatter，仅保留顶部单行引用元信息（推荐）**，严守 `AGENTS.md` 百行预算并避免干扰部分 CLI Agent 解析 | 对齐 `02-docs-as-code-repo-spec.md` §5 |
-| **`OQ-4`** | **Commit Message 是否默认勾选附加 `[skip ci]`？** | - A：**策略默认开启，提交前允许单次取消勾选（推荐）**<br>- B：默认不附加 | 平衡 CI 编译资源消耗与纯文档门禁触发 |
-| **`OQ-5`** | **是否允许跳过「定稿发布」直接把 `draft` 草稿提交 MR？** | - A：允许草稿直接提 MR<br>- B：**严禁（推荐）**——必须先过 Verifier 门禁定稿发布为 `approved`，确保草稿权限隔离（`SC-12`）与凭据安全红线（`SC-04`）绝不被绕过 | 影响状态机边界与安全合规性 |
+| **`OQ-1`** | **未显式配置策略时的仓库默认托管模式** | **`managed_sync`（已采纳）**——默认就绪，仅在用户显式点击「提交 MR」时触发远程动作，零自动推送侵入 | `RepoGitDeliveryPolicy.DeliveryMode` 建表默认值 `'managed_sync'`，未建策略行时服务层缺省生效值同为 `managed_sync` |
+| **`OQ-2`** | **`graduate_to_git` 移交后只读逃生口** | **保留「重新接管回平台」（已采纳）**——仅限仓库负责人或管理员，须二次确认填写原因并记录审计日志 | 新增 `POST /api/documents/:id/reclaim-from-git`（要求 `confirm: true` + `reason` + `commonAudit`）及 `CanvasStudioPage` 二次确认弹窗 |
+| **`OQ-3`** | **`AGENTS.md` 入仓 Frontmatter 策略** | **默认省略 YAML Frontmatter（已采纳）**——仅保留顶部单行引用元信息，严守百行预算并避免干扰 CLI Agent 解析 | `RepoGitDeliveryPolicy.OmitAgentsFrontmatter` 默认 `true`；`pkg/publisher/renderer.go` 扩展 `OmitFrontmatter` 开关 |
+| **`OQ-4`** | **Commit Message 默认附加 `[skip ci]`** | **策略默认开启，提交前允许单次取消（已采纳）** | `RepoGitDeliveryPolicy.AppendSkipCI` 默认 `true`；交付抽屉与单篇提 MR 弹窗提供可取消复选框 |
+| **`OQ-5`** | **是否允许跳过「定稿发布」直提 `draft` 草稿** | **严禁（已采纳）**——必须先过 Verifier 门禁定稿发布为 `approved`，确保草稿权限隔离（`SC-12`）与凭据安全红线（`SC-04`）绝不被绕过 | `submit-mr` 强校验 `doc.Status == approved`、`rev.CanApprove == true && vReport.BlockerCount == 0` 及 Gate 4 终检，违者返回 `422` |

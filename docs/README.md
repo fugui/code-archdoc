@@ -48,7 +48,8 @@ docs/
 │   ├── 18-m17-ref-doc-refine-studio.md                     # 【M17 作战卡】架构参考文档精修工作台（一期轻量方案）(ADR-11)
 │   ├── 19-m18-scope-doc-repos-and-refdoc-git-sync.md       # 【M18 作战卡】多产品四级树作用域文档仓、双轨 Git 凭据与 RefDoc 提 MR 闭环 (ADR-12)
 │   ├── 20-m19-agent-first-generation-and-ir-simplification.md # 【M19 作战卡】Agent-First 文档生成、单常驻 OpenCode 托管与 Code IR 精简 (ADR-15 Wave A/B/C)
-│   └── 21-m20-pre-generation-interactive-alignment.md      # 【M20 作战卡】文档生成前置交互对齐、三步引导共创与 feature-design 闭环 (ADR-16 Wave 1/2/3)
+│   ├── 21-m20-pre-generation-interactive-alignment.md      # 【M20 作战卡】文档生成前置交互对齐、三步引导共创与 feature-design 闭环 (ADR-16 Wave 1/2/3)
+│   └── 22-m21-repo-doc-git-delivery-and-mr-workflow.md     # 【M21 作战卡】业务代码仓文档交付、两段式发布与仓库级聚合提 MR (ADR-17 Wave 1~4)
 ├── 05-adr/          # 架构决策记录 (ADR)：重大技术选型与权衡记录 (Architecture Decision Records)
 │   ├── 01-microfrontend-and-table-prefix-isolation.md # ADR-01：微前端集成、共享库表前缀隔离与 TDD 测试策略
 │   ├── 02-cpp-parser-and-code-ir-storage.md           # ADR-02：C/C++ tree-sitter 容错解析与 Code IR 压缩分片存储选型
@@ -66,7 +67,7 @@ docs/
 │   ├── 14-mcp-server-and-codearts-mr-gate.md           # ADR-14 [Accepted]：只读 MCP Server (3 核心工具)、CodeArts GitLab v4 适配与三步走 MR 门禁
 │   ├── 15-agent-first-generation-and-ir-simplification.md # ADR-15 [Accepted]：Agent-First 一次性重构、单托管 OpenCode Serve、极简内网读码与 2h 超时兜底
 │   ├── 16-pre-generation-interactive-alignment.md       # ADR-16 [Accepted]：前置交互对齐、双模式三步向导、feature-design 模板、8 接口与三段式单 Session 接力
-│   └── 17-repo-doc-git-delivery-and-mr-workflow.md      # ADR-17 [Proposed]：业务代码仓文档交付、两段式发布、仓库级聚合交付抽屉与防漂移 MR 闭环
+│   └── 17-repo-doc-git-delivery-and-mr-workflow.md      # ADR-17 [Accepted]：业务代码仓文档交付、两段式发布、仓库级聚合交付抽屉与防漂移 MR 闭环
 └── 06-ops/          # 交付、运维与使用指南：双模联调、隔离测试、生产部署与宣讲底稿归档
     ├── 01-verification-and-deployment-guide.md  # 联调验证、自动化回归测试与生产部署操作指南
     └── 03-ai-era-vision-presentation.md         # AI 时代架构文档体系演进 PPT 大纲与演讲词归档（管理层/架构师宣讲底稿）
