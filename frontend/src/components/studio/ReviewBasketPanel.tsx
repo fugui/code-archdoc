@@ -336,7 +336,7 @@ export const ReviewBasketPanel: React.FC<ReviewBasketPanelProps> = ({
         {filteredComments.length === 0 ? (
           <EmptyState
             title="暂无符合条件的审阅批注"
-            description="在左侧画布中划词选中文本或点击段落右上角「+ 批注」，即可边读边攒批注并一次性交由 AI 规划修订。"
+            description="在左侧画布中划词选中文本或悬停段落点击右上角「批注」（或点击章节顶栏「批注」），即可边读边攒批注并一次性交由 AI 规划修订。"
           />
         ) : (
           filteredComments.map((c) => {

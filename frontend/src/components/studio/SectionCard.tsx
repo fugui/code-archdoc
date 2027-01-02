@@ -6,6 +6,7 @@ import {
   Code2,
   Edit3,
   Lock,
+  MessageSquarePlus,
   MessageSquareText,
   RefreshCw,
   Sparkles,
@@ -32,6 +33,7 @@ export interface SectionCardProps {
   baseRevisionNo: number;
   canWrite: boolean;
   regenerating?: boolean;
+  reviewMode?: boolean;
   reviewComments?: ReviewCommentVO[];
   activeCommentId?: number | null;
   onSaveSection: (
@@ -49,6 +51,7 @@ export interface SectionCardProps {
   onInspectRefCitation?: (citation: RefDocCitationVO) => void;
   onOpenChatRefine?: (slotId: string) => void;
   onRegenerateSection?: (section: SectionVO) => void;
+  onAnnotateSection?: (slotId: string) => void;
   onAnnotateBlock?: (slotId: string, anchor: ReviewCommentAnchor) => void;
   onSelectReviewComment?: (comment: ReviewCommentVO) => void;
   onSelectionAction?: (
@@ -69,6 +72,7 @@ export const SectionCard: React.FC<SectionCardProps> = ({
   baseRevisionNo,
   canWrite,
   regenerating = false,
+  reviewMode = false,
   reviewComments = [],
   activeCommentId = null,
   onSaveSection,
@@ -79,6 +83,7 @@ export const SectionCard: React.FC<SectionCardProps> = ({
   onInspectRefCitation,
   onOpenChatRefine,
   onRegenerateSection,
+  onAnnotateSection,
   onAnnotateBlock,
   onSelectReviewComment,
   onSelectionAction,
@@ -123,7 +128,11 @@ export const SectionCard: React.FC<SectionCardProps> = ({
     const lineEnd = blockEl?.dataset.lineEnd
       ? Number.parseInt(blockEl.dataset.lineEnd, 10)
       : undefined;
-    const plain = (blockEl?.textContent || quoteText).replace(/\+\s*批注$/, '');
+    const contentEl = blockEl?.querySelector<HTMLElement>('.code-archdoc-md-block-content');
+    const plain = (contentEl?.textContent || blockEl?.textContent || quoteText).replace(
+      /(?:\+\s*)?批注$/,
+      '',
+    );
     const foundIdx = plain.indexOf(quoteText);
     const startOff = foundIdx >= 0 ? foundIdx : 0;
     const anchor = buildInlineAnchorFromText(
@@ -243,6 +252,18 @@ export const SectionCard: React.FC<SectionCardProps> = ({
             </button>
           )}
 
+          {canWrite && !editing && onAnnotateSection && (
+            <button
+              type="button"
+              className="btn btn-outline btn-small"
+              onClick={() => onAnnotateSection(section.slot_id)}
+              title="针对当前章节添加审阅批注（可在右侧批注篮集中规划精修）"
+            >
+              <MessageSquarePlus size={13} />
+              <span>批注</span>
+            </button>
+          )}
+
           {canWrite && !editing && onOpenChatRefine && (
             <button
               type="button"
@@ -304,6 +325,7 @@ export const SectionCard: React.FC<SectionCardProps> = ({
           <SectionMarkdownRenderer
             markdown={section.markdown}
             canWrite={canWrite}
+            reviewMode={reviewMode}
             reviewComments={reviewComments}
             activeCommentId={activeCommentId}
             onOpenEvidenceLink={onInspectEvidenceLink}

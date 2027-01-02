@@ -15,6 +15,7 @@ import { parseEvidenceHref, type EvidenceDeepLinkParams } from '../../utils/urlQ
 export interface SectionMarkdownRendererProps {
   markdown: string;
   canWrite?: boolean;
+  reviewMode?: boolean;
   reviewComments?: ReviewCommentVO[];
   activeCommentId?: number | null;
   onOpenEvidenceLink?: (params: { docId: number } & EvidenceDeepLinkParams) => void;
@@ -40,6 +41,7 @@ interface BlockAnnotationBucket {
 export const SectionMarkdownRenderer: React.FC<SectionMarkdownRendererProps> = ({
   markdown,
   canWrite = false,
+  reviewMode = false,
   reviewComments = [],
   activeCommentId = null,
   onOpenEvidenceLink,
@@ -304,15 +306,17 @@ export const SectionMarkdownRenderer: React.FC<SectionMarkdownRendererProps> = (
   }
 
   return (
-    <div className="code-archdoc-md">
+    <div className={`code-archdoc-md${reviewMode ? ' code-archdoc-md--review-mode' : ''}`}>
       {blocks.map((block, idx) => {
         const bucket = blockAnnotations.get(idx);
         const ranges = bucket?.inlineRanges ?? [];
-        const hasBlockHl = (bucket?.blockComments.length ?? 0) > 0;
+        const blockComments = bucket?.blockComments ?? [];
+        const hasBlockHl = blockComments.length > 0;
         const hasActiveBlockHl = Boolean(
-          bucket?.blockComments.some((c) => c.id === activeCommentId),
+          blockComments.some((c) => c.id === activeCommentId),
         );
         const canAnnotate = Boolean(canWrite && onAnnotateBlock && block.type !== 'hr');
+        const showBlockActions = block.type !== 'mermaid' && (canAnnotate || hasBlockHl);
         const mermaidHeaderExtra =
           canAnnotate && block.type === 'mermaid' && onAnnotateBlock ? (
             <button
@@ -330,24 +334,50 @@ export const SectionMarkdownRenderer: React.FC<SectionMarkdownRendererProps> = (
           <div
             key={`blk-${idx}`}
             className={`code-archdoc-md-block ${
-              hasBlockHl ? 'code-archdoc-md-block--highlighted' : ''
-            } ${hasActiveBlockHl ? 'code-archdoc-md-block--active' : ''}`}
+              canAnnotate && block.type !== 'mermaid' ? 'code-archdoc-md-block--annotatable' : ''
+            } ${hasBlockHl ? 'code-archdoc-md-block--highlighted' : ''} ${
+              hasActiveBlockHl ? 'code-archdoc-md-block--active' : ''
+            }`}
             data-block-index={idx}
             data-block-type={block.type}
             data-line-start={block.startLine}
             data-line-end={block.endLine}
           >
-            {renderBlockContent(block, idx, ranges, mermaidHeaderExtra)}
-            {canAnnotate && block.type !== 'mermaid' && onAnnotateBlock && (
-              <button
-                type="button"
-                className="code-archdoc-review-block-btn"
-                onClick={() => onAnnotateBlock(buildBlockAnchor(block, idx))}
-                title="为此段落/图表添加审阅批注"
-              >
-                <MessageSquarePlus size={12} />
-                <span>+ 批注</span>
-              </button>
+            <div className="code-archdoc-md-block-content">
+              {renderBlockContent(block, idx, ranges, mermaidHeaderExtra)}
+            </div>
+            {showBlockActions && (
+              <div className="code-archdoc-md-block-actions">
+                {hasBlockHl && (
+                  <button
+                    type="button"
+                    className={`code-archdoc-review-block-count ${
+                      hasActiveBlockHl ? 'code-archdoc-review-block-count--active' : ''
+                    }`}
+                    onClick={() => onSelectComment?.(blockComments[0])}
+                    title={
+                      blockComments.length === 1
+                        ? `定位到批注 #${blockComments[0].comment_no}：${blockComments[0].content}`
+                        : `该块已有 ${blockComments.length} 条批注，点击定位`
+                    }
+                  >
+                    {blockComments.length === 1
+                      ? `#${blockComments[0].comment_no}`
+                      : `${blockComments.length} 条批注`}
+                  </button>
+                )}
+                {canAnnotate && onAnnotateBlock && (
+                  <button
+                    type="button"
+                    className="code-archdoc-review-block-btn"
+                    onClick={() => onAnnotateBlock(buildBlockAnchor(block, idx))}
+                    title="为此段落/表格添加审阅批注"
+                  >
+                    <MessageSquarePlus size={13} />
+                    <span>批注</span>
+                  </button>
+                )}
+              </div>
             )}
           </div>
         );

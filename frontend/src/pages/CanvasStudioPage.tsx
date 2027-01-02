@@ -577,6 +577,15 @@ export const CanvasStudioPage: React.FC<CanvasStudioPageProps> = ({
     setDrawerOpen(true);
   };
 
+  const handleAnnotateSection = (slotId: string) => {
+    setReviewDraftContext({
+      scopeType: 'section',
+      slotId,
+      nonce: Date.now(),
+    });
+    handleOpenChatForReview(slotId, { subTab: 'basket' });
+  };
+
   const handleAnnotateBlock = (slotId: string, anchor: ReviewCommentAnchor) => {
     setReviewDraftContext({
       scopeType: 'inline',
@@ -586,6 +595,8 @@ export const CanvasStudioPage: React.FC<CanvasStudioPageProps> = ({
     });
     handleOpenChatForReview(slotId, { subTab: 'basket' });
   };
+
+  const isReviewMode = drawerOpen && drawerTab === 'chat' && chatSubTab === 'basket';
 
   const handleSelectReviewComment = (comment: ReviewCommentVO) => {
     setActiveCommentId(comment.id);
@@ -800,6 +811,7 @@ export const CanvasStudioPage: React.FC<CanvasStudioPageProps> = ({
                   baseRevisionNo={doc.current_revision_no}
                   canWrite={doc.can_write}
                   regenerating={regeneratingSlotId === section.slot_id}
+                  reviewMode={isReviewMode}
                   reviewComments={commentsBySlot.get(section.slot_id) ?? []}
                   activeCommentId={activeCommentId}
                   onSaveSection={handleSaveSection}
@@ -814,6 +826,7 @@ export const CanvasStudioPage: React.FC<CanvasStudioPageProps> = ({
                     handleOpenChatForReview(slotId, { subTab: 'chat', mode: 'revise' })
                   }
                   onRegenerateSection={(sec) => void handleRegenerateSection(sec)}
+                  onAnnotateSection={handleAnnotateSection}
                   onAnnotateBlock={handleAnnotateBlock}
                   onSelectReviewComment={handleSelectReviewComment}
                   onSelectionAction={handleSelectionAction}
