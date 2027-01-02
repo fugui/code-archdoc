@@ -322,3 +322,29 @@ flowchart LR
    - **源码证据零污染与兄弟章节延续**：`SectionEvidence.EvidencesJSON` 100% 保持纯源码/`module_doc` 锚点语义，`source_preview_service.go`、`pkg/publisher/renderer.go`、`pkg/drift/code_drift.go` 与 `drift_service.go` 零受影响；非重跑或未编辑章节像 `priorEvMap` 继承 `EvidencesJSON` 一样同步延续 `RefCitationsJSON`。
 3. **`DeclaredTerms` 降级而不静默豁免**：
    - `RunSymbolGate` 若反引号驼峰词未命中 `CodeIR` 但命中 `VerifyInput.ActiveRefDocs` 聚合的 `DeclaredTerms`，**不静默忽略**，而是固定记录为 `UnverifiedRef{RefKind: "external_term", Severity: "warning"}`（即使 `StrictSymbolCheck == true` 仍固定降级为 `warning` 不阻断审批）；普通 `arch_design` 正文或表格中遗留的过时源码类名（如 `LegacyOrderMgr`）仍由 Gate 1 原强度精准拦截。
+
+---
+
+## 9. 前置交互对齐、三段式单 Session 接力与 `feature-design` 双阶段核验（[`ADR-16`](../05-adr/16-pre-generation-interactive-alignment.md) / `M20`）
+
+### 9.1 `AgentRunner` 会话管理补强与 Bootstrap 双层拆分
+1. **防腐层原语扩展**：在 `pkg/agent.AgentRunner` 与 `pkg/agent/opencode.ManagedServer` 增补 `ProbeSession(ctx, sessionID, expectedWorkDir)`（调用 `GET /api/session/{id}` 兼容裸 JSON 与 `{"data": ...}` 包装响应，核验会话存活且 `location.directory == filepath.Clean(expectedWorkDir)`，任一异常安全回退无感重建）与 `DeleteSession(ctx, sessionID)`（供主动取消与 `ResourceReaper` 空闲回收调用）。
+2. **三段式单 Session 接力（`PreGenSession → GenTask → ChatSession`）**：
+   - `PreGenSession` 的 `/analyze` 与 `/synthesize` 轮次直接复用 `AgentRunner.SendChatTurn`（保持 `opencode.json` 禁用原生 `question` 工具不挂起占槽）；
+   - `GenTask` 通过 `DocGenRequest.WarmSessionID`/`WarmInstanceGen`/`SkipWorkspaceBootstrap`/`IntentKind`/`GenerationBriefContext` 接入温会话，严格执行 **6 项强校验**（`instance_gen`、`commit_sha`、`ref_docs_digest`、操作者及写权、`WorkDir` 路径、`ProbeSession` + `SwitchModel`）；
+   - `buildSlotBatchPrompt` 拆分为 **环境导览层**（`RepoMapSummary` + `RefDocsContext`，温会话跳过）与 **正式写作契约层**（`generation_prompt.md`、`FrozenBlueprint`/`UserBrief`、`ModuleDigestsContext`、`ReviewGuidance`、`IntentKind` 规则，首槽位强制注入）；
+   - `GenTask` 持久化 `InstanceGen`，`ChatService` 首次新建 `ChatSession` 时自动从关联 `GenTask`（同操作者且 `AgentSessionID != ""`）回填温会话种子，无缝衔接第三段精修。
+3. **128-bit Nonce 数据栅栏与抗围栏 JSON 解析**：
+   - 所有用户输入（`user_brief`、自定义回答、微调蓝图）入库与入模前强制经 `verifier.ScanChannelText` Gate 4 扫雷（命中返 `422 PREGEN_SECRET_BLOCKED`），入模时包裹于 `<untrusted_user_input nonce="{16B_hex}">...</untrusted_user_input nonce="{16B_hex}">`；
+   - `pkg/agent/` 提供纯 Go 平衡 JSON 对象提取器与结构校验器，首轮解析失败支持同会话单次格式自愈重试。
+
+### 9.2 并发防重入、零挂起占槽与 `ResourceReaper` 三项清理
+- 状态跃迁统一经 `TransitionPreGenStatus(ctx, id, expectedStatuses, nextStatus, updates)` 条件乐观锁防重入（冲突返 `409 PREGEN_BUSY_CONFLICT`）；
+- 仅 `analyzing` / `synthesizing` 推理期间瞬时持有 `acquireOpenCodeSlot` 与 `ActiveLeaseManager` 租约，`draft` / `awaiting_answers` / `blueprint_ready` / `failed` 人工等待态严禁占槽占锁；
+- `PreGenService` 维护 `activeTurns` 取消表并接入优雅停机；SSE 断连/中断立即 `Interrupt` 并无损回退（`Round 1` 回 `draft`；`Round 2` 或 `synthesizing` 回 `awaiting_answers` 保留 `Round 1` 成果）；
+- `ResourceReaper` 定期执行三项兜底：① 超时僵尸 `analyzing`/`synthesizing` 回退；② 非运行态超过 2 小时的 `agent_session_id` 调用 `DeleteSession` 释放内存（保留 DB 记录）；③ 仅对未确认草稿（`draft`/`awaiting_answers`/`blueprint_ready`/`failed`）超过 7 天标记 `expired`，**严禁过期 `confirmed` 永久血缘档案**。
+
+### 9.3 Verifier「真实代码优先转正 + 双阶段 `proposed_design` 豁免」
+- `VerifyInput` 增补 `IntentKind` 与 `ProposedItems []ProposedItemSpec`，`pkg/verifier` 新增第 5 级证据 `EvidenceLevelProposedDesign = "proposed_design"`；
+- `intent_kind == "feature_design"` 下：越权跨模块/`path_escape` 仍硬阻断；对拟新增目标遵循 **先核真、后豁免**——若当前快照已真实存在对应文件/符号则自动转正为 `exact_contract`/`text_match`/`file_exists`；若尚不存在，Step 1 `scope=="proposed"` 或命中 `ProposedItems` 归为 `proposed_design`（豁免 `strict_symbol_check`），Step 2 正文反引号路径命中 `ProposedItems`/本章拟新增路径集或紧邻 `24` 字符内带 `[拟新增]`/`[PROPOSED]` 标记则同步归为 `proposed_design` 并豁免 `file_not_found`；
+- `RevisionService.verifyAndAppend` 自动继承修订固化的 `(PreGenSessionID, IntentKind, ProposedItemsJSON)`，保障手工直编、Chat 采纳与单槽位重试门禁完全一致。

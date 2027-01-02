@@ -1626,3 +1626,29 @@ data: {"message_id":88,"prompt_tokens":3200,"cached_prompt_tokens":1900,"complet
 3. **`GET /api/drifts`**：
    - Code Drift 槽位明细支持无 AST 原因枚举（`file_removed`、`file_modified`、`snippet_modified`、`snippet_removed`、`relocation_ambiguous`、`proto_contract_changed`、`external_contract_modified`、`external_contract_removed`、`module_digest_changed`、`module_scope_changed`）；
    - Spec Drift 槽位明细支持 v2 原因枚举（`slot_added`、`slot_removed`、`slot_modified`、`min_chars_reverify`、`prompt_changed`）。
+
+---
+
+## 13. ADR-16 前置交互对齐与引导式设计起草契约（`M20`）
+
+### 13.1 既有生成接口兼容扩展
+1. **`POST /api/tasks/generate`**（`ScopeWrite`）：增量接收可选 `user_brief`（`{ goal, constraints?, non_goals?, focus_hints? }`）与 `intent_kind`（`reverse_focus` | `feature_design`，默认 `reverse_focus`；多选模板传 `feature_design` 返 `400 INVALID_TASK_PARAM`）；入库前强制过 Gate 4（命中凭据返 `422 PREGEN_SECRET_BLOCKED`）。
+2. **`POST /api/tasks/generate-batch`**（`ScopeWrite`）：增量接收可选 `user_brief`（批量模式下固定 `intent_kind = "reverse_focus"`），入库前强制过 Gate 4。
+3. **`GET /api/doc-types` / `GET /api/doc-types/:slug` / `POST|PUT /api/admin/doc-types`**: 响应与入参增量暴露 `default_intent_kind`、`default_interaction_mode`、`exclude_from_baseline_coverage`。
+
+### 13.2 前置对齐会话路由组 `/api/pregen-sessions`（8 端点）
+
+| 方法与路径 | 传输 | 权限 | 说明与幂等/并发契约 |
+| :--- | :---: | :---: | :--- |
+| `GET /api/pregen-sessions/active` | JSON | `JWT` + 作用域读 | 查询本人最近 1 条未确认草稿（参数：`repo_id`, `subdirectory`, `ref_name`, 可选 `doc_type_slug`）；返回 `session`（含 `doc_type_display_name` 与实时 `context_drift`）或 `null` |
+| `POST /api/pregen-sessions` | JSON (`201`) | `ScopeWrite` | 创建草稿；校验单 `DocType` 启用、`focus_hints` 安全与 Gate 4；归档同用户同四元组旧 `draft`；单用户活跃草稿超 `20` 条自动淘汰最旧 `draft` |
+| `GET /api/pregen-sessions/:id` | JSON | 双态权限 | 未确认态仅 `created_by` 或 `archdoc_admin`；`confirmed` 态对具备目标 `(repo_id, subdirectory)` 读权限的用户只读开放 |
+| `PATCH /api/pregen-sessions/:id` | JSON | 创建者/管理员 + `ScopeWrite` | 防抖暂存 `user_brief` / 草稿回答 / 蓝图微调；仅非运行未确认态允许；强制 Gate 4；**免写 `commonAudit`** |
+| `POST /api/pregen-sessions/:id/analyze` | **SSE** | 创建者/管理员 + `ScopeWrite` | 首轮探索或增量追问（超 `max_rounds` 返 `400 PREGEN_MAX_ROUNDS_EXCEEDED`）；条件乐观锁入 `analyzing`（冲突 `409 PREGEN_BUSY_CONFLICT`）；写 `commonAudit` + `LLMUsageLog(pregen_analyze)` |
+| `POST /api/pregen-sessions/:id/synthesize` | **SSE** | 创建者/管理员 + `ScopeWrite` | 提交作答数组汇总可编辑《写作蓝图》；条件乐观锁入 `synthesizing`；未答项自动写入 `assumptions[]`；写 `commonAudit` + `LLMUsageLog(pregen_synthesize)` |
+| `POST /api/pregen-sessions/:id/confirm` | JSON (`202`) | 创建者/管理员 + `ScopeWrite` | 原子保存微调蓝图并创建 `GenTask`；已 `confirmed` 且存在 `generated_task_id` 强幂等返回既有任务；队列满返 `429 QUEUE_FULL` 且保持 `blueprint_ready`；写 `commonAudit` |
+| `POST /api/pregen-sessions/:id/cancel` | JSON | 创建者/管理员 | 取消并中断活跃推理、异步 `DeleteSession`；已 `confirmed` 返 `409`；写 `commonAudit` |
+
+### 13.3 SSE 帧协议与业务错误码
+- **SSE 事件帧**：`stage`、`tool_call`（仅脱敏轨迹，严禁推送未闭合 JSON `delta`）、`result`（经全文 Gate 4 复扫并落库的 `PreGenSessionVO`）、`done`、`error`；
+- **标准错误码**：`400 PREGEN_MAX_ROUNDS_EXCEEDED`、`400 INVALID_PREGEN_PARAM`、`409 PREGEN_BUSY_CONFLICT`、`422 PREGEN_SECRET_BLOCKED`、`429 QUEUE_FULL`、`503 ENGINE_UNAVAILABLE`。

@@ -1816,3 +1816,33 @@ export interface TaskEventStreamItem {
   timestamp: string;
 }
 ```
+
+---
+
+## 16. ADR-16 前置交互对齐数据契约、仓储接口与 TS 类型（`M20`）
+
+### 16.1 新增仓储接口契约（`models/repository.go` & `models/pregen.go`）
+```go
+type PreGenSessionRepository interface {
+	Create(ctx context.Context, s *PreGenSession) error
+	GetByID(ctx context.Context, id uint) (*PreGenSession, error)
+	FindLatestActiveByScope(ctx context.Context, userID, repoID uint, subdir, refName, docTypeSlug string) (*PreGenSession, error)
+	ArchiveStaleDraftsInScope(ctx context.Context, userID, repoID uint, subdir, refName, docTypeSlug string, excludeID uint) error
+	TrimExcessActiveDrafts(ctx context.Context, userID uint, maxActive int) error
+	UpdateDraftFields(ctx context.Context, id uint, expectedStatuses []string, updates map[string]any) (bool, error)
+	TransitionPreGenStatus(ctx context.Context, id uint, expectedStatuses []string, nextStatus string, updates map[string]any) (bool, error)
+	ListStuckRunning(ctx context.Context, before time.Time) ([]PreGenSession, error)
+	ListIdleWithAgentSession(ctx context.Context, before time.Time) ([]PreGenSession, error)
+	ClearAgentSessionID(ctx context.Context, id uint) error
+	ExpireInactiveDrafts(ctx context.Context, before time.Time) (int64, error)
+}
+```
+
+### 16.2 核心 JSONB 与 Go/TS DTO 契约
+- **`UserBrief`**: `{ goal: string (10~2000字), constraints?: string (<=1000字), non_goals?: string (<=1000字), focus_hints?: string[] (<=10条相对路径/Glob) }`
+- **`PreGenFindings`**: `{ code_findings: [{ summary, file_path, line_start?, line_end? }], ref_doc_constraints: [{ ref_doc_id, version, constraint }], impact_risks: [{ summary, evidence }] }`
+- **`PreGenRound`**: `{ round: number, questions: PreGenQuestion[], answers?: PreGenAnswer[] }`（每轮 3~6 题，每题 2~5 选项，`priority`: `core_decision` | `boundary` | `detail`）
+- **`FrozenBlueprint`**（上限 `32 KB`）: `{ goal, constraints?, non_goals?, decisions: [{ question_id, question_title, chosen, evidence?, is_default_assumption }], assumptions: [{ item, reason }], slot_outline: [{ slot_id, focus_points, extra_instruction? }], proposed_items: [{ file_path, symbol_kind, fq_symbol, note? }] }`
+- **`EvidenceLevel`** 扩展第 5 级：`'exact_contract' | 'text_match' | 'file_exists' | 'proposed_design' | 'unverified'`
+- **`DocTypeSummaryVO` / `DocTypeMetaV2`** 增量：`default_intent_kind?: 'reverse_focus' | 'feature_design'`、`default_interaction_mode?: 'direct' | 'guided'`、`exclude_from_baseline_coverage?: boolean`
+- **`DocumentRevisionVO`** 增量：`pregen_session_id?: number | null`、`intent_kind?: 'reverse_focus' | 'feature_design'`、`proposed_items?: ProposedItemSpec[]`

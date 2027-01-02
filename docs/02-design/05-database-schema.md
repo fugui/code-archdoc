@@ -643,3 +643,16 @@ func (ReferenceDocBinding) TableName() string { return config.TablePrefix + "ref
 
 - 所有涉及数据库读写的 Go 单元测试与接口集成测试，必须通过 `code-common/backend/testdb.SetupIsolatedDB(t)` 动态创建独立临时测试库，并在 `t.Cleanup` 中自动销毁。
 - 测试辅助函数 `models.SetupTestDB(t, db)` 在隔离测试库中按顺序完成：① 建出共享只读测试表（`departments`、`users`、`repositories`、`architecture_elements`、`audit_logs`）；② 执行全量 `archdoc_*` 自有表 `AutoMigrate`；③ 验证 `DocType` 幂等 Seed、`LLMConfig` 脱敏与默认切换、`Document` 乐观锁及联合唯一索引，确保全程 **零外部环境依赖、100% 可重复执行**。
+
+---
+
+## 5. ADR-16 增量数据模型（第 24 张自有表与全链路血缘列，`M20`）
+
+1. **新增第 24 张自有表 `archdoc_pregen_sessions`**（`models/pregen.go`，同步更新 `AllOwnModels()` 与 `models/models_test.go` 表计数断言至 `24`）：
+   - 复合作用域索引 `idx_archdoc_pregen_scope (repo_id, subdirectory, ref_name, doc_type_slug)` 与用户状态索引 `idx_archdoc_pregen_user_status (created_by, status)`；
+   - 核心列：`doc_key`（Phase 2 预留）、`arch_element_id`、`mode`（`generate`|`regenerate`）、`intent_kind`（`reverse_focus`|`feature_design`）、`status`、`round_count`、`max_rounds`、`commit_sha`、`work_dir_snapshot`（`json:"-"`）、`ref_docs_digest`、`exclude_ref_doc_ids_json`、`ref_doc_snapshots_json`、`model_override`、`instance_gen`、`agent_session_id`、`run_attempt_id`、`last_prompt_msg_id`、`user_brief_json`、`findings_json`、`rounds_json`、`frozen_blueprint_json`、`generated_task_id`、`last_error`、`created_by`、`last_activity_at`、`expires_at`；
+   - `confirmed` 态作为永久立项血缘档案禁止被 `ResourceReaper` 标为 `expired` 或物理删除。
+2. **存量自有表增量血缘与模板元数据列（零共享表 DDL）**：
+   - `archdoc_gen_tasks`（`models/task.go`）：新增 `instance_gen` (`int64`)、`pregen_session_id` (`*uint`, index)、`intent_kind` (`varchar(32)`, default `'reverse_focus'`)、`generation_brief_json` (`jsonb`, default `'{}'`)；
+   - `archdoc_document_revisions`（`models/document.go`）：新增 `pregen_session_id` (`*uint`, index)、`intent_kind` (`varchar(32)`, default `'reverse_focus'`)、`proposed_items_json` (`jsonb`, default `'[]'`)；
+   - `archdoc_doc_types`（`models/doctype.go`）：新增 `default_intent_kind` (`varchar(32)`, default `'reverse_focus'`)、`default_interaction_mode` (`varchar(16)`, default `'direct'`)、`exclude_from_baseline_coverage` (`bool`, default `false`)。

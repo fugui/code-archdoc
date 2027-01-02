@@ -373,3 +373,17 @@ testdata/golden/
 2. **参数化源码 `Blueprint Source DSL v2`**：
    - 以标准 Markdown 承载静态骨架与 `## 章节标题`，以 ```` ```slot <slot_id> ```` 围栏块内联声明 `ownership`、`required`、`min_chars`、`focus_globs`、`instruction`（支持多行 `|` 块）与 `acceptance_criteria`（支持 YAML 风格列表项 `- ...`）；
    - 严格校验未知键、越界值、非法 `focus_globs`（含 `/` 绝对路径或 `..`）与未闭合围栏，输出精确到 `line` 的 `BlueprintDiagnostic`，存在任何 `error` 时阻断视图切换与保存。
+
+---
+
+## 8. ADR-16 第 6 个内置模板 `feature-design`、发布防死链与 Drift 豁免（`M20`）
+
+1. **`Meta` 扩展与 `knownMetaKeys` 全栈穿透**：
+   - `pkg/doctype/schema.go` 在 `Meta` 与 `knownMetaKeys` 白名单增量 3 个向后兼容字段：`default_intent_kind`（`reverse_focus` | `feature_design`）、`default_interaction_mode`（`direct` | `guided`）、`exclude_from_baseline_coverage`（`bool`）；同步穿透至 `models.DocType`、`DocTypeService.syncBundle`、`DocTypeSummaryVO` 与前端 `docTypeUtils.ts`；
+   - 新增第 6 个内置 v2 模板 `feature-design`（`category: "方案设计"`、`short_name: "特性设计"`、`default_intent_kind: "feature_design"`、`default_interaction_mode: "guided"`、`exclude_from_baseline_coverage: true`、`require_mermaid: true`，5 个槽位：`background_and_goals` / `current_state_and_impact` / `design_and_contracts` / `risks_and_boundaries` / `verification_and_rollout`）；
+   - 凡 `exclude_from_baseline_coverage == true` 的模板不计入基线 5 类覆盖率分母且批量生成默认排除。
+2. **发布防 404 死链与 Frontmatter 1.0 `doc_kind` 映射**：
+   - `PublishService`（`pkg/publisher`）在渲染源码预览深链时**跳过 `EvidenceLevel == "proposed_design" || Scope == "proposed"`** 的锚点，保留反引号文本原样，杜绝指向未落地文件的 404 死链；
+   - Docs-as-Code 导出/发布 Frontmatter 1.0 时，`feature-design`（或 `intent_kind == "feature_design"`）映射为标准合法枚举 `doc_kind: "proposal"`。
+3. **无 AST 代码漂移双循环豁免**：
+   - `pkg/drift/code_drift.go` 在 `symbolCoveredFiles` 预扫描循环与主锚点比对循环两处统一跳过 `EvidenceLevel == "proposed_design" || Scope == "proposed"`，避免未落地契约误报 `file_removed`。

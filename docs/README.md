@@ -47,7 +47,8 @@ docs/
 │   ├── 17-m16-arch-reference-docs-and-context-injection.md # 【M16 作战卡】基于架构树层级的 Markdown 参考文档组织与双引擎上下文引用 (ADR-10)
 │   ├── 18-m17-ref-doc-refine-studio.md                     # 【M17 作战卡】架构参考文档精修工作台（一期轻量方案）(ADR-11)
 │   ├── 19-m18-scope-doc-repos-and-refdoc-git-sync.md       # 【M18 作战卡】多产品四级树作用域文档仓、双轨 Git 凭据与 RefDoc 提 MR 闭环 (ADR-12)
-│   └── 20-m19-agent-first-generation-and-ir-simplification.md # 【M19 作战卡】Agent-First 文档生成、单常驻 OpenCode 托管与 Code IR 精简 (ADR-15 Wave A/B/C)
+│   ├── 20-m19-agent-first-generation-and-ir-simplification.md # 【M19 作战卡】Agent-First 文档生成、单常驻 OpenCode 托管与 Code IR 精简 (ADR-15 Wave A/B/C)
+│   └── 21-m20-pre-generation-interactive-alignment.md      # 【M20 作战卡】文档生成前置交互对齐、三步引导共创与 feature-design 闭环 (ADR-16 Wave 1/2/3)
 ├── 05-adr/          # 架构决策记录 (ADR)：重大技术选型与权衡记录 (Architecture Decision Records)
 │   ├── 01-microfrontend-and-table-prefix-isolation.md # ADR-01：微前端集成、共享库表前缀隔离与 TDD 测试策略
 │   ├── 02-cpp-parser-and-code-ir-storage.md           # ADR-02：C/C++ tree-sitter 容错解析与 Code IR 压缩分片存储选型

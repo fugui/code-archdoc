@@ -435,3 +435,14 @@ func (s *RBACService) CheckArchScopeWritePermission(
 | 参考文档新建 / 更新正文与归档 | `create` / `update` | `P1` | `reference_doc` | 仅记录 `doc_id`, `title`, `doc_kind`, `owner_scope_key`, `current_version`, `content_sha256`, `status`, `redacted` 标记（**严禁将完整正文或脱敏前敏感片段写入审计表**） |
 | 参考文档消费绑定 / 配置调整 / 解绑 | `create` / `update` / `delete` | `P1` | `reference_binding` | 记录 `doc_id`, `binding_id`, `scope_key`, `is_home`, `inherit_to_children`, `doc_type_slugs` |
 | 管理员物理彻底清除参考文档 (`purge`) | `purge` | **`P0`** | `reference_doc` | 仅留存操作人、`doc_id`、标题、`owner_scope_key` 与 `content_sha256` 摘要（不留正文） |
+| 前置对齐会话创建 / 预分析 / 蓝图汇总 / 确认生成 / 取消（ADR-16） | `create` / `analyze` / `synthesize` / `confirm` / `cancel` | `P1` | `pregen_session` | 记录 `session_id`, `repo_id`, `subdirectory`, `ref_name`, `doc_type_slug`, `intent_kind`, `status`, `generated_task_id`；**`PATCH /api/pregen-sessions/:id` 高频防抖暂存免写 `commonAudit`**（但仍强制执行 Gate 4 凭据阻断与创建者/写权校验） |
+
+### 4.4 前置对齐会话双态权限与前端组件模块化拆分（`ADR-16` / `M20`）
+
+1. **双态权限切分**：
+   - `GET /api/pregen-sessions/active`：仅返回当前用户本人（`created_by == user.ID`）在目标作用域下最近 1 条未确认草稿（需目标作用域读权限）；
+   - `GET /api/pregen-sessions/:id`：未确认态（`draft`/`analyzing`/`awaiting_answers`/`synthesizing`/`blueprint_ready`/`failed`/`canceled`/`expired`）仅允许 `created_by` 本人或 `archdoc_admin` 访问；`confirmed` 态对具备该 `(repo_id, subdirectory)` 读权限的所有审阅人只读开放（支撑 Studio 立项决策溯源）；
+   - `POST` / `PATCH` / `/analyze` / `/synthesize` / `/confirm` / `/cancel`：仅允许 `created_by`（创建为当前登录用户）或 `archdoc_admin` 且满足 `CheckScopeWriteOrAbort`。
+2. **前端组件拆分与工作台联动**：
+   - 保持 `GenerateTaskModalProps` 对既有 4 个页面调用方 100% 向后兼容；向导与双模式外壳拆分为 `frontend/src/components/pregen/{ModeSwitchCards,PreGenStepBrief,PreGenStepQA,PreGenStepBlueprint}.tsx` 与纯函数模块 `frontend/src/utils/pregenUtils.ts`；
+   - `CanvasStudioPage` 增设 `frontend/src/components/studio/PreGenDecisionDrawer.tsx`（修订含 `pregen_session_id` 时展示顶部「立项与问答决策」按钮并滑出只读 `<Drawer>`）与右侧《拟新增契约清单》（`proposed_design`）独立聚合区块。
