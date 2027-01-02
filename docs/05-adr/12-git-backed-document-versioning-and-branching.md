@@ -3,7 +3,7 @@
 - **文档编号**：`12-git-backed-document-versioning-and-branching.md`
 - **日期**：2026-12-09（2026-12-20 依据北极星宗旨修订；2026-12-25 依据评审拍板定稿）
 - **状态**：已采纳 (Accepted — Phase 1 / M18 SDD 已冻结并实施；详见 [`19-m18-scope-doc-repos-and-refdoc-git-sync.md`](../04-tasks/19-m18-scope-doc-repos-and-refdoc-git-sync.md))
-- **关联议题**：[`00-north-star-vision.md`](../01-features/00-north-star-vision.md)；[`02-docs-as-code-repo-spec.md`](../01-features/02-docs-as-code-repo-spec.md)；[`06-v2-git-first-evolution-blueprint.md`](../02-design/06-v2-git-first-evolution-blueprint.md)；[`01-feature-matrix.md`](../01-features/01-feature-matrix.md)（`KA-02`, `KA-05`, `KA-07`, `F-11`, `F-12`, `F-17`, `F-20`, `F-34`, `F-37`, `Non-Goal 3`, `Non-Goal 4`, `Non-Goal 8`）；[`ADR-01`](./01-microfrontend-and-table-prefix-isolation.md)；[`ADR-03`](./03-evidence-anchor-and-publish-mount.md)；[`ADR-04`](./04-module-scope-discovery-and-hierarchical-docs.md)；[`ADR-07`](./07-single-repo-branch-switch.md)；[`ADR-10`](./10-arch-reference-docs-and-context-injection.md)；[`ADR-11`](./11-ref-doc-refine-studio.md)
+- **关联议题**：[`00-north-star-vision.md`](../01-features/00-north-star-vision.md)；[`02-docs-as-code-repo-spec.md`](../01-features/02-docs-as-code-repo-spec.md)；[`06-v2-git-first-evolution-blueprint.md`](../02-design/06-v2-git-first-evolution-blueprint.md)；[`01-feature-matrix.md`](../01-features/01-feature-matrix.md)（`KA-02`, `KA-05`, `KA-07`, `F-11`, `F-12`, `F-17`, `F-20`, `F-34`, `F-37`, `Non-Goal 3`, `Non-Goal 4`, `Non-Goal 8`）；[`ADR-01`](./01-microfrontend-and-table-prefix-isolation.md)；[`ADR-03`](./03-evidence-anchor-and-publish-mount.md)；[`ADR-04`](./04-module-scope-discovery-and-hierarchical-docs.md)；[`ADR-07`](./07-single-repo-branch-switch.md)；[`ADR-10`](./10-arch-reference-docs-and-context-injection.md)；[`ADR-11`](./11-ref-doc-refine-studio.md)；[`ADR-17`](./17-repo-doc-git-delivery-and-mr-workflow.md)
 
 ---
 
@@ -268,10 +268,13 @@ Phase 1 / M18 (已冻结并实施 — 本次交付)
   ├── 落地 Git 文档仓单向拉取同步（含凭据硬门禁跳过与可选 ADR-13 自动增量索引）
   └── 落地 RefDoc Studio 精修后一键提 MR（POST /api/ref-docs/:id/submit-mr，幂等机器人分支防刷屏）
 
-Phase 2 (后续规划 — 模块文档业务仓回推与防漂移闭环)
-  ├── 引入 archdoc_publish_outbox 异步队列与 BusinessRepoMRSink
-  ├── 接入 pkg/publisher/renderer.go（business_repo 相对源码路径 + Graduate to Git）
-  └── 落地 pkg/drift/ 三层自触发漂移防护（受管目录提交过滤 + 双 SHA 分离）
+Phase 2 (专项架构设计已由 ADR-17 承接 — 待评审后进入 M21 实施)
+  ├── 详见：docs/05-adr/17-repo-doc-git-delivery-and-mr-workflow.md
+  ├── 两段式发布解耦（定稿发布门户 != 提 MR 入代码仓）+ 正交双状态机 + 三种托管模式
+  ├── 仓库级聚合交付抽屉（Staging 勾选 / Pre-flight 预览 Diff / 外部手改冲突告警 / 幂等 MR）
+  ├── Canvas Studio 轻量状态胶囊、四级架构树统一徽章与漂移雷达修复回流闭环
+  ├── 接入 pkg/publisher/renderer.go（business_repo 相对源码路径 + Graduate to Git + proposed_design）
+  └── 落地 pkg/drift/ 三层自触发漂移防护（受管目录提交过滤 + 双 SHA 分离 + MR 状态收敛）
 
 Phase 3 (后续规划 — 放开单仓多分支基线 F-20)
   ├── 新增 archdoc_repo_tracked_branches（默认单仓上限 3~5 条分支）
