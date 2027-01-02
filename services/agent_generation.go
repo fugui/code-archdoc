@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -84,6 +85,50 @@ func (o *GenerationOrchestrator) buildAgentModelRef(dbCtx context.Context, model
 		OpenCodeModel: strings.TrimSpace(cfg.OpenCodeModel),
 		Label:         truncateRunes("[opencode] "+label, 128),
 	}, nil
+}
+
+func (o *GenerationOrchestrator) resolvePreGenWarmHandoff(
+	dbCtx context.Context,
+	task *models.GenTask,
+	commitSHA string,
+	refSnaps []models.TaskReferenceDocSnapshot,
+	viewDir string,
+	operatorID uint,
+) (warmSessionID string, warmInstanceGen int64, skipEnvTour bool) {
+	if task == nil || task.PreGenSessionID == nil || *task.PreGenSessionID == 0 || o.preGenRepo == nil || o.agentRunner == nil {
+		return "", 0, false
+	}
+	pg, err := o.preGenRepo.GetByID(dbCtx, *task.PreGenSessionID)
+	if err != nil || pg == nil {
+		return "", 0, false
+	}
+	sid := strings.TrimSpace(pg.AgentSessionID)
+	if sid == "" || pg.InstanceGen <= 0 {
+		return "", 0, false
+	}
+	// ADR-16 D-2 6 项强校验（前 5 项在服务层校验，第 6 项 ProbeSession+SwitchModel 在 ServeClient.RunDocument 中校验并自动回退）：
+	// 1. instance_gen 一致
+	hc := o.agentRunner.HealthCheck(dbCtx)
+	if !hc.Available || (hc.InstanceGen > 0 && pg.InstanceGen != hc.InstanceGen) {
+		return "", 0, false
+	}
+	// 2. commit_sha 一致
+	if strings.TrimSpace(pg.CommitSHA) == "" || strings.TrimSpace(pg.CommitSHA) != strings.TrimSpace(commitSHA) {
+		return "", 0, false
+	}
+	// 3. ref_docs_digest 一致
+	if strings.TrimSpace(pg.RefDocsDigest) != ComputeRefDocsDigest(refSnaps) {
+		return "", 0, false
+	}
+	// 4. 操作者一致（当前写权已在提交阶段通过 ScopeWrite 核验）
+	if pg.CreatedBy != operatorID {
+		return "", 0, false
+	}
+	// 5. 导出只读 WorkDir 路径一致
+	if strings.TrimSpace(pg.WorkDirSnapshot) == "" || filepath.Clean(pg.WorkDirSnapshot) != filepath.Clean(viewDir) {
+		return "", 0, false
+	}
+	return sid, pg.InstanceGen, true
 }
 
 func (o *GenerationOrchestrator) formatTaskBriefContext(task *models.GenTask) string {
@@ -463,15 +508,24 @@ func (o *GenerationOrchestrator) executeGenerateTaskWithAgentRunner(
 		started := time.Now()
 		var lastSessionID string
 		var lastPromptMsgID string
+		var lastInstanceGen int64
 
 		onEvent := func(ev agent.AgentEvent) {
+			updates := map[string]any{}
 			if ev.SessionID != "" && ev.SessionID != lastSessionID {
 				lastSessionID = ev.SessionID
-				_ = o.taskRepo.UpdateTaskFields(dbCtx, taskID, map[string]any{"agent_session_id": ev.SessionID})
+				updates["agent_session_id"] = ev.SessionID
+			}
+			if ev.InstanceGen > 0 && ev.InstanceGen != lastInstanceGen {
+				lastInstanceGen = ev.InstanceGen
+				updates["instance_gen"] = ev.InstanceGen
 			}
 			if ev.PromptMsgID != "" && ev.PromptMsgID != lastPromptMsgID {
 				lastPromptMsgID = ev.PromptMsgID
-				_ = o.taskRepo.UpdateTaskFields(dbCtx, taskID, map[string]any{"prompt_msg_id": ev.PromptMsgID})
+				updates["prompt_msg_id"] = ev.PromptMsgID
+			}
+			if len(updates) > 0 {
+				_ = o.taskRepo.UpdateTaskFields(dbCtx, taskID, updates)
 			}
 			o.EventHub().PublishFromAgentEvent(taskID, int(completedCount.Load()), totalActive, ev)
 		}
@@ -509,6 +563,7 @@ func (o *GenerationOrchestrator) executeGenerateTaskWithAgentRunner(
 				Summary:    fmt.Sprintf("工作区与参考文档目录就绪，开始生成 %d 个章节槽位", len(promptSlots)),
 				Timestamp:  time.Now(),
 			})
+			warmSID, warmGen, skipEnv := o.resolvePreGenWarmHandoff(dbCtx, task, commitSHA, refSnaps, viewDir, operatorID)
 			docRes, runErr = o.agentRunner.RunDocument(ctx, agent.DocGenRequest{
 				RunAttemptID:           runAttemptID,
 				BaseRevisionNo:         baseRevNo,
@@ -524,6 +579,9 @@ func (o *GenerationOrchestrator) executeGenerateTaskWithAgentRunner(
 				ReviewGuidance:         flattenReviewGuidance(plan.reviewGuidance),
 				IntentKind:             models.NormalizeIntentKind(task.IntentKind),
 				GenerationBriefContext: o.formatTaskBriefContext(task),
+				WarmSessionID:          warmSID,
+				WarmInstanceGen:        warmGen,
+				SkipWorkspaceBootstrap: skipEnv,
 				Slots:                  promptSlots,
 				BatchSize:              1,
 				TaskTimeout:            taskTimeout,
@@ -558,10 +616,14 @@ func (o *GenerationOrchestrator) executeGenerateTaskWithAgentRunner(
 		if docRes != nil {
 			usageSum = docRes.Usage
 			if docRes.SessionID != "" {
-				_ = o.taskRepo.UpdateTaskFields(dbCtx, taskID, map[string]any{
+				updates := map[string]any{
 					"agent_session_id": docRes.SessionID,
 					"prompt_msg_id":    docRes.PromptMsgID,
-				})
+				}
+				if docRes.InstanceGen > 0 {
+					updates["instance_gen"] = docRes.InstanceGen
+				}
+				_ = o.taskRepo.UpdateTaskFields(dbCtx, taskID, updates)
 			}
 		}
 		o.recordAgentUsageObservational(

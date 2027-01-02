@@ -76,6 +76,156 @@ export interface UserBriefPayload {
   non_goals?: string;
   focus_hints?: string[];
 }
+
+export type PreGenStatus =
+  | 'draft'
+  | 'analyzing'
+  | 'awaiting_answers'
+  | 'synthesizing'
+  | 'blueprint_ready'
+  | 'confirmed'
+  | 'failed'
+  | 'canceled'
+  | 'expired';
+
+export type PreGenQuestionPriority = 'core_decision' | 'boundary' | 'detail';
+
+export interface PreGenCodeFinding {
+  summary: string;
+  file_path: string;
+  line_start?: number;
+  line_end?: number;
+}
+
+export interface PreGenRefConstraint {
+  ref_doc_id?: number;
+  version?: number;
+  constraint: string;
+}
+
+export interface PreGenImpactRisk {
+  summary: string;
+  evidence?: string;
+}
+
+export interface PreGenFindings {
+  code_findings: PreGenCodeFinding[];
+  ref_doc_constraints: PreGenRefConstraint[];
+  impact_risks: PreGenImpactRisk[];
+}
+
+export interface PreGenOption {
+  id: string;
+  label: string;
+  reason?: string;
+  recommended: boolean;
+}
+
+export interface PreGenQuestion {
+  id: string;
+  priority: PreGenQuestionPriority;
+  title: string;
+  prompt: string;
+  evidence?: string;
+  allow_multiple: boolean;
+  options: PreGenOption[];
+}
+
+export interface PreGenAnswer {
+  question_id: string;
+  selected_option_ids?: string[];
+  custom_text?: string;
+  skipped?: boolean;
+}
+
+export interface PreGenRound {
+  round: number;
+  questions: PreGenQuestion[];
+  answers?: PreGenAnswer[];
+}
+
+export interface FrozenDecision {
+  question_id?: string;
+  question_title: string;
+  chosen: string;
+  evidence?: string;
+  is_default_assumption: boolean;
+}
+
+export interface FrozenAssumption {
+  item: string;
+  reason?: string;
+}
+
+export interface SlotOutlineItem {
+  slot_id: string;
+  focus_points: string[];
+  extra_instruction?: string;
+}
+
+export interface ProposedItemSpec {
+  file_path: string;
+  symbol_kind?: string;
+  fq_symbol?: string;
+  note?: string;
+}
+
+export interface FrozenBlueprint {
+  goal: string;
+  constraints?: string;
+  non_goals?: string;
+  decisions: FrozenDecision[];
+  assumptions: FrozenAssumption[];
+  slot_outline: SlotOutlineItem[];
+  proposed_items?: ProposedItemSpec[];
+}
+
+export interface PreGenSessionVO {
+  id: number;
+  repo_id: number;
+  subdirectory: string;
+  ref_name: string;
+  doc_type_slug: string;
+  doc_type_display_name: string;
+  doc_key?: string;
+  arch_element_id?: number | null;
+  mode: 'generate' | 'regenerate';
+  intent_kind: IntentKind;
+  status: PreGenStatus;
+  round_count: number;
+  max_rounds: number;
+  commit_sha?: string;
+  ref_docs_digest?: string;
+  exclude_ref_doc_ids: number[];
+  ref_doc_snapshots?: TaskReferenceDocSnapshotVO[];
+  model_override?: string;
+  instance_gen?: number;
+  agent_session_id?: string;
+  user_brief: UserBriefPayload;
+  findings: PreGenFindings;
+  rounds: PreGenRound[];
+  frozen_blueprint?: FrozenBlueprint | null;
+  generated_task_id?: number | null;
+  last_error?: string;
+  context_drift: boolean;
+  locked_slot_ids?: string[];
+  created_by: number;
+  last_activity_at: string;
+  expires_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PreGenConfirmVO {
+  session: PreGenSessionVO;
+  task: GenTaskDetailVO;
+}
+
+export interface PreGenToolTraceItem {
+  round: number;
+  tool_name: string;
+  summary: string;
+}
 export type TaskPriority = 'interactive' | 'batch';
 export type TaskStatus =
   | 'pending'

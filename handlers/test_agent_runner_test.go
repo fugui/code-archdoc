@@ -18,9 +18,12 @@ type stubHandlerAgentRunner struct {
 	runDocFn    func(ctx context.Context, req agent.DocGenRequest, onEvent agent.EventHandler) (*agent.DocGenResult, error)
 	continueFn  func(ctx context.Context, req agent.ContinueRequest, onEvent agent.EventHandler) (*agent.DocGenResult, error)
 	chatTurnFn  func(ctx context.Context, req agent.ChatTurnRequest, onEvent agent.EventHandler) (*agent.ChatTurnResult, error)
+	probeFn     func(ctx context.Context, sessionID, expectedWorkDir string) error
+	deleteFn    func(ctx context.Context, sessionID string) error
 	runDocCalls int
 	chatCalls   int
 	interrupted []string
+	deleted     []string
 }
 
 func newDefaultStubAgentRunner() *stubHandlerAgentRunner {
@@ -137,6 +140,27 @@ func (s *stubHandlerAgentRunner) Interrupt(_ context.Context, sessionID string) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.interrupted = append(s.interrupted, sessionID)
+	return nil
+}
+
+func (s *stubHandlerAgentRunner) ProbeSession(ctx context.Context, sessionID, expectedWorkDir string) error {
+	s.mu.Lock()
+	fn := s.probeFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, sessionID, expectedWorkDir)
+	}
+	return nil
+}
+
+func (s *stubHandlerAgentRunner) DeleteSession(ctx context.Context, sessionID string) error {
+	s.mu.Lock()
+	s.deleted = append(s.deleted, sessionID)
+	fn := s.deleteFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, sessionID)
+	}
 	return nil
 }
 

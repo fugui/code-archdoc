@@ -3,9 +3,11 @@ import type {
   ChatIntentMode,
   ChatScopeType,
   DriftFilterType,
+  FrozenBlueprint,
   IntentKind,
   ModuleDigestSourceConfig,
   ModuleDiscoveryStrategy,
+  PreGenAnswer,
   RefDocRefineMode,
   RefDocRefinePresetAction,
   RefDocRefineScopeType,
@@ -109,6 +111,57 @@ export interface BatchGenerateTaskPayload {
   model?: string;
   exclude_ref_doc_ids?: number[];
   user_brief?: UserBriefPayload;
+}
+
+export interface ActivePreGenQuery {
+  repo_id: number;
+  subdirectory?: string;
+  ref_name?: string;
+  doc_type_slug?: string;
+}
+
+export interface CreatePreGenSessionPayload {
+  repo_id: number;
+  subdirectory: string;
+  ref_name?: string;
+  doc_type_slug: string;
+  doc_key?: string;
+  arch_element_id?: number;
+  mode?: 'generate' | 'regenerate';
+  intent_kind?: IntentKind;
+  model?: string;
+  exclude_ref_doc_ids?: number[];
+  user_brief?: UserBriefPayload;
+}
+
+export interface UpdatePreGenDraftPayload {
+  mode?: 'generate' | 'regenerate';
+  intent_kind?: IntentKind;
+  model?: string;
+  exclude_ref_doc_ids?: number[];
+  user_brief?: UserBriefPayload;
+  draft_answers?: PreGenAnswer[];
+  frozen_blueprint?: FrozenBlueprint;
+}
+
+export interface AnalyzePreGenPayload {
+  user_brief?: UserBriefPayload;
+  intent_kind?: IntentKind;
+  mode?: 'generate' | 'regenerate';
+  model?: string;
+  exclude_ref_doc_ids?: number[];
+  prior_answers?: PreGenAnswer[];
+  follow_up_hint?: string;
+}
+
+export interface SynthesizePreGenPayload {
+  answers: PreGenAnswer[];
+}
+
+export interface ConfirmPreGenPayload {
+  frozen_blueprint?: FrozenBlueprint;
+  mode?: 'generate' | 'regenerate';
+  model?: string;
 }
 
 export interface RetryTaskPayload {

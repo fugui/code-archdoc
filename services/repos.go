@@ -81,6 +81,21 @@ type SnapshotRepo interface {
 	ListLatestAccessByRepo(ctx context.Context) (map[uint]time.Time, error)
 }
 
+// PreGenSessionRepo 管理第 24 张自有表 archdoc_pregen_sessions（ADR-16）
+type PreGenSessionRepo interface {
+	Create(ctx context.Context, sess *models.PreGenSession) error
+	GetByID(ctx context.Context, id uint) (*models.PreGenSession, error)
+	FindLatestActiveByScope(ctx context.Context, userID, repoID uint, subdir, refName, docTypeSlug string) (*models.PreGenSession, error)
+	ArchiveStaleDraftsInScope(ctx context.Context, userID, repoID uint, subdir, refName, docTypeSlug string, excludeID uint) error
+	TrimExcessActiveDrafts(ctx context.Context, userID uint, maxActive int) error
+	UpdateDraftFields(ctx context.Context, id uint, expectedStatuses []string, updates map[string]any) (bool, error)
+	TransitionPreGenStatus(ctx context.Context, id uint, expectedStatuses []string, nextStatus string, updates map[string]any) (bool, error)
+	ListStuckRunning(ctx context.Context, before time.Time) ([]models.PreGenSession, error)
+	ListIdleWithAgentSession(ctx context.Context, before time.Time) ([]models.PreGenSession, error)
+	ClearAgentSessionID(ctx context.Context, id uint) error
+	ExpireInactiveDrafts(ctx context.Context, before time.Time) (int64, error)
+}
+
 // TaskRepo 管理 archdoc_gen_tasks 与 archdoc_gen_slot_tasks
 type TaskRepo interface {
 	CreateTask(ctx context.Context, task *models.GenTask) error

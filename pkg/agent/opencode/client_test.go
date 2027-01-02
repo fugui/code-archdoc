@@ -181,6 +181,25 @@ func newFakeOpenCodeServerWithMode(t *testing.T, password string, legacy bool) (
 		parts := strings.Split(rest, "/")
 		sid := parts[0]
 
+		if len(parts) == 1 && r.Method == http.MethodGet {
+			f.mu.Lock()
+			sess, ok := f.sessions[sid]
+			f.mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			payload := map[string]any{
+				"id":       sess.ID,
+				"location": map[string]string{"directory": sess.Directory},
+			}
+			if f.legacy {
+				_ = json.NewEncoder(w).Encode(payload)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": payload})
+			return
+		}
 		if len(parts) == 1 && r.Method == http.MethodDelete {
 			f.mu.Lock()
 			delete(f.sessions, sid)
@@ -1142,5 +1161,128 @@ func TestServeClient_AllowInitialLockedSeedOnlyWhenEmpty(t *testing.T) {
 	defer mu.Unlock()
 	if len(prompted) != 1 || !strings.Contains(prompted[0], "默认人工锁定槽位的首次草稿生成") {
 		t.Fatalf("期望仅发送 1 次 prompt 且包含首次草稿生成说明，实际 count=%d text=%v", len(prompted), prompted)
+	}
+}
+
+func TestServeClient_ProbeSessionCompatAndWarmHandoffBootstrapSplit(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		name := "wrapped_data"
+		if legacy {
+			name = "bare_json"
+		}
+		t.Run(name, func(t *testing.T) {
+			srv, fake := newFakeOpenCodeServer(t, "pass-123")
+			fake.legacy = legacy
+			defer srv.Close()
+
+			var mu sync.Mutex
+			var prompted []string
+			fake.onPrompt = func(sid, promptMsgID, text string, emit func(string, map[string]any)) {
+				mu.Lock()
+				prompted = append(prompted, text)
+				mu.Unlock()
+				fake.appendAssistantMessage(sid, promptMsgID, `{"slots":{"overview":{"markdown":"温会话生成内容"}}}`)
+				emit("session.execution.succeeded", map[string]any{"sessionID": sid})
+			}
+
+			client := opencode.NewServeClient(opencode.ClientConfig{
+				BaseURL:     srv.URL,
+				Password:    "pass-123",
+				InstanceGen: 5,
+			})
+			defer client.Close()
+
+			warmSID, err := client.CreateSession(context.Background(), "/tmp/repo-warm", agent.ModelRef{})
+			if err != nil {
+				t.Fatalf("CreateSession failed: %v", err)
+			}
+			// 1. ProbeSession 正常匹配（包括默认空模型场景）
+			if err := client.ProbeSession(context.Background(), warmSID, "/tmp/repo-warm"); err != nil {
+				t.Fatalf("ProbeSession 期望成功，实际: %v", err)
+			}
+			// 2. ProbeSession 目录不一致必须报错
+			if err := client.ProbeSession(context.Background(), warmSID, "/tmp/other-repo"); err == nil {
+				t.Fatal("ProbeSession 目录不匹配应返回错误")
+			}
+			// 3. ProbeSession 会话不存在必须报错
+			if err := client.ProbeSession(context.Background(), "ses_not_exists", "/tmp/repo-warm"); err == nil {
+				t.Fatal("ProbeSession 不存在会话应返回错误")
+			}
+
+			// 4. 命中温会话交接：跳过环境导览层 (RepoMap/RefDocs)，但强制注入正式写作契约层 (SystemPrompt/Brief/ModuleDigests/ReviewGuidance)
+			res, err := client.RunDocument(context.Background(), agent.DocGenRequest{
+				RunAttemptID:           "attempt-warm",
+				WorkDir:                "/tmp/repo-warm",
+				Model:                  agent.ModelRef{}, // 默认模型下 SwitchModel 为空操作，依赖 ProbeSession 真实探活
+				WarmSessionID:          warmSID,
+				WarmInstanceGen:        5,
+				SkipWorkspaceBootstrap: true,
+				DocTypeSlug:            "system-architecture",
+				DocTypeName:            "系统架构",
+				SystemPrompt:           "STRICT_WRITING_CONTRACT_PROMPT",
+				RepoMapSummary:         "ENV_TOUR_REPOMAP_SUMMARY",
+				RefDocsContext:         "ENV_TOUR_REFDOCS_LIST",
+				ModuleDigestsContext:   "WRITING_CONTRACT_MODULE_DIGEST",
+				ReviewGuidance:         "WRITING_CONTRACT_REVIEW_RULE",
+				GenerationBriefContext: "WRITING_CONTRACT_FROZEN_BLUEPRINT",
+				Slots: []agent.SlotPromptSpec{
+					{SlotID: "overview", Title: "1. 概览", Ownership: "auto", Required: true},
+				},
+			}, nil)
+			if err != nil {
+				t.Fatalf("Warm RunDocument 失败: %v", err)
+			}
+			if res.SessionID != warmSID {
+				t.Fatalf("期望复用温会话 %q，实际 %q", warmSID, res.SessionID)
+			}
+			mu.Lock()
+			firstPrompt := prompted[0]
+			mu.Unlock()
+			if strings.Contains(firstPrompt, "ENV_TOUR_REPOMAP_SUMMARY") || strings.Contains(firstPrompt, "ENV_TOUR_REFDOCS_LIST") {
+				t.Fatalf("命中温会话应跳过环境导览层，实际 prompt:\n%s", firstPrompt)
+			}
+			for _, must := range []string{
+				"STRICT_WRITING_CONTRACT_PROMPT",
+				"WRITING_CONTRACT_MODULE_DIGEST",
+				"WRITING_CONTRACT_REVIEW_RULE",
+				"WRITING_CONTRACT_FROZEN_BLUEPRINT",
+			} {
+				if !strings.Contains(firstPrompt, must) {
+					t.Fatalf("命中温会话首槽位必须强制注入正式写作契约 %q，实际 prompt:\n%s", must, firstPrompt)
+				}
+			}
+
+			// 5. 删除会话后温会话探测失败 -> 自动安全回退为新建会话且注入全量环境导览层
+			if err := client.DeleteSession(context.Background(), warmSID); err != nil {
+				t.Fatalf("DeleteSession 失败: %v", err)
+			}
+			resFallback, err := client.RunDocument(context.Background(), agent.DocGenRequest{
+				RunAttemptID:           "attempt-fallback",
+				WorkDir:                "/tmp/repo-warm",
+				Model:                  agent.ModelRef{},
+				WarmSessionID:          warmSID,
+				WarmInstanceGen:        5,
+				SkipWorkspaceBootstrap: true,
+				DocTypeSlug:            "system-architecture",
+				DocTypeName:            "系统架构",
+				SystemPrompt:           "STRICT_WRITING_CONTRACT_PROMPT",
+				RepoMapSummary:         "ENV_TOUR_REPOMAP_SUMMARY",
+				Slots: []agent.SlotPromptSpec{
+					{SlotID: "overview", Title: "1. 概览", Ownership: "auto", Required: true},
+				},
+			}, nil)
+			if err != nil {
+				t.Fatalf("Fallback RunDocument 失败: %v", err)
+			}
+			if resFallback.SessionID == warmSID {
+				t.Fatalf("探测失效后应无感新建会话，实际仍返回 %q", resFallback.SessionID)
+			}
+			mu.Lock()
+			secondPrompt := prompted[1]
+			mu.Unlock()
+			if !strings.Contains(secondPrompt, "ENV_TOUR_REPOMAP_SUMMARY") {
+				t.Fatalf("回退新建会话后必须重新注入环境导览层，实际 prompt:\n%s", secondPrompt)
+			}
+		})
 	}
 }

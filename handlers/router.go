@@ -30,6 +30,7 @@ type AppHandlers struct {
 	refDocSvc  *services.RefDocService
 	docRepoSvc *services.DocRepoService
 	ocModelSvc *services.OpenCodeModelService
+	preGenSvc  *services.PreGenService
 }
 
 // NewAppHandlers 构造处理器聚合对象。
@@ -100,6 +101,12 @@ func (h *AppHandlers) WithDocRepoService(docRepoSvc *services.DocRepoService) *A
 // WithOpenCodeModelService 注入统一 OpenCode 模型目录与默认模型服务。
 func (h *AppHandlers) WithOpenCodeModelService(ocModelSvc *services.OpenCodeModelService) *AppHandlers {
 	h.ocModelSvc = ocModelSvc
+	return h
+}
+
+// WithPreGenService 注入前置交互对齐与引导式设计起草服务（M20 / ADR-16）。
+func (h *AppHandlers) WithPreGenService(preGenSvc *services.PreGenService) *AppHandlers {
+	h.preGenSvc = preGenSvc
 	return h
 }
 
@@ -209,6 +216,16 @@ func (h *AppHandlers) RegisterRoutes(r *gin.Engine, authDB *gorm.DB) {
 			protected.POST("/tasks/:task_id/cancel", h.CancelTask)
 			protected.POST("/tasks/:task_id/retry", h.RetryTask)
 			protected.POST("/tasks/:task_id/slots/:slot_task_id/retry", h.RetrySlotTask)
+		}
+		if h.preGenSvc != nil {
+			protected.GET("/pregen-sessions/active", h.GetActivePreGenSession)
+			protected.POST("/pregen-sessions", h.CreatePreGenSession)
+			protected.GET("/pregen-sessions/:id", h.GetPreGenSession)
+			protected.PATCH("/pregen-sessions/:id", h.PatchPreGenSession)
+			protected.POST("/pregen-sessions/:id/analyze", h.AnalyzePreGenSession)
+			protected.POST("/pregen-sessions/:id/synthesize", h.SynthesizePreGenSession)
+			protected.POST("/pregen-sessions/:id/confirm", h.ConfirmPreGenSession)
+			protected.POST("/pregen-sessions/:id/cancel", h.CancelPreGenSession)
 		}
 
 		// 域 4：Canvas Studio 文档审校、手工直编、锁定/孤立保护与只读源码预览 (F-08/F-09/F-10)

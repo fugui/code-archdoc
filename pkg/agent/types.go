@@ -131,6 +131,9 @@ type DocGenRequest struct {
 	ReviewGuidance         string
 	IntentKind             string // reverse_focus | feature_design（ADR-16）
 	GenerationBriefContext string // 经 128-bit Nonce 栅栏包裹的用户意图或冻结蓝图（ADR-16）
+	WarmSessionID          string // 可选：从 PreGenSession 交接的温会话 ID（ADR-16 D-2）
+	WarmInstanceGen        int64  // 可选：温会话所属 opencode serve 实例代次
+	SkipWorkspaceBootstrap bool   // 命中温会话时跳过环境导览层，但首槽位仍强制注入正式写作契约层
 	Slots                  []SlotPromptSpec
 	BatchSize              int           // 默认 1，最大 2（ADR-15 P0-3 同会话逐槽位/小批协议）
 	TaskTimeout            time.Duration // 默认 2h (7200s)
@@ -221,7 +224,7 @@ type ConfigReloader interface {
 	ReloadRuntime(ctx context.Context) error
 }
 
-// AgentRunner 是 ADR-15 D-2.1 冻结的极简防腐层接口（严格零 DB / Gin 耦合）。
+// AgentRunner 是 ADR-15 D-2.1 / ADR-16 D-2 冻结的极简防腐层接口（严格零 DB / Gin 耦合）。
 type AgentRunner interface {
 	Name() string
 	HealthCheck(ctx context.Context) HealthStatus
@@ -229,4 +232,6 @@ type AgentRunner interface {
 	ContinueSession(ctx context.Context, req ContinueRequest, onEvent EventHandler) (*DocGenResult, error)
 	SendChatTurn(ctx context.Context, req ChatTurnRequest, onEvent EventHandler) (*ChatTurnResult, error)
 	Interrupt(ctx context.Context, sessionID string) error
+	ProbeSession(ctx context.Context, sessionID, expectedWorkDir string) error
+	DeleteSession(ctx context.Context, sessionID string) error
 }

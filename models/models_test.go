@@ -13,10 +13,10 @@ import (
 	"gorm.io/datatypes"
 )
 
-func TestAll23TablesPrefixAndAutoMigrate(t *testing.T) {
+func TestAll24TablesPrefixAndAutoMigrate(t *testing.T) {
 	ownModels := AllOwnModels()
-	if len(ownModels) != 23 {
-		t.Fatalf("期望自有 GORM 模型数量为 23（ADR-15 已移除 archdoc_code_ir_facets），实际为 %d", len(ownModels))
+	if len(ownModels) != 24 {
+		t.Fatalf("期望自有 GORM 模型数量为 24（ADR-16 新增 archdoc_pregen_sessions），实际为 %d", len(ownModels))
 	}
 
 	seen := make(map[string]bool, len(ownModels))

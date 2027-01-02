@@ -17,7 +17,19 @@ import { Modal, StatusTag, useConfirm, useToast, type StatusType } from '@code/c
 import RefDocFrozenSummary from './coverage/RefDocFrozenSummary';
 import RefDocSelectionTree from './coverage/RefDocSelectionTree';
 import ModeSwitchCards from './pregen/ModeSwitchCards';
+import PreGenStepBlueprint from './pregen/PreGenStepBlueprint';
+import PreGenStepBrief from './pregen/PreGenStepBrief';
+import PreGenStepQA from './pregen/PreGenStepQA';
 import { getOpenCodeModels } from '../api/opencode';
+import {
+  cancelPreGenSession,
+  confirmPreGenSession,
+  createPreGenSession,
+  getActivePreGenSession,
+  patchPreGenSession,
+  streamAnalyzePreGenSession,
+  streamSynthesizePreGenSession,
+} from '../api/pregen';
 import { getEffectiveRefDocs } from '../api/refDocs';
 import { listRepoModules, refreshRepoModules } from '../api/repos';
 import {
@@ -32,10 +44,15 @@ import {
 import type {
   DocTypeSummaryVO,
   EffectiveRefDocVO,
+  FrozenBlueprint,
   GenSlotTaskVO,
   GenTaskDetailVO,
+  IntentKind,
   InteractionMode,
   OpenCodeModelCatalogVO,
+  PreGenAnswer,
+  PreGenSessionVO,
+  PreGenToolTraceItem,
   RepoModuleVO,
   SlotTaskStatus,
   SwitchRepoBranchVO,
@@ -46,6 +63,16 @@ import type {
 import { formatApiError, formatSlotFailureHint, formatTaskErrorCode } from '../utils/errorMessages';
 import { isBatchTaskKind } from '../utils/moduleUtils';
 import { buildExcludedRefDocIds } from '../utils/refDocUtils';
+import {
+  adoptAllRecommendedAnswers,
+  buildActiveDraftSummary,
+  buildInitialAnswerMap,
+  derivePreGenStep,
+  parseFocusHintsInput,
+  serializeAnswerMap,
+  validateFocusHintsClient,
+  type PreGenWizardStep,
+} from '../utils/pregenUtils';
 import {
   formatEngineLabel,
   getNonTerminalTaskIds,
@@ -335,12 +362,29 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
   const [modelCatalog, setModelCatalog] = useState<OpenCodeModelCatalogVO | null>(null);
   const [selectedModel, setSelectedModel] = useState<string>('');
 
-  // ADR-16 Wave 1：顶层双模式切换（Wave 2 接入完整三步引导向导）与快捷轨可选写作说明
+  // ADR-16 Wave 1 & Wave 2：顶层双模式切换、三步引导共创向导、草稿恢复与快捷轨写作说明
   const [interactionMode, setInteractionMode] = useState<InteractionMode>('direct');
   const [briefExpanded, setBriefExpanded] = useState<boolean>(false);
   const [briefGoal, setBriefGoal] = useState<string>('');
   const [briefConstraints, setBriefConstraints] = useState<string>('');
   const [briefNonGoals, setBriefNonGoals] = useState<string>('');
+  const [briefFocusHintsRaw, setBriefFocusHintsRaw] = useState<string>('');
+  const [intentKind, setIntentKind] = useState<IntentKind>('reverse_focus');
+
+  // Wave 2 引导共创会话状态
+  const [activeDraftSession, setActiveDraftSession] = useState<PreGenSessionVO | null>(null);
+  const [discardingDraft, setDiscardingDraft] = useState<boolean>(false);
+  const [preGenSession, setPreGenSession] = useState<PreGenSessionVO | null>(null);
+  const [preGenStep, setPreGenStep] = useState<PreGenWizardStep>(1);
+  const [preGenStreaming, setPreGenStreaming] = useState<boolean>(false);
+  const [preGenStage, setPreGenStage] = useState<string>('');
+  const [preGenTraces, setPreGenTraces] = useState<PreGenToolTraceItem[]>([]);
+  const [preGenAnswerMap, setPreGenAnswerMap] = useState<Record<string, PreGenAnswer>>({});
+  const [preGenFollowUpHint, setPreGenFollowUpHint] = useState<string>('');
+  const [preGenBlueprint, setPreGenBlueprint] = useState<FrozenBlueprint | null>(null);
+  const [preGenConfirming, setPreGenConfirming] = useState<boolean>(false);
+  const preGenAbortRef = useRef<AbortController | null>(null);
+  const preGenPatchTimerRef = useRef<number | null>(null);
 
   const notifiedReadyRef = useRef<number | null>(null);
   const notifiedReadyIdsRef = useRef<Set<number>>(new Set());
@@ -425,6 +469,17 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
     setBriefGoal('');
     setBriefConstraints('');
     setBriefNonGoals('');
+    setBriefFocusHintsRaw('');
+    setIntentKind('reverse_focus');
+    setPreGenSession(null);
+    setActiveDraftSession(null);
+    setPreGenStep(1);
+    setPreGenStreaming(false);
+    setPreGenStage('');
+    setPreGenTraces([]);
+    setPreGenAnswerMap({});
+    setPreGenFollowUpHint('');
+    setPreGenBlueprint(null);
     if (initialDocTypeSlugs && initialDocTypeSlugs.length > 0) {
       setSelectedSlugs(initialDocTypeSlugs);
     } else if (activeDocTypes.length > 0) {
@@ -433,6 +488,59 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
       setSelectedSlugs([]);
     }
   }, [open, initialTaskId, initialDocTypeSlugs, initialMode, activeDocTypes]);
+
+  // 关闭弹窗时立即中止进行中的预分析/汇总 SSE 与防抖定时器
+  useEffect(() => {
+    if (open) return;
+    preGenAbortRef.current?.abort();
+    preGenAbortRef.current = null;
+    if (preGenPatchTimerRef.current !== null) {
+      window.clearTimeout(preGenPatchTimerRef.current);
+      preGenPatchTimerRef.current = null;
+    }
+  }, [open]);
+
+  // ADR-16 OQ-4：非批量打开弹窗时精确查询本人未完成引导共创草稿
+  useEffect(() => {
+    if (!open || batchMode || initialTaskId || !scopeRepoId) {
+      return;
+    }
+    let active = true;
+    const exactDocType =
+      initialDocTypeSlugs && initialDocTypeSlugs.length === 1 ? initialDocTypeSlugs[0] : undefined;
+    void getActivePreGenSession({
+      repo_id: scopeRepoId,
+      subdirectory: scope?.subdirectory ?? '',
+      ref_name: scopeBranch,
+      doc_type_slug: exactDocType,
+    })
+      .then((draft) => {
+        if (active) setActiveDraftSession(draft);
+      })
+      .catch(() => {
+        if (active) setActiveDraftSession(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, batchMode, initialTaskId, scopeRepoId, scope?.subdirectory, scopeBranch, initialDocTypeSlugs]);
+
+  // 引导模式下已有草稿会话时，修改想法或回答按 800ms 防抖静默暂存（PATCH 免写审计）
+  const schedulePreGenDraftPatch = useCallback(
+    (sessionId: number, patchFn: () => Promise<void>) => {
+      if (!sessionId) return;
+      if (preGenPatchTimerRef.current !== null) {
+        window.clearTimeout(preGenPatchTimerRef.current);
+      }
+      preGenPatchTimerRef.current = window.setTimeout(() => {
+        preGenPatchTimerRef.current = null;
+        void patchFn().catch(() => {
+          // 防抖暂存失败不打断输入体验
+        });
+      }, 800);
+    },
+    [],
+  );
 
   const scopeSubdir = scope?.subdirectory ?? '';
   const scopeArchElementId = scope?.archElementId;
@@ -576,6 +684,294 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
       showToast(formatApiError(err, '扫描仓库一级目录失败').message, 'error');
     } finally {
       setScanningModules(false);
+    }
+  };
+
+  const focusHintsParsed = useMemo(() => parseFocusHintsInput(briefFocusHintsRaw), [briefFocusHintsRaw]);
+  const focusHintsError = useMemo(
+    () => validateFocusHintsClient(focusHintsParsed),
+    [focusHintsParsed],
+  );
+  const guidedDocTypeSlug = selectedSlugs[0] || activeDocTypes[0]?.slug || '';
+  const isGuidedConfig = !batchMode && interactionMode === 'guided' && !isSplitMonitor && !taskDetail && !initialTaskId;
+
+  const handleModeChange = (next: InteractionMode) => {
+    if (batchMode) {
+      setInteractionMode('direct');
+      return;
+    }
+    setInteractionMode(next);
+    if (next === 'guided' && selectedSlugs.length > 1) {
+      setSelectedSlugs([selectedSlugs[0]]);
+    }
+  };
+
+  const applyPreGenSessionToState = useCallback((sess: PreGenSessionVO) => {
+    setPreGenSession(sess);
+    setActiveDraftSession(sess.status === 'confirmed' || sess.status === 'canceled' ? null : sess);
+    setSelectedSlugs([sess.doc_type_slug]);
+    setMode(sess.mode);
+    setIntentKind(sess.intent_kind);
+    setSelectedModel(sess.model_override || '');
+    setBriefGoal(sess.user_brief?.goal || '');
+    setBriefConstraints(sess.user_brief?.constraints || '');
+    setBriefNonGoals(sess.user_brief?.non_goals || '');
+    setBriefFocusHintsRaw((sess.user_brief?.focus_hints ?? []).join(', '));
+    setPreGenAnswerMap(buildInitialAnswerMap(sess.rounds ?? []));
+    setPreGenBlueprint(sess.frozen_blueprint ?? null);
+    setPreGenStep(derivePreGenStep(sess.status));
+  }, []);
+
+  const handleResumeDraft = () => {
+    if (!activeDraftSession) return;
+    setInteractionMode('guided');
+    applyPreGenSessionToState(activeDraftSession);
+  };
+
+  const handleDiscardDraft = async () => {
+    if (!activeDraftSession) return;
+    setDiscardingDraft(true);
+    try {
+      await cancelPreGenSession(activeDraftSession.id);
+      if (preGenSession?.id === activeDraftSession.id) {
+        setPreGenSession(null);
+        setPreGenStep(1);
+      }
+      setActiveDraftSession(null);
+      showToast('已丢弃未完成的引导共创草稿', 'info');
+    } catch (err: unknown) {
+      showToast(formatApiError(err, '丢弃草稿失败').message, 'error');
+    } finally {
+      setDiscardingDraft(false);
+    }
+  };
+
+  const handleAbortPreGenStream = () => {
+    preGenAbortRef.current?.abort();
+    preGenAbortRef.current = null;
+    setPreGenStreaming(false);
+  };
+
+  const handleStartPreGenAnalyze = async (isFollowUp = false) => {
+    if (!scope || !guidedDocTypeSlug) {
+      showToast('请先选择 1 个文档类型', 'warning');
+      return;
+    }
+    if (briefGoal.trim().length < 10) {
+      showToast('核心目标至少需要填写 10 个字', 'warning');
+      return;
+    }
+    if (focusHintsError) {
+      showToast(focusHintsError, 'warning');
+      return;
+    }
+
+    const excludeRefDocIds = buildExcludedRefDocIds(effectiveRefDocs, checkedRefDocIds);
+    const briefPayload: UserBriefPayload = {
+      goal: briefGoal.trim(),
+      constraints: briefConstraints.trim() || undefined,
+      non_goals: briefNonGoals.trim() || undefined,
+      focus_hints: focusHintsParsed.length > 0 ? focusHintsParsed : undefined,
+    };
+
+    setPreGenStreaming(true);
+    setPreGenStage('preparing_workspace');
+    if (!isFollowUp) {
+      setPreGenTraces([]);
+    }
+    setPreGenStep(2);
+
+    const ctrl = new AbortController();
+    preGenAbortRef.current = ctrl;
+
+    try {
+      let targetSession = preGenSession;
+      if (
+        !targetSession ||
+        targetSession.doc_type_slug !== guidedDocTypeSlug ||
+        targetSession.ref_name !== activeBranch ||
+        targetSession.status === 'confirmed' ||
+        targetSession.status === 'canceled' ||
+        targetSession.status === 'expired'
+      ) {
+        targetSession = await createPreGenSession({
+          repo_id: scope.repoId,
+          subdirectory: scope.subdirectory,
+          ref_name: activeBranch,
+          doc_type_slug: guidedDocTypeSlug,
+          arch_element_id: scope.archElementId,
+          mode,
+          intent_kind: intentKind,
+          model: selectedModel || undefined,
+          exclude_ref_doc_ids: excludeRefDocIds,
+          user_brief: briefPayload,
+        });
+        setPreGenSession(targetSession);
+      }
+
+      const priorAnswers = isFollowUp
+        ? serializeAnswerMap(targetSession.rounds ?? [], preGenAnswerMap)
+        : undefined;
+
+      await streamAnalyzePreGenSession(
+        targetSession.id,
+        {
+          user_brief: briefPayload,
+          intent_kind: intentKind,
+          mode,
+          model: selectedModel || undefined,
+          exclude_ref_doc_ids: excludeRefDocIds,
+          prior_answers: priorAnswers,
+          follow_up_hint: isFollowUp ? preGenFollowUpHint.trim() || undefined : undefined,
+        },
+        {
+          onStage: (st) => setPreGenStage(st),
+          onToolCall: (item) => setPreGenTraces((prev) => [...prev.slice(-49), item]),
+          onResult: (updated) => {
+            applyPreGenSessionToState(updated);
+            setPreGenFollowUpHint('');
+          },
+          onError: (_code, msg) => {
+            showToast(msg, 'error');
+            if (!isFollowUp && (!targetSession?.rounds || targetSession.rounds.length === 0)) {
+              setPreGenStep(1);
+            }
+          },
+        },
+        ctrl.signal,
+      );
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        showToast('已中断预分析探索', 'info');
+        if (!isFollowUp && (!preGenSession?.rounds || preGenSession.rounds.length === 0)) {
+          setPreGenStep(1);
+        }
+      } else {
+        const formatted = formatApiError(err, '预分析执行失败');
+        showToast(`${formatted.title}：${formatted.message}`, 'error');
+        if (!isFollowUp && (!preGenSession?.rounds || preGenSession.rounds.length === 0)) {
+          setPreGenStep(1);
+        }
+      }
+    } finally {
+      preGenAbortRef.current = null;
+      setPreGenStreaming(false);
+    }
+  };
+
+  const handleSynthesizeBlueprint = async () => {
+    if (!preGenSession) return;
+    const answers = serializeAnswerMap(preGenSession.rounds ?? [], preGenAnswerMap);
+
+    setPreGenStreaming(true);
+    setPreGenStage('synthesizing_blueprint');
+    setPreGenStep(3);
+
+    const ctrl = new AbortController();
+    preGenAbortRef.current = ctrl;
+
+    try {
+      await streamSynthesizePreGenSession(
+        preGenSession.id,
+        { answers },
+        {
+          onStage: (st) => setPreGenStage(st),
+          onToolCall: (item) => setPreGenTraces((prev) => [...prev.slice(-49), item]),
+          onResult: (updated) => {
+            applyPreGenSessionToState(updated);
+          },
+          onError: (_code, msg) => {
+            showToast(msg, 'error');
+            setPreGenStep(2);
+          },
+        },
+        ctrl.signal,
+      );
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        showToast('已中断蓝图汇总，问答内容已保留', 'info');
+        setPreGenStep(2);
+      } else {
+        const formatted = formatApiError(err, '整理写作蓝图失败');
+        showToast(`${formatted.title}：${formatted.message}`, 'error');
+        setPreGenStep(2);
+      }
+    } finally {
+      preGenAbortRef.current = null;
+      setPreGenStreaming(false);
+    }
+  };
+
+  const handleConfirmBlueprint = async () => {
+    if (!preGenSession || !preGenBlueprint) return;
+    setPreGenConfirming(true);
+    try {
+      const res = await confirmPreGenSession(preGenSession.id, {
+        frozen_blueprint: preGenBlueprint,
+        mode,
+        model: selectedModel || undefined,
+      });
+      setPreGenSession(res.session);
+      setActiveDraftSession(null);
+      setSplitTasks([]);
+      setDrilldownTaskId(null);
+      setTaskDetail(res.task);
+      notifiedReadyRef.current = null;
+      showToast(`蓝图已冻结，已创建文档生成任务 #${res.task.id}`, 'success');
+    } catch (err: unknown) {
+      const formatted = formatApiError(err, '确认蓝图并创建任务失败');
+      showToast(`${formatted.title}：${formatted.message}`, 'error');
+    } finally {
+      setPreGenConfirming(false);
+    }
+  };
+
+  const handleSkipQAAndGenerateDirectly = async () => {
+    if (!scope || !guidedDocTypeSlug) return;
+    if (focusHintsError) {
+      showToast(focusHintsError, 'warning');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      if (preGenSession && preGenSession.status !== 'confirmed' && preGenSession.status !== 'canceled') {
+        await cancelPreGenSession(preGenSession.id).catch(() => undefined);
+      }
+      const excludeRefDocIds = buildExcludedRefDocIds(effectiveRefDocs, checkedRefDocIds);
+      const userBriefPayload: UserBriefPayload | undefined =
+        briefGoal.trim() || briefConstraints.trim() || briefNonGoals.trim() || focusHintsParsed.length > 0
+          ? {
+              goal: briefGoal.trim() || undefined,
+              constraints: briefConstraints.trim() || undefined,
+              non_goals: briefNonGoals.trim() || undefined,
+              focus_hints: focusHintsParsed.length > 0 ? focusHintsParsed : undefined,
+            }
+          : undefined;
+      const submitResp = await triggerGenerateTask({
+        repo_id: scope.repoId,
+        subdirectory: scope.subdirectory,
+        ref_name: activeBranch,
+        doc_types: [guidedDocTypeSlug],
+        mode,
+        model: selectedModel || undefined,
+        arch_element_id: scope.archElementId,
+        exclude_ref_doc_ids: excludeRefDocIds.length > 0 ? excludeRefDocIds : undefined,
+        user_brief: userBriefPayload,
+        intent_kind: intentKind,
+      });
+      const tasks = normalizeSubmittedTasks(submitResp);
+      setPreGenSession(null);
+      setActiveDraftSession(null);
+      setSplitTasks([]);
+      setDrilldownTaskId(null);
+      setTaskDetail(tasks[0]);
+      notifiedReadyRef.current = null;
+      showToast(`已跳过问答并提交生成任务 #${tasks[0].id}`, 'success');
+    } catch (err: unknown) {
+      const formatted = formatApiError(err, '直接提交生成任务失败');
+      showToast(`${formatted.title}：${formatted.message}`, 'error');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -809,7 +1205,7 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
           ? `${scope.repoName}${scope.subdirectory ? ` / ${scope.subdirectory}` : ' (整仓)'} · 分支 ${activeBranch}`
           : undefined
       }
-      width="lg"
+      width={isGuidedConfig ? 'xl' : 'lg'}
       destroyOnClose
       footer={
         <div className="code-archdoc-modal-footer">
@@ -869,7 +1265,7 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
                 : '关闭'}
             </button>
 
-            {!isSplitMonitor && !taskDetail && !initialTaskId && (
+            {!isSplitMonitor && !taskDetail && !initialTaskId && !isGuidedConfig && (
               <button
                 type="button"
                 className="btn btn-primary"
@@ -881,6 +1277,94 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
                   {submitting ? '提交中...' : getSubmitButtonLabel(batchMode, selectedSlugs.length)}
                 </span>
               </button>
+            )}
+
+            {isGuidedConfig && preGenStep === 1 && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={submitting || preGenStreaming || !guidedDocTypeSlug || !scope?.canWrite}
+                  onClick={() => void handleSkipQAAndGenerateDirectly()}
+                >
+                  跳过问答，带此说明直接生成
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={
+                    preGenStreaming ||
+                    submitting ||
+                    !guidedDocTypeSlug ||
+                    briefGoal.trim().length < 10 ||
+                    Boolean(focusHintsError) ||
+                    !scope?.canWrite
+                  }
+                  onClick={() => void handleStartPreGenAnalyze(false)}
+                >
+                  {preGenStreaming ? <Loader2 size={15} className="code-archdoc-spin" /> : <Play size={15} />}
+                  <span>开始代码预分析与提问 →</span>
+                </button>
+              </>
+            )}
+
+            {isGuidedConfig && preGenStep === 2 && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={preGenStreaming}
+                  onClick={() => setPreGenStep(1)}
+                >
+                  ← 返回修改想法
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={
+                    preGenStreaming ||
+                    !preGenSession ||
+                    (preGenSession.rounds?.length ?? 0) === 0 ||
+                    !scope?.canWrite
+                  }
+                  onClick={() => void handleSynthesizeBlueprint()}
+                >
+                  {preGenStreaming ? <Loader2 size={15} className="code-archdoc-spin" /> : <Play size={15} />}
+                  <span>整理生成写作蓝图 →</span>
+                </button>
+              </>
+            )}
+
+            {isGuidedConfig && preGenStep === 3 && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={preGenStreaming || preGenConfirming}
+                  onClick={() => setPreGenStep(2)}
+                >
+                  ← 返回调整问答
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={
+                    preGenStreaming ||
+                    preGenConfirming ||
+                    !preGenBlueprint ||
+                    !preGenBlueprint.goal.trim() ||
+                    !scope?.canWrite
+                  }
+                  onClick={() => void handleConfirmBlueprint()}
+                >
+                  {preGenConfirming ? (
+                    <Loader2 size={15} className="code-archdoc-spin" />
+                  ) : (
+                    <Play size={15} />
+                  )}
+                  <span>{preGenConfirming ? '提交中...' : '确认蓝图并开始正式生成'}</span>
+                </button>
+              </>
             )}
 
             {!isSplitMonitor && taskDetail && taskRetryMeta?.canRetry && (
@@ -969,17 +1453,193 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
           </div>
         )}
 
-        {/* 配置态：双模式切换卡 + 批量范围选择 + 策略 + 可选写作说明 + 1~N DocType */}
+        {/* 配置态：双模式切换卡 + 直接反推 / 三步引导共创向导 */}
         {!isSplitMonitor && !taskDetail && !initialTaskId && (
           <>
             <ModeSwitchCards
               mode={interactionMode}
               batchMode={batchMode}
-              guidedDisabled={!batchMode}
-              guidedDisabledHint="引导共创三步向导将在 Wave 2 开放，当前可先使用下方「补充关注点 / 写作说明」"
-              onChangeMode={setInteractionMode}
+              onChangeMode={handleModeChange}
+              activeDraft={
+                activeDraftSession && activeDraftSession.id !== preGenSession?.id
+                  ? buildActiveDraftSummary(activeDraftSession)
+                  : null
+              }
+              onResumeDraft={handleResumeDraft}
+              onDiscardDraft={() => void handleDiscardDraft()}
+              discardingDraft={discardingDraft}
             />
 
+            {isGuidedConfig ? (
+              <div className="code-archdoc-pregen-wizard">
+                <div className="code-archdoc-pregen-stepper" aria-label="引导共创三步进度">
+                  {[
+                    { num: 1 as const, label: '1. 明确范围与想法' },
+                    { num: 2 as const, label: '2. 预分析与澄清问答' },
+                    { num: 3 as const, label: '3. 确认蓝图并生成' },
+                  ].map((st) => (
+                    <div
+                      key={st.num}
+                      className={`code-archdoc-pregen-stepper-item ${
+                        preGenStep === st.num
+                          ? 'code-archdoc-pregen-stepper-item--active'
+                          : preGenStep > st.num
+                            ? 'code-archdoc-pregen-stepper-item--done'
+                            : ''
+                      }`}
+                    >
+                      <span className="code-archdoc-pregen-stepper-dot">{st.num}</span>
+                      <span>{st.label}</span>
+                    </div>
+                  ))}
+                </div>
+
+                {preGenStep === 1 && (
+                  <>
+                    <div className="code-archdoc-task-mode-row">
+                      <span className="text-secondary">生成策略：</span>
+                      <label className="code-archdoc-radio-label">
+                        <input
+                          type="radio"
+                          name="archdoc-pregen-mode"
+                          checked={mode === 'generate'}
+                          onChange={() => setMode('generate')}
+                        />
+                        <span>常规生成（保留人工锁定章节）</span>
+                      </label>
+                      <label className="code-archdoc-radio-label">
+                        <input
+                          type="radio"
+                          name="archdoc-pregen-mode"
+                          checked={mode === 'regenerate'}
+                          onChange={() => setMode('regenerate')}
+                        />
+                        <span>重新生成（刷新全部非锁槽位）</span>
+                      </label>
+                    </div>
+
+                    <div className="code-archdoc-task-mode-row">
+                      <span className="text-secondary">生成模型：</span>
+                      <select
+                        className="code-archdoc-select"
+                        aria-label="选择引导共创与生成模型"
+                        value={selectedModel}
+                        onChange={(e) => setSelectedModel(e.target.value)}
+                      >
+                        <option value="">
+                          跟随默认模型
+                          {modelCatalog?.effective_default
+                            ? `（${modelCatalog.effective_default}）`
+                            : ''}
+                        </option>
+                        {(modelCatalog?.models ?? []).map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.id}
+                            {m.name && m.name !== m.model_id ? ` — ${m.name}` : ''}
+                            {m.is_default ? '（系统默认）' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <RefDocSelectionTree
+                      docs={effectiveRefDocs}
+                      checkedIds={checkedRefDocIds}
+                      loading={loadingRefDocs}
+                      isWholeRepoRollup={refDocsRollup}
+                      onChangeCheckedIds={setCheckedRefDocIds}
+                    />
+
+                    <PreGenStepBrief
+                      activeDocTypes={activeDocTypes}
+                      selectedSlug={guidedDocTypeSlug}
+                      onSelectSlug={(slug) => setSelectedSlugs([slug])}
+                      intentKind={intentKind}
+                      onChangeIntentKind={setIntentKind}
+                      goal={briefGoal}
+                      constraints={briefConstraints}
+                      nonGoals={briefNonGoals}
+                      focusHintsRaw={briefFocusHintsRaw}
+                      focusHintsError={focusHintsError}
+                      onChangeGoal={(val) => {
+                        setBriefGoal(val);
+                        if (preGenSession) {
+                          schedulePreGenDraftPatch(preGenSession.id, async () => {
+                            await patchPreGenSession(preGenSession.id, {
+                              user_brief: {
+                                goal: val.trim(),
+                                constraints: briefConstraints.trim() || undefined,
+                                non_goals: briefNonGoals.trim() || undefined,
+                                focus_hints: focusHintsParsed,
+                              },
+                            });
+                          });
+                        }
+                      }}
+                      onChangeConstraints={setBriefConstraints}
+                      onChangeNonGoals={setBriefNonGoals}
+                      onChangeFocusHintsRaw={setBriefFocusHintsRaw}
+                      disabled={preGenStreaming || submitting}
+                    />
+                  </>
+                )}
+
+                {preGenStep === 2 && (
+                  <PreGenStepQA
+                    session={preGenSession}
+                    analyzing={preGenStreaming}
+                    currentStage={preGenStage}
+                    toolTraces={preGenTraces}
+                    answerMap={preGenAnswerMap}
+                    followUpHint={preGenFollowUpHint}
+                    onChangeFollowUpHint={setPreGenFollowUpHint}
+                    onChangeAnswer={(qid, ans) => {
+                      setPreGenAnswerMap((prev) => {
+                        const next = { ...prev, [qid]: ans };
+                        if (preGenSession) {
+                          const serialized = serializeAnswerMap(preGenSession.rounds ?? [], next);
+                          schedulePreGenDraftPatch(preGenSession.id, async () => {
+                            await patchPreGenSession(preGenSession.id, { draft_answers: serialized });
+                          });
+                        }
+                        return next;
+                      });
+                    }}
+                    onAdoptAllRecommended={() => {
+                      if (!preGenSession) return;
+                      const next = adoptAllRecommendedAnswers(preGenSession.rounds ?? [], preGenAnswerMap);
+                      setPreGenAnswerMap(next);
+                      const serialized = serializeAnswerMap(preGenSession.rounds ?? [], next);
+                      schedulePreGenDraftPatch(preGenSession.id, async () => {
+                        await patchPreGenSession(preGenSession.id, { draft_answers: serialized });
+                      });
+                    }}
+                    onTriggerFollowUp={() => void handleStartPreGenAnalyze(true)}
+                    onReanalyze={() => void handleStartPreGenAnalyze(false)}
+                    onAbort={handleAbortPreGenStream}
+                  />
+                )}
+
+                {preGenStep === 3 && (
+                  <PreGenStepBlueprint
+                    session={preGenSession}
+                    synthesizing={preGenStreaming}
+                    blueprint={preGenBlueprint}
+                    intentKind={intentKind}
+                    onChangeBlueprint={(nextBp) => {
+                      setPreGenBlueprint(nextBp);
+                      if (preGenSession) {
+                        schedulePreGenDraftPatch(preGenSession.id, async () => {
+                          await patchPreGenSession(preGenSession.id, { frozen_blueprint: nextBp });
+                        });
+                      }
+                    }}
+                    onAbort={handleAbortPreGenStream}
+                  />
+                )}
+              </div>
+            ) : (
+              <>
             {batchMode && branchRescanHint && (
               <div className="code-archdoc-branch-hint-banner">
                 <span>
@@ -1273,6 +1933,8 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
                 );
               })}
             </div>
+              </>
+            )}
           </>
         )}
 

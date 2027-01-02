@@ -114,6 +114,27 @@ func (s *ChatService) executeRefineStreamWithAgentRunner(
 		}
 	}
 
+	// ADR-16 D-2 第 2→3 段接力：若 ChatSession 尚未绑定 AgentSessionID，自动从最新生成/增量刷新 GenTask 回填温会话种子
+	if strings.TrimSpace(prep.Session.AgentSessionID) == "" && s.taskRepo != nil && prep.CurrentRev != nil &&
+		(prep.CurrentRev.Source == models.RevSourceAIGenerate || prep.CurrentRev.Source == models.RevSourceIncrementalRefresh) &&
+		prep.CurrentRev.SourceRefID != nil && *prep.CurrentRev.SourceRefID > 0 {
+		if srcTask, _, tErr := s.taskRepo.GetTaskWithSlots(ctx, *prep.CurrentRev.SourceRefID); tErr == nil && srcTask != nil {
+			if srcTask.TriggeredBy == prep.OperatorID && strings.TrimSpace(srcTask.AgentSessionID) != "" && srcTask.InstanceGen > 0 {
+				seedRefDigest := ComputeRefDocsDigest(unmarshalTaskRefDocSnapshots(srcTask.ReferenceDocSnapshotJSON))
+				prep.Session.InstanceGen = srcTask.InstanceGen
+				prep.Session.AgentSessionID = strings.TrimSpace(srcTask.AgentSessionID)
+				prep.Session.BaseCommitSHA = prep.CurrentRev.CommitSHA
+				prep.Session.RefDocsDigest = seedRefDigest
+				_ = s.chatRepo.UpdateSessionFields(ctx, prep.Session.ID, map[string]any{
+					"instance_gen":     prep.Session.InstanceGen,
+					"agent_session_id": prep.Session.AgentSessionID,
+					"base_commit_sha":  prep.Session.BaseCommitSHA,
+					"ref_docs_digest":  prep.Session.RefDocsDigest,
+				})
+			}
+		}
+	}
+
 	decision := DecideChatSessionHandoff(
 		prep.Session, hc.InstanceGen, prep.OperatorID, prep.CurrentRev.CommitSHA, refDocsDigest,
 		prep.CurrentRev.RevisionNo, lastBaseRevNo, prep.Sections, prep.TargetSlot.SlotID,
@@ -184,6 +205,15 @@ func (s *ChatService) executeRefineStreamWithAgentRunner(
 		} else {
 			refDir = dir
 			exportedPaths = paths
+		}
+	}
+
+	if decision.ReuseSession && strings.TrimSpace(prep.Session.AgentSessionID) != "" {
+		if probeErr := s.agentRunner.ProbeSession(ctx, prep.Session.AgentSessionID, workDir); probeErr != nil {
+			decision.ReuseSession = false
+			decision.RebuildReason = "probe_failed"
+			decision.NeedBaselineAlignment = false
+			decision.BaselineAlignmentPrompt = ""
 		}
 	}
 

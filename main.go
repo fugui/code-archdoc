@@ -213,9 +213,25 @@ func main() {
 	genSvc.WithModuleGovernance(moduleStore, moduleSvc, rbacSvc).
 		WithReviewCommentRepo(reviewStore).
 		WithRefDocService(refDocSvc)
+	preGenStore := models.NewPreGenSessionStore(models.DB)
+	genSvc.WithPreGenRepo(preGenStore)
+	preGenSvc := services.NewPreGenService(
+		preGenStore,
+		masterStore,
+		docTypeStore,
+		docStore,
+		snapStore,
+		taskStore,
+		govStore,
+		rbacSvc,
+		genSvc,
+		refDocSvc,
+		leaseMgr,
+	)
 	chatSvc := services.NewChatService(chatStore, docStore, docTypeStore, docTypeSvc, govStore, revSvc, snapSvc, previewSvc, llmClient).
 		WithReviewCommentRepo(reviewStore).
 		WithModuleContext(moduleStore, masterStore).
+		WithTaskRepo(taskStore).
 		WithRefDocService(refDocSvc)
 
 	// ADR-15：装配并启动单常驻托管 opencode serve 守护实例（直接复用宿主机 ~/.config/opencode/opencode.json 与 auth.json）
@@ -256,7 +272,8 @@ func main() {
 		SandboxMaxBytes: config.AppConfig.Storage.SandboxMaxMB * 1024 * 1024,
 		ReapInterval:    time.Duration(config.AppConfig.Storage.ReapIntervalMins) * time.Minute,
 		SharedCodesMode: config.AppConfig.Storage.IsSharedCodesEnabled(),
-	}, snapStore, govStore, leaseMgr, taskScheduler)
+	}, snapStore, govStore, leaseMgr, taskScheduler).
+		WithPreGenReaper(preGenStore, taskStore, managedOC)
 	reaperSvc.Start(bgCtx)
 
 	pollerSvc := services.NewRemoteHeadPoller(services.PollerConfig{
@@ -287,7 +304,8 @@ func main() {
 		WithChatService(chatSvc).
 		WithReviewCommentService(reviewSvc).
 		WithGovernanceServices(driftSvc, pollerSvc, metricsSvc, reaperSvc).
-		WithOpenCodeModelService(ocModelSvc)
+		WithOpenCodeModelService(ocModelSvc).
+		WithPreGenService(preGenSvc)
 
 	// 8. 基于 code-common/backend/server 启动服务（自动处理 /<ModuleKey> 网关前缀剥离与前端静态产物内嵌托管）
 	// TODO(security): 若独立直接暴露于公网环境，请在网关层配置严格 CORS 白名单与全局 API 速率限制
@@ -311,6 +329,7 @@ func main() {
 			// T-M7-03 / AC-M6-03：优雅停机——立即取消运行中任务（强杀关联 Git 进程组）与后台巡检/回收/调度器，并 flush 审计日志
 			log.Printf("[%s] 收到停机信号，开始取消运行中任务并清理后台协程...", config.ServiceName)
 			bgCancel()
+			preGenSvc.CancelAll()
 			genSvc.CancelAll()
 			pollerSvc.Stop()
 			reaperSvc.Stop()

@@ -20,9 +20,11 @@ type GenTask struct {
 	Engine                   string         `gorm:"size:20;not null;default:'opencode';index" json:"engine"`
 	ModelOverride            string         `gorm:"size:128;not null;default:''" json:"model_override,omitempty"`
 	RunAttemptID             string         `gorm:"size:64;default:'';index" json:"run_attempt_id"`
+	InstanceGen              int64          `gorm:"not null;default:0" json:"instance_gen"`
 	AgentSessionID           string         `gorm:"size:128;default:'';index" json:"agent_session_id"`
 	PromptMsgID              string         `gorm:"size:128;default:''" json:"prompt_msg_id"`
 	BaseRevisionNo           int            `gorm:"default:0;not null" json:"base_revision_no"`
+	PreGenSessionID          *uint          `gorm:"index" json:"pregen_session_id,omitempty"`
 	Priority                 string         `gorm:"size:20;not null;default:'interactive';index" json:"priority"`
 	DocTypesJSON             datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"doc_types"`
 	TargetDocumentID         *uint          `gorm:"index" json:"target_document_id"`

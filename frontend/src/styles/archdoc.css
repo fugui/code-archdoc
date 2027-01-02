@@ -2099,3 +2099,472 @@ body {
   outline: none;
   border-color: var(--color-primary);
 }
+
+.code-archdoc-pregen-wizard {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.code-archdoc-pregen-stepper {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem;
+  padding: 0.5rem 0.65rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-secondary);
+}
+
+.code-archdoc-pregen-stepper-item {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.8rem;
+  color: var(--color-text-muted);
+}
+
+.code-archdoc-pregen-stepper-item--active {
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.code-archdoc-pregen-stepper-item--done {
+  color: var(--color-text-primary);
+}
+
+.code-archdoc-pregen-stepper-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.35rem;
+  height: 1.35rem;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-primary);
+  font-size: 0.72rem;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.code-archdoc-pregen-stepper-item--active .code-archdoc-pregen-stepper-dot {
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+  color: var(--color-text-inverse, var(--color-bg-primary));
+}
+
+.code-archdoc-pregen-step {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.code-archdoc-pregen-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.75rem 0.85rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-secondary);
+}
+
+.code-archdoc-intent-pills {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.6rem;
+}
+
+.code-archdoc-intent-pill {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.2rem;
+  padding: 0.6rem 0.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-primary);
+  color: var(--color-text-secondary);
+  font-size: 0.78rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.code-archdoc-intent-pill strong {
+  color: var(--color-text-primary);
+  font-size: 0.84rem;
+}
+
+.code-archdoc-intent-pill--active {
+  border-color: var(--color-primary);
+  background: var(--color-primary-bg);
+}
+
+.code-archdoc-pregen-brief-head,
+.code-archdoc-pregen-label-row,
+.code-archdoc-pregen-qa-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.code-archdoc-pregen-examples {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  font-size: 0.74rem;
+}
+
+.code-archdoc-example-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.2rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-primary);
+  color: var(--color-text-secondary);
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+
+.code-archdoc-example-chip:hover:not(:disabled) {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.code-archdoc-field-error {
+  font-size: 0.76rem;
+  color: var(--color-danger);
+}
+
+.code-archdoc-pregen-drift-banner,
+.code-archdoc-pregen-assumption-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.55rem 0.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-warning);
+  background: var(--color-warning-bg, var(--color-bg-secondary));
+  color: var(--color-text-primary);
+  font-size: 0.78rem;
+}
+
+.code-archdoc-pregen-drift-text {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.code-archdoc-pregen-error-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.55rem 0.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-danger);
+  background: var(--color-danger-bg, var(--color-bg-secondary));
+  color: var(--color-danger);
+  font-size: 0.78rem;
+}
+
+.code-archdoc-pregen-trace-box {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-secondary);
+}
+
+.code-archdoc-pregen-trace-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+}
+
+.code-archdoc-pregen-trace-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  border: none;
+  background: transparent;
+  color: var(--color-text-primary);
+  font-size: 0.8rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.code-archdoc-pregen-trace-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  max-height: 150px;
+  overflow-y: auto;
+  padding: 0.45rem 0.75rem 0.65rem;
+  border-top: 1px solid var(--color-border);
+  font-size: 0.76rem;
+}
+
+.code-archdoc-pregen-trace-item {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.code-archdoc-pregen-findings-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+
+.code-archdoc-pregen-finding-col {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.65rem 0.75rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-secondary);
+  font-size: 0.78rem;
+}
+
+.code-archdoc-pregen-finding-title {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.code-archdoc-pregen-finding-list {
+  margin: 0;
+  padding-left: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  color: var(--color-text-secondary);
+}
+
+.code-archdoc-pregen-evidence-tag {
+  display: inline-block;
+  margin-top: 0.15rem;
+  padding: 0.08rem 0.35rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-tertiary);
+  color: var(--color-text-muted);
+  font-size: 0.72rem;
+}
+
+.code-archdoc-pregen-qa-section,
+.code-archdoc-pregen-round-group,
+.code-archdoc-pregen-question-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.code-archdoc-pregen-qa-actions,
+.code-archdoc-pregen-followup-box {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.code-archdoc-pregen-round-badge {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
+
+.code-archdoc-pregen-question-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem 0.85rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-secondary);
+}
+
+.code-archdoc-pregen-question-head {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.code-archdoc-pregen-question-title {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.code-archdoc-pregen-question-prompt {
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+  line-height: 1.5;
+}
+
+.code-archdoc-pregen-question-evidence {
+  padding: 0.3rem 0.55rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-tertiary);
+  color: var(--color-text-muted);
+  font-size: 0.74rem;
+}
+
+.code-archdoc-pregen-options {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.code-archdoc-pregen-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.5rem 0.65rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-primary);
+  cursor: pointer;
+}
+
+.code-archdoc-pregen-option--checked {
+  border-color: var(--color-primary);
+  background: var(--color-primary-bg);
+}
+
+.code-archdoc-pregen-option-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  flex: 1;
+}
+
+.code-archdoc-pregen-option-label-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.82rem;
+  font-weight: 500;
+  color: var(--color-text-primary);
+}
+
+.code-archdoc-pregen-option-reason {
+  font-size: 0.74rem;
+  color: var(--color-text-muted);
+}
+
+.code-archdoc-pregen-custom-input {
+  margin-top: 0.15rem;
+}
+
+.code-archdoc-pregen-synth-loading {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 1.25rem 1rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-secondary);
+}
+
+.code-archdoc-pregen-synth-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  flex: 1;
+  font-size: 0.84rem;
+}
+
+.code-archdoc-pregen-table-wrap {
+  overflow-x: auto;
+}
+
+.code-archdoc-pregen-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+}
+
+.code-archdoc-pregen-table th,
+.code-archdoc-pregen-table td {
+  padding: 0.45rem 0.6rem;
+  border-bottom: 1px solid var(--color-border);
+  text-align: left;
+  color: var(--color-text-primary);
+}
+
+.code-archdoc-pregen-table th {
+  color: var(--color-text-muted);
+  font-weight: 600;
+  background: var(--color-bg-tertiary);
+}
+
+.code-archdoc-pregen-assumptions-box {
+  padding: 0.55rem 0.7rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-primary);
+  border: 1px dashed var(--color-warning);
+}
+
+.code-archdoc-pregen-slot-list,
+.code-archdoc-pregen-proposed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.code-archdoc-pregen-slot-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.6rem 0.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-primary);
+}
+
+.code-archdoc-pregen-slot-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.code-archdoc-pregen-slot-points {
+  margin: 0;
+  padding-left: 1.1rem;
+  font-size: 0.78rem;
+  color: var(--color-text-secondary);
+}
+
+.code-archdoc-pregen-proposed-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-primary);
+  font-size: 0.78rem;
+}
+
+.code-archdoc-pregen-proposed-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.code-archdoc-pregen-proposed-add {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr 1fr auto;
+  gap: 0.45rem;
+  align-items: center;
+}

@@ -367,12 +367,66 @@ func (c *ServeClient) SwitchModel(ctx context.Context, sessionID string, model a
 	return c.doJSON(ctx, http.MethodPost, "/api/session/"+sessionID+"/model", body, nil)
 }
 
+// ProbeSession 调用 GET /api/session/{id} 独立探活，兼容裸 JSON 与 {"data": ...} 包装响应，
+// 并核验会话真实存活且 location.directory == filepath.Clean(expectedWorkDir)（ADR-16 D-2）。
+func (c *ServeClient) ProbeSession(ctx context.Context, sessionID, expectedWorkDir string) error {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return errors.New("session_id 为空")
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	var raw json.RawMessage
+	if err := c.doJSON(probeCtx, http.MethodGet, "/api/session/"+url.PathEscape(sid), nil, &raw); err != nil {
+		return fmt.Errorf("探测 OpenCode 会话 %s 失败: %w", sid, err)
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return fmt.Errorf("探测 OpenCode 会话 %s 返回空响应", sid)
+	}
+	type probePayload struct {
+		ID        string `json:"id"`
+		Directory string `json:"directory"`
+		Location  struct {
+			Directory string `json:"directory"`
+		} `json:"location"`
+	}
+	var resp struct {
+		probePayload
+		Data *probePayload `json:"data"`
+	}
+	if err := json.Unmarshal(trimmed, &resp); err != nil {
+		return fmt.Errorf("解析 OpenCode 会话 %s 响应失败: %w", sid, err)
+	}
+	item := resp.probePayload
+	if resp.Data != nil && (strings.TrimSpace(resp.Data.ID) != "" || strings.TrimSpace(resp.Data.Directory) != "" || strings.TrimSpace(resp.Data.Location.Directory) != "") {
+		item = *resp.Data
+	}
+	if strings.TrimSpace(item.ID) == "" {
+		return fmt.Errorf("探测 OpenCode 会话 %s 响应缺少 id", sid)
+	}
+	if exp := strings.TrimSpace(expectedWorkDir); exp != "" {
+		actualDir := strings.TrimSpace(item.Location.Directory)
+		if actualDir == "" {
+			actualDir = strings.TrimSpace(item.Directory)
+		}
+		if actualDir == "" {
+			return fmt.Errorf("会话 %s 缺少 directory 字段，无法确认工作目录一致性", sid)
+		}
+		if filepath.Clean(actualDir) != filepath.Clean(exp) {
+			return fmt.Errorf("会话 %s 工作目录不匹配: want=%q got=%q", sid, filepath.Clean(exp), filepath.Clean(actualDir))
+		}
+	}
+	return nil
+}
+
 // DeleteSession 调用 DELETE /api/session/{id} 释放不再需要的会话内存。
 func (c *ServeClient) DeleteSession(ctx context.Context, sessionID string) error {
 	if strings.TrimSpace(sessionID) == "" {
 		return nil
 	}
-	return c.doJSON(ctx, http.MethodDelete, "/api/session/"+sessionID, nil, nil)
+	return c.doJSON(ctx, http.MethodDelete, "/api/session/"+url.PathEscape(strings.TrimSpace(sessionID)), nil, nil)
 }
 
 // Interrupt 调用 POST /api/session/{id}/interrupt 立即中断上游流。
@@ -385,7 +439,7 @@ func (c *ServeClient) Interrupt(ctx context.Context, sessionID string) error {
 	return c.doJSON(intCtx, http.MethodPost, "/api/session/"+sessionID+"/interrupt", map[string]any{}, nil)
 }
 
-// RunDocument 创建新会话并按 ADR-15 P0-3 在同会话内逐槽位/小批执行生成，每批校验通过立即回调落盘。
+// RunDocument 创建新会话或经 6 项校验交接温会话，并按 ADR-15/16 在同会话内逐槽位/小批执行生成，每批校验通过立即回调落盘。
 func (c *ServeClient) RunDocument(ctx context.Context, req agent.DocGenRequest, onEvent agent.EventHandler) (*agent.DocGenResult, error) {
 	taskTimeout := req.TaskTimeout
 	if taskTimeout <= 0 {
@@ -398,15 +452,32 @@ func (c *ServeClient) RunDocument(ctx context.Context, req agent.DocGenRequest, 
 		return nil, err
 	}
 
-	sessionID, err := c.CreateSession(taskCtx, req.WorkDir, req.Model)
-	if err != nil {
-		return nil, err
+	var (
+		sessionID      string
+		includeEnvTour = true
+	)
+	warmID := strings.TrimSpace(req.WarmSessionID)
+	if warmID != "" && (req.WarmInstanceGen == 0 || req.WarmInstanceGen == c.instanceGen) {
+		if probeErr := c.ProbeSession(taskCtx, warmID, req.WorkDir); probeErr == nil {
+			if swErr := c.SwitchModel(taskCtx, warmID, req.Model); swErr == nil {
+				sessionID = warmID
+				includeEnvTour = !req.SkipWorkspaceBootstrap
+			}
+		}
+	}
+	if sessionID == "" {
+		newID, err := c.CreateSession(taskCtx, req.WorkDir, req.Model)
+		if err != nil {
+			return nil, err
+		}
+		sessionID = newID
+		includeEnvTour = true
 	}
 
 	return c.runSlotBatches(taskCtx, sessionID, req.RunAttemptID, req.BaseRevisionNo, req.DocTypeSlug, req.DocTypeName,
 		req.SystemPrompt, req.RepoMapSummary, req.RefDocsContext, req.ModuleDigestsContext, req.ReviewGuidance,
 		req.IntentKind, req.GenerationBriefContext,
-		req.Slots, req.BatchSize, req.IdleTimeout, req.OnSlotCompleted, onEvent, true, true)
+		req.Slots, req.BatchSize, req.IdleTimeout, req.OnSlotCompleted, onEvent, includeEnvTour, true)
 }
 
 // ContinueSession 复用既有会话续跑缺失槽位（先切模，再逐批补齐）。
@@ -455,8 +526,15 @@ func (c *ServeClient) SendChatTurn(ctx context.Context, req agent.ChatTurnReques
 		sessionID = newID
 		rebuilt = true
 	} else {
-		// 尝试切模（若旧会话已被服务端回收导致 404，则无感重建）
-		if err := c.SwitchModel(turnCtx, sessionID, req.Model); err != nil {
+		// 先独立探活（避免默认模型下 SwitchModel 为空操作造成假阳性），再切模；任一失败则安全无感重建
+		if probeErr := c.ProbeSession(turnCtx, sessionID, req.WorkDir); probeErr != nil {
+			newID, cErr := c.CreateSession(turnCtx, req.WorkDir, req.Model)
+			if cErr != nil {
+				return nil, fmt.Errorf("重建 OpenCode 会话失败: %w", cErr)
+			}
+			sessionID = newID
+			rebuilt = true
+		} else if err := c.SwitchModel(turnCtx, sessionID, req.Model); err != nil {
 			newID, cErr := c.CreateSession(turnCtx, req.WorkDir, req.Model)
 			if cErr != nil {
 				return nil, fmt.Errorf("重建 OpenCode 会话失败: %w", cErr)

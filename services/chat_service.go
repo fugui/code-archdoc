@@ -223,6 +223,7 @@ type ChatService struct {
 	reviewRepo  ReviewCommentRepo
 	moduleRepo  ModuleRepo
 	masterRepo  SharedMasterRepo
+	taskRepo    TaskRepo
 	refDocSvc   *RefDocService
 	ocModelSvc  *OpenCodeModelService
 	llmClient   *llm.Client
@@ -270,6 +271,12 @@ func (s *ChatService) WithReviewCommentRepo(reviewRepo ReviewCommentRepo) *ChatS
 func (s *ChatService) WithModuleContext(moduleRepo ModuleRepo, masterRepo SharedMasterRepo) *ChatService {
 	s.moduleRepo = moduleRepo
 	s.masterRepo = masterRepo
+	return s
+}
+
+// WithTaskRepo 注入任务仓储，支持首次创建 ChatSession 时从最新 GenTask 自动回填温会话种子（ADR-16 D-2 第 2→3 段接力）。
+func (s *ChatService) WithTaskRepo(taskRepo TaskRepo) *ChatService {
+	s.taskRepo = taskRepo
 	return s
 }
 

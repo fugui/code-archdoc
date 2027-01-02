@@ -58,7 +58,9 @@ func (r *pollerTestAgentRunner) SendChatTurn(ctx context.Context, req agent.Chat
 	}
 	return &agent.ChatTurnResult{SessionID: "ses-chat", InstanceGen: 1, PromptMsgID: "msg-1", AnswerText: "ok"}, nil
 }
-func (r *pollerTestAgentRunner) Interrupt(_ context.Context, _ string) error { return nil }
+func (r *pollerTestAgentRunner) Interrupt(_ context.Context, _ string) error       { return nil }
+func (r *pollerTestAgentRunner) ProbeSession(_ context.Context, _, _ string) error { return nil }
+func (r *pollerTestAgentRunner) DeleteSession(_ context.Context, _ string) error   { return nil }
 
 func TestSlotRetryVersionLockAndUnboundManualChatPreserve_T_ADR10_12(t *testing.T) {
 	ctx := context.Background()

@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"code-archdoc/config"
+	"code-archdoc/models"
+	"code-archdoc/pkg/agent"
 )
 
 const (
@@ -58,19 +60,30 @@ type PublishStorageStatVO struct {
 	PublishedFiles int   `json:"published_files"`
 }
 
-// ResourceReaper 实现受 ActiveLeaseManager 硬保护的双级 LRU 磁盘配额回收与存储观测统计（F-27）。
+// ResourceReaper 实现受 ActiveLeaseManager 硬保护的双级 LRU 磁盘配额回收与存储观测统计（F-27 / ADR-16）。
 type ResourceReaper struct {
-	cfg       ReaperConfig
-	snapRepo  SnapshotRepo
-	govRepo   GovernanceRepo
-	leaseMgr  *ActiveLeaseManager
-	scheduler *TaskScheduler
+	cfg         ReaperConfig
+	snapRepo    SnapshotRepo
+	govRepo     GovernanceRepo
+	leaseMgr    *ActiveLeaseManager
+	scheduler   *TaskScheduler
+	preGenRepo  PreGenSessionRepo
+	taskRepo    TaskRepo
+	agentRunner agent.AgentRunner
 
 	reapMu   sync.Mutex
 	lifeMu   sync.Mutex
 	started  bool
 	stopFunc context.CancelFunc
 	wg       sync.WaitGroup
+}
+
+// WithPreGenReaper 注入 ADR-16 前置对齐会话仓储、任务仓储与 AgentRunner，启用三项保底回收（僵尸轮次/2h空闲内存/7d草稿过期，严禁过期 confirmed）。
+func (r *ResourceReaper) WithPreGenReaper(preGenRepo PreGenSessionRepo, taskRepo TaskRepo, runner agent.AgentRunner) *ResourceReaper {
+	r.preGenRepo = preGenRepo
+	r.taskRepo = taskRepo
+	r.agentRunner = runner
+	return r
 }
 
 // NewResourceReaper 构造磁盘配额回收与统计服务。
@@ -182,7 +195,81 @@ func (r *ResourceReaper) Reap(ctx context.Context) (*ReapResultVO, error) {
 		res.FreedBytes += rFreed
 	}
 
+	// 4. ADR-16 前置交互对齐会话三项保底清理（崩溃僵尸轮次、2h 空闲内存会话回收、7d 未确认草稿过期；严禁触碰 confirmed）
+	r.ReapPreGenSessions(ctx, time.Now())
+
 	return res, nil
+}
+
+// PreGenReapStats 记录一次前置对齐会话保底清理的统计结果（供监控与单测验证）。
+type PreGenReapStats struct {
+	RecoveredStuck       int
+	DeletedIdleSessions  int
+	ExpiredDraftSessions int64
+}
+
+// ReapPreGenSessions 执行 ADR-16 D-3.2 三项前置会话保底清理：
+// 1. 超过 (pregen_turn_timeout + 60s) 仍滞留 analyzing/synthesizing 的崩溃僵尸轮次 → round>=1 回退 awaiting_answers，否则标 failed；
+// 2. 非运行态且空闲超 2h 的 agent_session_id（confirmed 态须确保关联 GenTask 已终态）→ 调用 DeleteSession 释放内存并清空列；
+// 3. 仅对未确认草稿 (draft/awaiting_answers/blueprint_ready/failed) 空闲超 7d 标为 expired，严禁过期 confirmed 永久血缘档案。
+func (r *ResourceReaper) ReapPreGenSessions(ctx context.Context, now time.Time) PreGenReapStats {
+	var stats PreGenReapStats
+	if r == nil || r.preGenRepo == nil {
+		return stats
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+
+	turnTimeout := time.Duration(config.AppConfig.OpenCode.EffectivePreGenTurnTimeoutSeconds())*time.Second + 60*time.Second
+	stuckBefore := now.Add(-turnTimeout)
+	if stuckRows, err := r.preGenRepo.ListStuckRunning(ctx, stuckBefore); err == nil {
+		for _, row := range stuckRows {
+			nextStatus := models.PreGenStatusFailed
+			errMsg := "预分析/蓝图汇总轮次超时或服务异常中断，已自动恢复，请重试"
+			if row.RoundCount >= 1 {
+				nextStatus = models.PreGenStatusAwaitingAnswers
+				errMsg = "上一轮追问或蓝图汇总因超时/服务重启中断，已无损保留已完成问答结果，请重试"
+			}
+			ok, tErr := r.preGenRepo.TransitionPreGenStatus(ctx, row.ID, models.PreGenRunningStatuses, nextStatus, map[string]any{
+				"last_error": errMsg,
+			})
+			if tErr == nil && ok {
+				stats.RecoveredStuck++
+			}
+		}
+	}
+
+	idleBefore := now.Add(-2 * time.Hour)
+	if idleRows, err := r.preGenRepo.ListIdleWithAgentSession(ctx, idleBefore); err == nil {
+		for _, row := range idleRows {
+			sid := strings.TrimSpace(row.AgentSessionID)
+			if sid == "" {
+				continue
+			}
+			if row.Status == models.PreGenStatusConfirmed && row.GeneratedTaskID != nil && *row.GeneratedTaskID > 0 && r.taskRepo != nil {
+				if t, _, tErr := r.taskRepo.GetTaskWithSlots(ctx, *row.GeneratedTaskID); tErr == nil && t != nil {
+					if t.Status != models.TaskStatusReady && t.Status != models.TaskStatusFailed && t.Status != models.TaskStatusCanceled {
+						// 关联生成任务仍在运行，暂不回收会话内存
+						continue
+					}
+				}
+			}
+			if r.agentRunner != nil {
+				_ = r.agentRunner.DeleteSession(ctx, sid)
+			}
+			if cErr := r.preGenRepo.ClearAgentSessionID(ctx, row.ID); cErr == nil {
+				stats.DeletedIdleSessions++
+			}
+		}
+	}
+
+	expireBefore := now.Add(-7 * 24 * time.Hour)
+	if n, err := r.preGenRepo.ExpireInactiveDrafts(ctx, expireBefore); err == nil {
+		stats.ExpiredDraftSessions = n
+	}
+
+	return stats
 }
 
 func (r *ResourceReaper) reapSandboxes(ctx context.Context) (reaped int, freed int64, skipped int, err error) {

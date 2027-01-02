@@ -195,18 +195,19 @@ type DriftSection struct {
 
 // OpenCodeSection 定义单托管常驻 opencode serve 引擎配置（ADR-15 D-2 / §5.1）。
 type OpenCodeSection struct {
-	Enabled                *bool  `yaml:"enabled"`                  // 总开关，nil 视为 true
-	BinaryPath             string `yaml:"binary_path"`              // 可选显式路径；留空自动探测
-	Hostname               string `yaml:"hostname"`                 // 默认 127.0.0.1（严禁对外暴露）
-	Port                   int    `yaml:"port"`                     // 0 表示自动分配空闲高端口
-	DefaultEngine          string `yaml:"default_engine"`           // ADR-15 统一默认 "opencode"
-	MaxConcurrency         int    `yaml:"max_concurrency"`          // 并发生成会话上限，默认 2
-	TimeoutSeconds         int    `yaml:"timeout_seconds"`          // 单任务总时长硬上限（秒），默认 7200 (2h)
-	IdleTimeoutSeconds     int    `yaml:"idle_timeout_seconds"`     // 单轮无进展看门狗（秒），默认 1200 (20m)
-	HealthIntervalSeconds  int    `yaml:"health_interval_seconds"`  // /api/info 健康探测周期（秒），默认 30
-	RestartGraceSeconds    int    `yaml:"restart_grace_seconds"`    // 优雅重启 SIGTERM 宽限秒数，默认 5
-	ContinuationEnabled    *bool  `yaml:"continuation_enabled"`     // 是否允许同会话断点续跑，nil 视为 true
-	ContinuationMaxSeconds int    `yaml:"continuation_max_seconds"` // 兼容保留字段
+	Enabled                  *bool  `yaml:"enabled"`                     // 总开关，nil 视为 true
+	BinaryPath               string `yaml:"binary_path"`                 // 可选显式路径；留空自动探测
+	Hostname                 string `yaml:"hostname"`                    // 默认 127.0.0.1（严禁对外暴露）
+	Port                     int    `yaml:"port"`                        // 0 表示自动分配空闲高端口
+	DefaultEngine            string `yaml:"default_engine"`              // ADR-15 统一默认 "opencode"
+	MaxConcurrency           int    `yaml:"max_concurrency"`             // 并发生成会话上限，默认 2
+	TimeoutSeconds           int    `yaml:"timeout_seconds"`             // 单任务总时长硬上限（秒），默认 7200 (2h)
+	IdleTimeoutSeconds       int    `yaml:"idle_timeout_seconds"`        // 单轮无进展看门狗（秒），默认 1200 (20m)
+	PreGenTurnTimeoutSeconds int    `yaml:"pregen_turn_timeout_seconds"` // ADR-16 预分析/蓝图汇总单轮超时（秒），默认 300 (5m)
+	HealthIntervalSeconds    int    `yaml:"health_interval_seconds"`     // /api/info 健康探测周期（秒），默认 30
+	RestartGraceSeconds      int    `yaml:"restart_grace_seconds"`       // 优雅重启 SIGTERM 宽限秒数，默认 5
+	ContinuationEnabled      *bool  `yaml:"continuation_enabled"`        // 是否允许同会话断点续跑，nil 视为 true
+	ContinuationMaxSeconds   int    `yaml:"continuation_max_seconds"`    // 兼容保留字段
 }
 
 // EffectiveHostname 返回常驻服务监听地址（强制默认 127.0.0.1）。
@@ -281,6 +282,14 @@ func (s OpenCodeSection) EffectiveIdleTimeoutSeconds() int {
 		return 1200
 	}
 	return s.IdleTimeoutSeconds
+}
+
+// EffectivePreGenTurnTimeoutSeconds 返回 ADR-16 前置预分析与蓝图汇总单轮超时秒数（默认 300s / 5 分钟）。
+func (s OpenCodeSection) EffectivePreGenTurnTimeoutSeconds() int {
+	if s.PreGenTurnTimeoutSeconds <= 0 {
+		return 300
+	}
+	return s.PreGenTurnTimeoutSeconds
 }
 
 // EffectiveContinuationMaxSeconds 返回 --session 续跑阶段预算上限秒数（默认 180）。

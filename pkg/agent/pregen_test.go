@@ -114,3 +114,70 @@ func TestWrapUntrustedUserInputAndFormatBrief(t *testing.T) {
 		}
 	}
 }
+
+func TestExtractBalancedJSONAndParsePreGenOutputs(t *testing.T) {
+	rawAnalyze := `好的，这是我的分析结果（含花括号说明 {not json}）：
+` + "```json\n" + `{
+  "code_findings": [{"summary": "核心入口 {Submit}", "file_path": "motion/planner.cpp", "line_start": 10, "line_end": 30}],
+  "ref_doc_constraints": [{"ref_doc_id": 12, "version": 2, "constraint": "延迟 <= 2ms"}],
+  "impact_risks": [{"summary": "上游依赖兼容", "evidence": "motion/proto/a.proto:12"}],
+  "questions": [
+    {
+      "id": "q1",
+      "priority": "core_decision",
+      "title": "兼容性策略",
+      "prompt": "是否向后兼容扩展？",
+      "evidence": "motion/proto/a.proto:12",
+      "allow_multiple": false,
+      "options": [
+        {"id": "a", "label": "新增可选字段", "reason": "改动小", "recommended": true},
+        {"id": "b", "label": "新增 V2 RPC", "reason": "契约干净", "recommended": false}
+      ]
+    }
+  ]
+}
+` + "```\n以上。"
+
+	out, err := ParsePreGenAnalyzeOutput(rawAnalyze)
+	if err != nil {
+		t.Fatalf("ParsePreGenAnalyzeOutput failed: %v", err)
+	}
+	if len(out.CodeFindings) != 1 || len(out.Questions) != 1 || out.Questions[0].ID != "q1" {
+		t.Fatalf("unexpected parsed analyze output: %+v", out)
+	}
+
+	rawBlueprint := "说明前缀\n```json\n" + `{
+  "goal": "新增多轴急停联动保护接口",
+  "constraints": "延迟 <= 2ms",
+  "non_goals": "不改 EtherCAT",
+  "decisions": [{"question_id":"q1","question_title":"兼容性策略","chosen":"新增可选字段","is_default_assumption":false}],
+  "assumptions": [{"item":"手动 Reset 恢复","reason":"q2 未作答"}],
+  "slot_outline": [{"slot_id":"design_and_contracts","focus_points":["扩展 proto","状态机图"]}],
+  "proposed_items": [{"file_path":"motion/estop_coordinator.h","symbol_kind":"class","fq_symbol":"motion::EstopCoordinator"}]
+}` + "\n```"
+
+	bp, err := ParseFrozenBlueprint(rawBlueprint)
+	if err != nil {
+		t.Fatalf("ParseFrozenBlueprint failed: %v", err)
+	}
+	if len(bp.ProposedItems) != 1 || bp.ProposedItems[0].FilePath != "motion/estop_coordinator.h" {
+		t.Fatalf("unexpected parsed blueprint: %+v", bp)
+	}
+
+	// Reject unsafe proposed_items file_path
+	badBP := *bp
+	badBP.ProposedItems = []ProposedItemSpec{{FilePath: "../outside.h"}}
+	if err := ValidateFrozenBlueprint(&badBP); err == nil {
+		t.Fatal("expected ValidateFrozenBlueprint to reject path traversal in proposed_items")
+	}
+
+	// Reject oversized > 32KB blueprint
+	bigBP := *bp
+	bigBP.Assumptions = make([]FrozenAssumption, 400)
+	for i := range bigBP.Assumptions {
+		bigBP.Assumptions[i] = FrozenAssumption{Item: strings.Repeat("长假设说明", 30), Reason: "test"}
+	}
+	if err := ValidateFrozenBlueprint(&bigBP); err == nil {
+		t.Fatal("expected ValidateFrozenBlueprint to reject > 32KB payload")
+	}
+}

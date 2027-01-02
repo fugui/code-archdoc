@@ -205,6 +205,22 @@ func (m *ManagedServer) Interrupt(ctx context.Context, sessionID string) error {
 	return cli.Interrupt(ctx, sessionID)
 }
 
+func (m *ManagedServer) ProbeSession(ctx context.Context, sessionID, expectedWorkDir string) error {
+	cli, err := m.acquireClient()
+	if err != nil {
+		return err
+	}
+	return cli.ProbeSession(ctx, sessionID, expectedWorkDir)
+}
+
+func (m *ManagedServer) DeleteSession(ctx context.Context, sessionID string) error {
+	cli, err := m.acquireClient()
+	if err != nil {
+		return err
+	}
+	return cli.DeleteSession(ctx, sessionID)
+}
+
 // ListAvailableModels 代理查询常驻 opencode serve 当前合并宿主机配置后的可用模型目录。
 func (m *ManagedServer) ListAvailableModels(ctx context.Context) (*agent.ModelCatalog, error) {
 	cli, err := m.acquireClient()

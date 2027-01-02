@@ -176,6 +176,7 @@ type GenerateTaskRequest struct {
 	IntentKind       string           `json:"intent_kind,omitempty"`
 
 	// 内部重试/前置会话确认无损继承字段，不对外反序列化
+	PreGenSessionID          *uint          `json:"-"`
 	rawBriefJSON             datatypes.JSON `json:"-"`
 	inheritedRefSnapshotJSON datatypes.JSON `json:"-"`
 }
@@ -224,9 +225,11 @@ type GenTaskDetailVO struct {
 	Engine           string                            `json:"engine"`
 	ModelOverride    string                            `json:"model_override,omitempty"`
 	RunAttemptID     string                            `json:"run_attempt_id,omitempty"`
+	InstanceGen      int64                             `json:"instance_gen,omitempty"`
 	AgentSessionID   string                            `json:"agent_session_id,omitempty"`
 	PromptMsgID      string                            `json:"prompt_msg_id,omitempty"`
 	BaseRevisionNo   int                               `json:"base_revision_no,omitempty"`
+	PreGenSessionID  *uint                             `json:"pregen_session_id,omitempty"`
 	Priority         string                            `json:"priority"`
 	DocTypes         []string                          `json:"doc_types"`
 	TargetDocumentID *uint                             `json:"target_document_id,omitempty"`
@@ -284,6 +287,7 @@ type GenerationOrchestrator struct {
 	govRepo     GovernanceRepo
 	moduleRepo  ModuleRepo
 	reviewRepo  ReviewCommentRepo
+	preGenRepo  PreGenSessionRepo
 	moduleSvc   *ModuleService
 	rbacSvc     *RBACService
 	refDocSvc   *RefDocService
@@ -326,6 +330,12 @@ func (o *GenerationOrchestrator) WithReviewCommentRepo(reviewRepo ReviewCommentR
 // WithRefDocService 注入架构参考文档服务，用于任务创建期冻结参考文档版本快照及执行期 Prompt/Verifier 注入（ADR-10）。
 func (o *GenerationOrchestrator) WithRefDocService(refDocSvc *RefDocService) *GenerationOrchestrator {
 	o.refDocSvc = refDocSvc
+	return o
+}
+
+// WithPreGenRepo 注入前置交互对齐会话仓储，用于 GenTask 温会话 6 项校验交接（ADR-16 D-2）。
+func (o *GenerationOrchestrator) WithPreGenRepo(repo PreGenSessionRepo) *GenerationOrchestrator {
+	o.preGenRepo = repo
 	return o
 }
 
@@ -672,6 +682,7 @@ func (o *GenerationOrchestrator) SubmitGenerateTask(
 			TaskKind:                 taskKind,
 			Engine:                   engine,
 			ModelOverride:            modelOverride,
+			PreGenSessionID:          req.PreGenSessionID,
 			Priority:                 models.TaskPriorityInteractive,
 			DocTypesJSON:             datatypes.JSON(docTypesJSON),
 			ReferenceDocSnapshotJSON: refSnapJSON,
@@ -1236,6 +1247,7 @@ func (o *GenerationOrchestrator) RetryTask(
 			Engine:                   engineInput,
 			Model:                    task.ModelOverride,
 			IntentKind:               task.IntentKind,
+			PreGenSessionID:          task.PreGenSessionID,
 			rawBriefJSON:             task.GenerationBriefJSON,
 			inheritedRefSnapshotJSON: task.ReferenceDocSnapshotJSON,
 		}, operatorID)
@@ -1702,9 +1714,11 @@ func toGenTaskDetailVO(t *models.GenTask, repoName, commitSHA string, slots []mo
 		Engine:           models.NormalizeEngine(t.Engine),
 		ModelOverride:    t.ModelOverride,
 		RunAttemptID:     t.RunAttemptID,
+		InstanceGen:      t.InstanceGen,
 		AgentSessionID:   t.AgentSessionID,
 		PromptMsgID:      t.PromptMsgID,
 		BaseRevisionNo:   t.BaseRevisionNo,
+		PreGenSessionID:  t.PreGenSessionID,
 		Priority:         t.Priority,
 		DocTypes:         docTypes,
 		TargetDocumentID: t.TargetDocumentID,

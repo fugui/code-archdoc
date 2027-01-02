@@ -98,6 +98,14 @@ func (f *fakeAgentRunner) Interrupt(_ context.Context, sessionID string) error {
 	return nil
 }
 
+func (f *fakeAgentRunner) ProbeSession(_ context.Context, _ string, _ string) error {
+	return nil
+}
+
+func (f *fakeAgentRunner) DeleteSession(_ context.Context, _ string) error {
+	return nil
+}
+
 func createTempGitRepoWithModules(t *testing.T) (string, string) {
 	t.Helper()
 	dir := t.TempDir()
