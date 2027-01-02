@@ -283,7 +283,7 @@ export const PreGenStepQA: React.FC<PreGenStepQAProps> = ({
             <div className="code-archdoc-pregen-followup-box">
               <input
                 type="text"
-                className="code-archdoc-input"
+                className="code-input code-archdoc-input-full"
                 placeholder="可选：补充希望 AI 进一步深挖的边界或约束，再点击发起追问..."
                 value={followUpHint}
                 onChange={(e) => onChangeFollowUpHint(e.target.value)}
@@ -367,7 +367,7 @@ export const PreGenStepQA: React.FC<PreGenStepQAProps> = ({
                       </div>
                       <input
                         type="text"
-                        className="code-archdoc-input code-archdoc-pregen-custom-input"
+                        className="code-input code-archdoc-input-full code-archdoc-pregen-custom-input"
                         maxLength={500}
                         disabled={analyzing}
                         placeholder="自定义补充说明（选填，最多 500 字）"

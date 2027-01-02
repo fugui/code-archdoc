@@ -202,17 +202,26 @@ export const RefDocSelectionTree: React.FC<RefDocSelectionTreeProps> = ({
     <div className="code-archdoc-refdoc-panel">
       <div className="code-archdoc-refdoc-panel-head">
         <div className="code-archdoc-reftree-summary">
-          <span className="code-archdoc-field-label">
-            <BookOpen size={13} className="code-archdoc-inline-icon" /> 生效架构参考文档（Agent 只读检索目录）
+          <span
+            className="code-archdoc-field-label"
+            title="已选文档将以只读目录挂载给 OpenCode 按需搜索查阅，不会全量注入上下文窗口。"
+          >
+            <BookOpen size={13} className="code-archdoc-inline-icon" /> 架构参考文档
           </span>
           {loading ? (
             <span className="text-muted">加载中...</span>
           ) : docs.length === 0 ? (
             <span className="text-muted">当前作用域未绑定</span>
           ) : (
-            <span className="code-badge code-badge--info">
-              已选 {stats.includedCount}/{docs.length} 篇 · 知识库规模约 {formatRefDocTokenBadge(stats.includedTokens)}（按需检索）
+            <span
+              className="code-badge code-badge--primary"
+              title="已选文档将以只读目录挂载给 OpenCode 按需搜索查阅，不会全量注入上下文窗口。"
+            >
+              已选 {stats.includedCount}/{docs.length} 篇 · 约 {formatRefDocTokenBadge(stats.includedTokens)}
             </span>
+          )}
+          {!loading && docs.length > 0 && !expanded && summaryBreakdown && (
+            <span className="code-archdoc-reftree-breakdown">{summaryBreakdown}</span>
           )}
         </div>
         {!loading && docs.length > 0 && (
@@ -222,20 +231,10 @@ export const RefDocSelectionTree: React.FC<RefDocSelectionTreeProps> = ({
             onClick={() => setExpanded((prev) => !prev)}
           >
             {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-            <span>{expanded ? '收起范围' : '调整引用范围'}</span>
+            <span>{expanded ? '收起范围' : '调整范围'}</span>
           </button>
         )}
       </div>
-
-      {!loading && docs.length > 0 && (
-        <div className="text-muted">
-          已选文档将以只读目录挂载给 OpenCode 按需搜索查阅，不会全量注入上下文窗口。
-        </div>
-      )}
-
-      {!loading && docs.length > 0 && !expanded && summaryBreakdown && (
-        <div className="code-archdoc-reftree-breakdown">{summaryBreakdown}</div>
-      )}
 
       {isWholeRepoRollup && (
         <div className="text-muted">
@@ -245,6 +244,9 @@ export const RefDocSelectionTree: React.FC<RefDocSelectionTreeProps> = ({
 
       {!loading && docs.length > 0 && expanded && (
         <div className="code-archdoc-reftree-body">
+          <div className="code-archdoc-reftree-hint">
+            已选文档将以只读目录挂载给 OpenCode 按需搜索查阅，不会全量注入上下文窗口。
+          </div>
           <div className="code-archdoc-reftree-toolbar">
             <div className="code-archdoc-reftree-search-wrap">
               <Search size={13} className="code-archdoc-reftree-search-icon" />

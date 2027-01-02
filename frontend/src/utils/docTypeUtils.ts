@@ -15,9 +15,17 @@ export const DOC_TYPE_CATEGORY_PRESETS = [
 
 export const FALLBACK_DOC_CATEGORY = '其他文档';
 
+export const DOC_TYPE_ALL_CATEGORY = '__all__';
+
 export interface DocTypeCategoryGroup<T> {
   category: string;
   items: T[];
+}
+
+export interface DocTypeCategoryTab {
+  key: string;
+  label: string;
+  count: number;
 }
 
 export interface ScopeDocSummaryItem {
@@ -45,6 +53,67 @@ export function filterBaselineDocTypes<
   T extends Pick<DocTypeSummaryVO, 'exclude_from_baseline_coverage'>,
 >(docTypes: readonly T[]): T[] {
   return docTypes.filter((dt) => !dt.exclude_from_baseline_coverage);
+}
+
+/**
+ * 解析基线文档类型的 slug 列表；若全部为非基线专项模板，则回退为全部 slug。
+ */
+export function resolveBaselineDocTypeSlugs<
+  T extends Pick<DocTypeSummaryVO, 'slug' | 'exclude_from_baseline_coverage'>,
+>(docTypes: readonly T[]): string[] {
+  const baseline = filterBaselineDocTypes(docTypes);
+  const source = baseline.length > 0 ? baseline : docTypes;
+  return source.map((dt) => dt.slug);
+}
+
+/**
+ * 构建文档类型选择器顶部分类胶囊 Tabs（首项固定为「全部」，其余按预设分组顺序排列）。
+ */
+export function buildDocTypeCategoryTabs<
+  T extends Pick<DocTypeSummaryVO, 'category'>,
+>(docTypes: readonly T[]): DocTypeCategoryTab[] {
+  const groups = groupDocTypesByCategory(docTypes);
+  return [
+    { key: DOC_TYPE_ALL_CATEGORY, label: '全部', count: docTypes.length },
+    ...groups.map((grp) => ({
+      key: grp.category,
+      label: grp.category,
+      count: grp.items.length,
+    })),
+  ];
+}
+
+/**
+ * 按分类与搜索关键字联合过滤文档类型列表（匹配中文名、简称、slug、描述与分类名）。
+ */
+export function filterDocTypesForPicker<
+  T extends Pick<DocTypeSummaryVO, 'slug' | 'display_name' | 'short_name' | 'category' | 'description'>,
+>(
+  docTypes: readonly T[],
+  options: { category?: string; query?: string },
+): T[] {
+  const cat = (options.category ?? '').trim();
+  const q = (options.query ?? '').trim().toLowerCase();
+
+  return docTypes.filter((dt) => {
+    if (cat && cat !== DOC_TYPE_ALL_CATEGORY && getDocTypeCategory(dt) !== cat) {
+      return false;
+    }
+    if (!q) {
+      return true;
+    }
+    const haystack = [
+      dt.display_name,
+      dt.short_name,
+      dt.slug,
+      dt.description,
+      getDocTypeCategory(dt),
+    ]
+      .filter(Boolean)
+      .join('\n')
+      .toLowerCase();
+    return haystack.includes(q);
+  });
 }
 
 /**

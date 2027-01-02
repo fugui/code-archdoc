@@ -219,7 +219,7 @@ export const PreGenStepBlueprint: React.FC<PreGenStepBlueprintProps> = ({
                 {!isLocked && (
                   <input
                     type="text"
-                    className="code-archdoc-input"
+                    className="code-input code-archdoc-input-full"
                     placeholder="可选：为该槽位追加单章补充写作指令..."
                     value={sl.extra_instruction ?? ''}
                     onChange={(e) => updateSlotExtra(sl.slot_id, e.target.value)}
@@ -265,21 +265,21 @@ export const PreGenStepBlueprint: React.FC<PreGenStepBlueprintProps> = ({
           <div className="code-archdoc-pregen-proposed-add">
             <input
               type="text"
-              className="code-archdoc-input"
+              className="code-input code-archdoc-input-full"
               placeholder="拟新增相对路径，如 motion/estop_coordinator.h"
               value={newPath}
               onChange={(e) => setNewPath(e.target.value)}
             />
             <input
               type="text"
-              className="code-archdoc-input"
+              className="code-input code-archdoc-input-full"
               placeholder="拟新增符号名（选填）"
               value={newSymbol}
               onChange={(e) => setNewSymbol(e.target.value)}
             />
             <input
               type="text"
-              className="code-archdoc-input"
+              className="code-input code-archdoc-input-full"
               placeholder="说明（选填）"
               value={newNote}
               onChange={(e) => setNewNote(e.target.value)}

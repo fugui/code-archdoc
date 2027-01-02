@@ -1,5 +1,5 @@
 import React from 'react';
-import { Compass, RotateCcw, Trash2, Zap } from 'lucide-react';
+import { CheckCircle2, Compass, RotateCcw, Trash2, Zap } from 'lucide-react';
 import type { InteractionMode } from '../../types';
 
 export interface ActiveDraftSummary {
@@ -53,13 +53,17 @@ export const ModeSwitchCards: React.FC<ModeSwitchCardsProps> = ({
         >
           <div className="code-archdoc-mode-card-head">
             <span className="code-archdoc-mode-card-icon code-archdoc-mode-card-icon--direct">
-              <Zap size={16} />
+              <Zap size={15} />
             </span>
             <span className="code-archdoc-mode-card-title">直接反推</span>
             <span className="code-badge code-badge--muted">快捷轨</span>
+            {mode === 'direct' && (
+              <CheckCircle2 size={16} className="code-archdoc-mode-card-check" aria-hidden="true" />
+            )}
           </div>
-          <div className="code-archdoc-mode-card-sub">现状速出 · 支持多选与批量</div>
-          <div className="code-archdoc-mode-card-desc">适合常规同步、刷新与定时补档，可选附带简洁写作说明</div>
+          <div className="code-archdoc-mode-card-desc">
+            基于当前源码快速生成，支持多篇与批量，适合日常同步与补档
+          </div>
         </button>
 
         <button
@@ -83,18 +87,20 @@ export const ModeSwitchCards: React.FC<ModeSwitchCardsProps> = ({
         >
           <div className="code-archdoc-mode-card-head">
             <span className="code-archdoc-mode-card-icon code-archdoc-mode-card-icon--guided">
-              <Compass size={16} />
+              <Compass size={15} />
             </span>
             <span className="code-archdoc-mode-card-title">引导共创</span>
             <span className="code-badge code-badge--purple">单篇深度</span>
+            {mode === 'guided' && (
+              <CheckCircle2 size={16} className="code-archdoc-mode-card-check" aria-hidden="true" />
+            )}
           </div>
-          <div className="code-archdoc-mode-card-sub">先析后问、定蓝图后生成 · 单篇深度</div>
           <div className="code-archdoc-mode-card-desc">
             {batchMode
               ? '批量模式已锁定为直接反推；单模块或整仓入口可开启引导共创'
               : guidedDisabled && guidedDisabledHint
                 ? guidedDisabledHint
-                : '适合核心模块深挖、新特性与变更设计，先对齐边界再动笔'}
+                : '先探索源码并澄清关键问题，确认蓝图后再生成，适合核心模块深挖与方案设计'}
           </div>
         </button>
       </div>

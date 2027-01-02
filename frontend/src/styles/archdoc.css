@@ -467,8 +467,41 @@ body {
 .code-archdoc-task-mode-row {
   display: flex;
   align-items: center;
-  gap: 1.25rem;
+  flex-wrap: wrap;
+  gap: 0.65rem 1.25rem;
   font-size: 0.84rem;
+}
+
+.code-archdoc-task-mode-label {
+  color: var(--color-text-secondary);
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.code-archdoc-engine-hint-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.76rem;
+  color: var(--color-text-muted);
+  line-height: 1.4;
+}
+
+.code-archdoc-input-full {
+  width: 100%;
+}
+
+.code-archdoc-char-hint--warn {
+  color: var(--color-warning);
+  font-size: 0.76rem;
+  font-weight: 500;
+}
+
+.code-archdoc-footer-hint {
+  font-size: 0.78rem;
+  color: var(--color-warning);
+  line-height: 1.35;
 }
 
 .code-archdoc-radio-label {
@@ -1156,7 +1189,7 @@ body {
   padding: 0.2rem;
   border-radius: var(--radius-md);
   border: 1px solid var(--color-border-subtle);
-  background: var(--color-bg-subtle);
+  background: var(--color-bg-muted);
   gap: 0.25rem;
 }
 
@@ -1201,7 +1234,7 @@ body {
   padding: 0.55rem 0.8rem;
   border-radius: var(--radius-sm);
   border: 1px solid var(--color-info-border, var(--color-border-subtle));
-  background: var(--color-info-subtle, var(--color-bg-subtle));
+  background: var(--color-info-subtle);
   color: var(--color-text-secondary);
   font-size: 0.78rem;
   line-height: 1.45;
@@ -1296,11 +1329,11 @@ body {
 .code-archdoc-refdoc-panel {
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
-  padding: 0.65rem 0.85rem;
+  gap: 0.45rem;
+  padding: 0.6rem 0.85rem;
   border-radius: var(--radius-md);
   border: 1px solid var(--color-border-subtle);
-  background: var(--color-bg-subtle);
+  background: var(--color-bg-muted);
 }
 
 .code-archdoc-refdoc-panel-head {
@@ -1357,7 +1390,7 @@ body {
   flex-wrap: wrap;
   padding: 0.45rem 0.65rem;
   border-radius: var(--radius-sm);
-  background: var(--color-bg-subtle);
+  background: var(--color-bg-muted);
   border: 1px solid var(--color-border-subtle);
   font-size: 0.78rem;
 }
@@ -1368,7 +1401,7 @@ body {
   gap: 0.4rem;
   padding: 0.5rem 0.7rem;
   border-radius: var(--radius-sm);
-  background: var(--color-bg-subtle);
+  background: var(--color-bg-muted);
   border: 1px solid var(--color-border-subtle);
   font-size: 0.78rem;
 }
@@ -1399,7 +1432,7 @@ body {
   gap: 0.35rem;
   padding: 0.5rem 0.7rem;
   border-radius: var(--radius-sm);
-  background: var(--color-bg-subtle);
+  background: var(--color-bg-muted);
   border: 1px solid var(--color-border-subtle);
   font-size: 0.78rem;
 }
@@ -1448,7 +1481,7 @@ body {
   gap: 0.5rem;
   padding: 0.65rem 1.1rem;
   border-bottom: 1px solid var(--color-border-subtle);
-  background: var(--color-bg-subtle);
+  background: var(--color-bg-muted);
 }
 
 .code-archdoc-refdoc-body {
@@ -1772,7 +1805,12 @@ body {
 .code-archdoc-reftree-breakdown {
   font-size: 0.74rem;
   color: var(--color-text-muted);
-  margin-top: 0.25rem;
+}
+
+.code-archdoc-reftree-hint {
+  font-size: 0.74rem;
+  color: var(--color-text-muted);
+  line-height: 1.45;
 }
 
 .code-archdoc-reftree-body {
@@ -1919,7 +1957,7 @@ body {
 }
 
 /* ============================================================
- * ADR-16: 双模式切换卡、写作说明折叠区与引导共创向导样式
+ * ADR-16: 双模式切换卡、文档类型选择器与引导共创向导样式
  * ============================================================ */
 
 .code-archdoc-mode-switch-wrap {
@@ -1939,14 +1977,14 @@ body {
   flex-direction: column;
   align-items: flex-start;
   gap: 0.35rem;
-  padding: 0.8rem 0.95rem;
+  padding: 0.7rem 0.9rem;
   border-radius: var(--radius-md);
-  border: 1px solid var(--color-border);
-  background: var(--color-bg-secondary);
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-bg-surface);
   color: var(--color-text-primary);
   text-align: left;
   cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+  transition: var(--transition-fast);
 }
 
 .code-archdoc-mode-card:hover:not(:disabled) {
@@ -1956,12 +1994,12 @@ body {
 
 .code-archdoc-mode-card--active {
   border-color: var(--color-primary);
-  background: var(--color-primary-bg);
-  box-shadow: 0 0 0 1px var(--color-primary);
+  background: var(--color-primary-subtle);
+  box-shadow: 0 0 0 1px var(--color-primary-border);
 }
 
 .code-archdoc-mode-card--disabled {
-  opacity: 0.65;
+  opacity: 0.6;
   cursor: not-allowed;
 }
 
@@ -1970,6 +2008,12 @@ body {
   align-items: center;
   gap: 0.45rem;
   width: 100%;
+}
+
+.code-archdoc-mode-card-check {
+  margin-left: auto;
+  color: var(--color-primary);
+  flex-shrink: 0;
 }
 
 .code-archdoc-mode-card-icon {
@@ -1983,13 +2027,13 @@ body {
 }
 
 .code-archdoc-mode-card-icon--direct {
-  background: var(--color-bg-tertiary);
+  background: var(--color-bg-elevated);
   color: var(--color-primary);
 }
 
 .code-archdoc-mode-card-icon--guided {
-  background: var(--color-bg-tertiary);
-  color: var(--color-info, var(--color-primary));
+  background: var(--color-purple-subtle);
+  color: var(--color-purple);
 }
 
 .code-archdoc-mode-card-title {
@@ -1998,15 +2042,9 @@ body {
   color: var(--color-text-primary);
 }
 
-.code-archdoc-mode-card-sub {
-  font-size: 0.78rem;
-  font-weight: 500;
-  color: var(--color-text-secondary);
-}
-
 .code-archdoc-mode-card-desc {
-  font-size: 0.74rem;
-  color: var(--color-text-muted);
+  font-size: 0.76rem;
+  color: var(--color-text-secondary);
   line-height: 1.45;
 }
 
@@ -2015,10 +2053,10 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: 0.65rem 0.85rem;
+  padding: 0.6rem 0.85rem;
   border-radius: var(--radius-md);
-  border: 1px solid var(--color-primary);
-  background: var(--color-primary-bg);
+  border: 1px solid var(--color-primary-border);
+  background: var(--color-primary-subtle);
   font-size: 0.8rem;
   color: var(--color-text-primary);
 }
@@ -2037,10 +2075,334 @@ body {
   flex-shrink: 0;
 }
 
-.code-archdoc-brief-collapse {
-  border: 1px solid var(--color-border);
+/* ── 紧凑可筛选文档类型选择器 (DocTypePicker) ── */
+
+.code-archdoc-dtpicker {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.code-archdoc-dtpicker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.code-archdoc-dtpicker-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.78rem;
+}
+
+.code-archdoc-dtpicker-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-wrap: wrap;
+}
+
+.code-archdoc-dtpicker-selected-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.65rem 0.8rem;
   border-radius: var(--radius-md);
-  background: var(--color-bg-secondary);
+  border: 1px solid var(--color-primary-border);
+  background: var(--color-primary-subtle);
+}
+
+.code-archdoc-dtpicker-selected-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.code-archdoc-dtpicker-selected-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.code-archdoc-dtpicker-selected-title {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.code-archdoc-dtpicker-selected-desc {
+  font-size: 0.76rem;
+  color: var(--color-text-secondary);
+  line-height: 1.45;
+}
+
+.code-archdoc-dtpicker-toggle-btn {
+  flex-shrink: 0;
+}
+
+.code-archdoc-dtpicker-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.65rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-app);
+}
+
+.code-archdoc-dtpicker-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+}
+
+.code-archdoc-dtpicker-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  flex: 1;
+  min-width: 220px;
+}
+
+.code-archdoc-dtpicker-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.22rem 0.55rem;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-bg-surface);
+  color: var(--color-text-secondary);
+  font-size: 0.74rem;
+  cursor: pointer;
+  transition: var(--transition-fast);
+}
+
+.code-archdoc-dtpicker-tab:hover:not(:disabled) {
+  border-color: var(--color-primary);
+  color: var(--color-text-primary);
+}
+
+.code-archdoc-dtpicker-tab--active {
+  border-color: var(--color-primary);
+  background: var(--color-primary-subtle);
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.code-archdoc-dtpicker-tab-count {
+  font-family: var(--font-family-mono);
+  font-size: 0.68rem;
+  opacity: 0.75;
+}
+
+.code-archdoc-dtpicker-search {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 200px;
+  max-width: 260px;
+  flex-shrink: 0;
+}
+
+.code-archdoc-dtpicker-search-icon {
+  position: absolute;
+  left: 0.55rem;
+  color: var(--color-text-muted);
+  pointer-events: none;
+}
+
+.code-archdoc-dtpicker-search-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 1.65rem 0 1.75rem;
+  font-size: 0.76rem;
+}
+
+.code-archdoc-dtpicker-search-clear {
+  position: absolute;
+  right: 0.4rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  padding: 0;
+}
+
+.code-archdoc-dtpicker-search-clear:hover:not(:disabled) {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.code-archdoc-dtpicker-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.45rem;
+  max-height: 210px;
+  overflow-y: auto;
+  padding-right: 0.15rem;
+}
+
+.code-archdoc-dtpicker-list--tall {
+  max-height: 260px;
+}
+
+.code-archdoc-dtpicker-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-surface);
+  cursor: pointer;
+  min-width: 0;
+  transition: var(--transition-fast);
+}
+
+.code-archdoc-dtpicker-item:hover:not(.code-archdoc-dtpicker-item--disabled) {
+  border-color: var(--color-border-hover);
+  background: var(--color-bg-hover);
+}
+
+.code-archdoc-dtpicker-item--checked {
+  border-color: var(--color-primary);
+  background: var(--color-primary-subtle);
+}
+
+.code-archdoc-dtpicker-item--disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.code-archdoc-dtpicker-item input {
+  margin-top: 0.18rem;
+  flex-shrink: 0;
+}
+
+.code-archdoc-dtpicker-item-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.code-archdoc-dtpicker-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.code-archdoc-dtpicker-item-title {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.code-archdoc-dtpicker-item-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-shrink: 0;
+}
+
+.code-archdoc-dtpicker-item-slots {
+  font-size: 0.7rem;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+.code-archdoc-dtpicker-item-desc {
+  font-size: 0.72rem;
+  color: var(--color-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-archdoc-dtpicker-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 1.25rem 0.75rem;
+  font-size: 0.78rem;
+  color: var(--color-text-muted);
+}
+
+.code-archdoc-dtpicker-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  font-size: 0.74rem;
+}
+
+.code-archdoc-dtpicker-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.15rem 0.45rem;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--color-primary-border);
+  background: var(--color-primary-subtle);
+  color: var(--color-primary);
+  font-size: 0.72rem;
+  font-weight: 500;
+}
+
+.code-archdoc-dtpicker-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+  opacity: 0.75;
+}
+
+.code-archdoc-dtpicker-chip-remove:hover:not(:disabled) {
+  opacity: 1;
+}
+
+@media (max-width: 720px) {
+  .code-archdoc-dtpicker-list,
+  .code-archdoc-mode-cards,
+  .code-archdoc-intent-pills,
+  .code-archdoc-brief-grid-2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+.code-archdoc-brief-collapse {
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-muted);
 }
 
 .code-archdoc-brief-collapse-toggle {
@@ -2050,12 +2412,14 @@ body {
   width: 100%;
   padding: 0.55rem 0.75rem;
   border: none;
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--color-text-primary);
   font-size: 0.82rem;
   font-weight: 500;
   cursor: pointer;
   text-align: left;
+  transition: var(--transition-fast);
 }
 
 .code-archdoc-brief-collapse-toggle:hover {
@@ -2066,8 +2430,8 @@ body {
   display: flex;
   flex-direction: column;
   gap: 0.65rem;
-  padding: 0.25rem 0.75rem 0.75rem;
-  border-top: 1px solid var(--color-border-light, var(--color-border));
+  padding: 0.65rem 0.75rem 0.75rem;
+  border-top: 1px solid var(--color-border-subtle);
 }
 
 .code-archdoc-brief-field {
@@ -2086,42 +2450,70 @@ body {
   width: 100%;
   padding: 0.5rem 0.65rem;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--color-border);
-  background: var(--color-bg-primary);
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-bg-input);
   color: var(--color-text-primary);
   font-family: inherit;
   font-size: 0.82rem;
   line-height: 1.5;
   resize: vertical;
+  transition: var(--transition-fast);
 }
 
 .code-archdoc-textarea:focus {
   outline: none;
   border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-subtle);
 }
 
 .code-archdoc-pregen-wizard {
   display: flex;
   flex-direction: column;
-  gap: 0.9rem;
+  gap: 0.85rem;
 }
 
 .code-archdoc-pregen-stepper {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  display: flex;
+  align-items: center;
   gap: 0.5rem;
-  padding: 0.5rem 0.65rem;
+  padding: 0.5rem 0.8rem;
   border-radius: var(--radius-md);
-  border: 1px solid var(--color-border);
-  background: var(--color-bg-secondary);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-muted);
+}
+
+.code-archdoc-pregen-stepper-connector {
+  flex: 1;
+  height: 1px;
+  min-width: 16px;
+  background: var(--color-border-primary);
+}
+
+.code-archdoc-pregen-stepper-connector--done {
+  background: var(--color-success);
 }
 
 .code-archdoc-pregen-stepper-item {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 0.45rem;
+  border: none;
+  background: transparent;
+  padding: 0.2rem 0.35rem;
+  border-radius: var(--radius-sm);
   font-size: 0.8rem;
   color: var(--color-text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: default;
+}
+
+.code-archdoc-pregen-stepper-item--clickable {
+  cursor: pointer;
+}
+
+.code-archdoc-pregen-stepper-item--clickable:hover {
+  background: var(--color-bg-hover);
 }
 
 .code-archdoc-pregen-stepper-item--active {
@@ -2131,6 +2523,7 @@ body {
 
 .code-archdoc-pregen-stepper-item--done {
   color: var(--color-text-primary);
+  font-weight: 500;
 }
 
 .code-archdoc-pregen-stepper-dot {
@@ -2139,9 +2532,10 @@ body {
   justify-content: center;
   width: 1.35rem;
   height: 1.35rem;
-  border-radius: 999px;
-  border: 1px solid var(--color-border);
-  background: var(--color-bg-primary);
+  border-radius: var(--radius-full);
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-bg-surface);
+  color: var(--color-text-secondary);
   font-size: 0.72rem;
   font-weight: 600;
   flex-shrink: 0;
@@ -2150,13 +2544,19 @@ body {
 .code-archdoc-pregen-stepper-item--active .code-archdoc-pregen-stepper-dot {
   border-color: var(--color-primary);
   background: var(--color-primary);
-  color: var(--color-text-inverse, var(--color-bg-primary));
+  color: var(--color-text-white);
+}
+
+.code-archdoc-pregen-stepper-item--done .code-archdoc-pregen-stepper-dot {
+  border-color: var(--color-success);
+  background: var(--color-success);
+  color: var(--color-text-white);
 }
 
 .code-archdoc-pregen-step {
   display: flex;
   flex-direction: column;
-  gap: 0.85rem;
+  gap: 0.75rem;
 }
 
 .code-archdoc-pregen-section {
@@ -2165,8 +2565,8 @@ body {
   gap: 0.55rem;
   padding: 0.75rem 0.85rem;
   border-radius: var(--radius-md);
-  border: 1px solid var(--color-border);
-  background: var(--color-bg-secondary);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-muted);
 }
 
 .code-archdoc-intent-pills {
@@ -2180,14 +2580,33 @@ body {
   flex-direction: column;
   align-items: flex-start;
   gap: 0.2rem;
-  padding: 0.6rem 0.75rem;
+  padding: 0.55rem 0.75rem;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--color-border);
-  background: var(--color-bg-primary);
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-bg-surface);
   color: var(--color-text-secondary);
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   text-align: left;
   cursor: pointer;
+  transition: var(--transition-fast);
+}
+
+.code-archdoc-intent-pill:hover:not(:disabled) {
+  border-color: var(--color-primary);
+  background: var(--color-bg-hover);
+}
+
+.code-archdoc-intent-pill-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 0.4rem;
+}
+
+.code-archdoc-intent-pill-check {
+  color: var(--color-primary);
+  flex-shrink: 0;
 }
 
 .code-archdoc-intent-pill strong {
@@ -2197,7 +2616,8 @@ body {
 
 .code-archdoc-intent-pill--active {
   border-color: var(--color-primary);
-  background: var(--color-primary-bg);
+  background: var(--color-primary-subtle);
+  box-shadow: 0 0 0 1px var(--color-primary-border);
 }
 
 .code-archdoc-pregen-brief-head,
@@ -2223,12 +2643,13 @@ body {
   align-items: center;
   gap: 0.25rem;
   padding: 0.2rem 0.5rem;
-  border-radius: 999px;
-  border: 1px solid var(--color-border);
-  background: var(--color-bg-primary);
+  border-radius: var(--radius-full);
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-bg-surface);
   color: var(--color-text-secondary);
   font-size: 0.72rem;
   cursor: pointer;
+  transition: var(--transition-fast);
 }
 
 .code-archdoc-example-chip:hover:not(:disabled) {
@@ -2249,8 +2670,8 @@ body {
   gap: 0.65rem;
   padding: 0.55rem 0.75rem;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--color-warning);
-  background: var(--color-warning-bg, var(--color-bg-secondary));
+  border: 1px solid var(--color-warning-border);
+  background: var(--color-warning-subtle);
   color: var(--color-text-primary);
   font-size: 0.78rem;
 }
@@ -2267,16 +2688,16 @@ body {
   gap: 0.45rem;
   padding: 0.55rem 0.75rem;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--color-danger);
-  background: var(--color-danger-bg, var(--color-bg-secondary));
+  border: 1px solid var(--color-danger-border);
+  background: var(--color-danger-subtle);
   color: var(--color-danger);
   font-size: 0.78rem;
 }
 
 .code-archdoc-pregen-trace-box {
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-md);
-  background: var(--color-bg-secondary);
+  background: var(--color-bg-muted);
 }
 
 .code-archdoc-pregen-trace-head {
@@ -2306,7 +2727,7 @@ body {
   max-height: 150px;
   overflow-y: auto;
   padding: 0.45rem 0.75rem 0.65rem;
-  border-top: 1px solid var(--color-border);
+  border-top: 1px solid var(--color-border-subtle);
   font-size: 0.76rem;
 }
 
@@ -2328,8 +2749,8 @@ body {
   gap: 0.45rem;
   padding: 0.65rem 0.75rem;
   border-radius: var(--radius-md);
-  border: 1px solid var(--color-border);
-  background: var(--color-bg-secondary);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-muted);
   font-size: 0.78rem;
 }
 
@@ -2353,7 +2774,7 @@ body {
   margin-top: 0.15rem;
   padding: 0.08rem 0.35rem;
   border-radius: var(--radius-sm);
-  background: var(--color-bg-tertiary);
+  background: var(--color-bg-elevated);
   color: var(--color-text-muted);
   font-size: 0.72rem;
 }
@@ -2385,8 +2806,8 @@ body {
   gap: 0.5rem;
   padding: 0.75rem 0.85rem;
   border-radius: var(--radius-md);
-  border: 1px solid var(--color-border);
-  background: var(--color-bg-secondary);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-muted);
 }
 
 .code-archdoc-pregen-question-head {
@@ -2411,7 +2832,7 @@ body {
 .code-archdoc-pregen-question-evidence {
   padding: 0.3rem 0.55rem;
   border-radius: var(--radius-sm);
-  background: var(--color-bg-tertiary);
+  background: var(--color-bg-elevated);
   color: var(--color-text-muted);
   font-size: 0.74rem;
 }
@@ -2428,14 +2849,15 @@ body {
   gap: 0.5rem;
   padding: 0.5rem 0.65rem;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--color-border);
-  background: var(--color-bg-primary);
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-bg-surface);
   cursor: pointer;
+  transition: var(--transition-fast);
 }
 
 .code-archdoc-pregen-option--checked {
   border-color: var(--color-primary);
-  background: var(--color-primary-bg);
+  background: var(--color-primary-subtle);
 }
 
 .code-archdoc-pregen-option-body {
@@ -2469,8 +2891,8 @@ body {
   gap: 0.75rem;
   padding: 1.25rem 1rem;
   border-radius: var(--radius-md);
-  border: 1px solid var(--color-border);
-  background: var(--color-bg-secondary);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-muted);
 }
 
 .code-archdoc-pregen-synth-text {
@@ -2494,7 +2916,7 @@ body {
 .code-archdoc-pregen-table th,
 .code-archdoc-pregen-table td {
   padding: 0.45rem 0.6rem;
-  border-bottom: 1px solid var(--color-border);
+  border-bottom: 1px solid var(--color-border-subtle);
   text-align: left;
   color: var(--color-text-primary);
 }
@@ -2502,13 +2924,13 @@ body {
 .code-archdoc-pregen-table th {
   color: var(--color-text-muted);
   font-weight: 600;
-  background: var(--color-bg-tertiary);
+  background: var(--color-bg-elevated);
 }
 
 .code-archdoc-pregen-assumptions-box {
   padding: 0.55rem 0.7rem;
   border-radius: var(--radius-sm);
-  background: var(--color-bg-primary);
+  background: var(--color-bg-surface);
   border: 1px dashed var(--color-warning);
 }
 
@@ -2525,8 +2947,8 @@ body {
   gap: 0.4rem;
   padding: 0.6rem 0.75rem;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--color-border);
-  background: var(--color-bg-primary);
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-bg-surface);
 }
 
 .code-archdoc-pregen-slot-head {
@@ -2550,8 +2972,8 @@ body {
   gap: 0.5rem;
   padding: 0.45rem 0.65rem;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--color-border);
-  background: var(--color-bg-primary);
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-bg-surface);
   font-size: 0.78rem;
 }
 

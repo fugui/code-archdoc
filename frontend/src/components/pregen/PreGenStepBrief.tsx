@@ -1,6 +1,7 @@
-import React from 'react';
-import { Sparkles } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { CheckCircle2, ChevronDown, ChevronRight, Sparkles } from 'lucide-react';
 import type { DocTypeSummaryVO, IntentKind } from '../../types';
+import DocTypePicker from './DocTypePicker';
 
 const EXAMPLE_BRIEFS: Array<{
   label: string;
@@ -35,6 +36,7 @@ const EXAMPLE_BRIEFS: Array<{
 export interface PreGenStepBriefProps {
   activeDocTypes: DocTypeSummaryVO[];
   selectedSlug: string;
+  defaultDocTypeCollapsed?: boolean;
   onSelectSlug: (slug: string) => void;
   intentKind: IntentKind;
   onChangeIntentKind: (next: IntentKind) => void;
@@ -56,6 +58,7 @@ export interface PreGenStepBriefProps {
 export const PreGenStepBrief: React.FC<PreGenStepBriefProps> = ({
   activeDocTypes,
   selectedSlug,
+  defaultDocTypeCollapsed = false,
   onSelectSlug,
   intentKind,
   onChangeIntentKind,
@@ -71,47 +74,39 @@ export const PreGenStepBrief: React.FC<PreGenStepBriefProps> = ({
   disabled = false,
 }) => {
   const trimmedLen = goal.trim().length;
+  const extraFilledCount = [
+    constraints.trim().length > 0,
+    nonGoals.trim().length > 0,
+    focusHintsRaw.trim().length > 0,
+  ].filter(Boolean).length;
+
+  const [extrasExpanded, setExtrasExpanded] = useState<boolean>(
+    extraFilledCount > 0 || Boolean(focusHintsError),
+  );
+
+  // 当恢复草稿、点击快捷填充或出现路径校验错误时自动展开选填区，避免隐藏已填内容与报错
+  useEffect(() => {
+    if (extraFilledCount > 0 || focusHintsError) {
+      setExtrasExpanded(true);
+    }
+  }, [extraFilledCount, focusHintsError]);
 
   return (
     <div className="code-archdoc-pregen-step">
       <div className="code-archdoc-pregen-section">
-        <div className="code-archdoc-field-label">1. 选择单篇文档类型（引导共创聚焦单篇深度对齐）</div>
-        <div className="code-archdoc-doctype-grid">
-          {activeDocTypes.map((dt) => {
-            const checked = selectedSlug === dt.slug;
-            return (
-              <label
-                key={dt.slug}
-                className={`code-archdoc-doctype-option ${
-                  checked ? 'code-archdoc-doctype-option--checked' : ''
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="pregen-doctype-single"
-                  checked={checked}
-                  disabled={disabled}
-                  onChange={() => onSelectSlug(dt.slug)}
-                />
-                <div className="code-archdoc-doctype-option-main">
-                  <span className="code-archdoc-doctype-option-title">{dt.display_name}</span>
-                  <span className="code-archdoc-doctype-option-desc">{dt.description}</span>
-                  <div className="code-archdoc-doctype-option-meta">
-                    {dt.category && (
-                      <span className="code-badge code-badge--purple">{dt.category}</span>
-                    )}
-                    <span className="code-badge code-badge--muted">{dt.slug}</span>
-                    <span className="code-badge code-badge--muted">{dt.slot_count} 个槽位</span>
-                  </div>
-                </div>
-              </label>
-            );
-          })}
-        </div>
+        <DocTypePicker
+          docTypes={activeDocTypes}
+          mode="single"
+          selectedSlugs={selectedSlug ? [selectedSlug] : []}
+          onSelectSingle={onSelectSlug}
+          collapsible
+          defaultCollapsed={defaultDocTypeCollapsed}
+          disabled={disabled}
+        />
       </div>
 
       <div className="code-archdoc-pregen-section">
-        <div className="code-archdoc-field-label">2. 写作定位</div>
+        <div className="code-archdoc-field-label">写作定位</div>
         <div className="code-archdoc-intent-pills" role="radiogroup" aria-label="文档写作定位">
           <button
             type="button"
@@ -123,7 +118,12 @@ export const PreGenStepBrief: React.FC<PreGenStepBriefProps> = ({
             }`}
             onClick={() => onChangeIntentKind('reverse_focus')}
           >
-            <strong>现状深度剖析</strong>
+            <div className="code-archdoc-intent-pill-head">
+              <strong>现状深度剖析</strong>
+              {intentKind === 'reverse_focus' && (
+                <CheckCircle2 size={14} className="code-archdoc-intent-pill-check" aria-hidden="true" />
+              )}
+            </div>
             <span>聚焦解释已有实现，保持 Verifier 严格代码事实校验</span>
           </button>
           <button
@@ -136,7 +136,12 @@ export const PreGenStepBrief: React.FC<PreGenStepBriefProps> = ({
             }`}
             onClick={() => onChangeIntentKind('feature_design')}
           >
-            <strong>新特性 / 变更设计</strong>
+            <div className="code-archdoc-intent-pill-head">
+              <strong>新特性 / 变更设计</strong>
+              {intentKind === 'feature_design' && (
+                <CheckCircle2 size={14} className="code-archdoc-intent-pill-check" aria-hidden="true" />
+              )}
+            </div>
             <span>聚焦方案起草与接口演进，拟新增符号归类为「拟新增契约」</span>
           </button>
         </div>
@@ -144,7 +149,7 @@ export const PreGenStepBrief: React.FC<PreGenStepBriefProps> = ({
 
       <div className="code-archdoc-pregen-section">
         <div className="code-archdoc-pregen-brief-head">
-          <span className="code-archdoc-field-label">3. 填写初始想法与边界</span>
+          <span className="code-archdoc-field-label">核心目标与写作边界</span>
           <div className="code-archdoc-pregen-examples">
             <span className="text-muted">快捷填充：</span>
             {EXAMPLE_BRIEFS.map((ex) => (
@@ -158,6 +163,7 @@ export const PreGenStepBrief: React.FC<PreGenStepBriefProps> = ({
                   onChangeGoal(ex.goal);
                   onChangeConstraints(ex.constraints);
                   onChangeNonGoals(ex.nonGoals);
+                  setExtrasExpanded(true);
                 }}
               >
                 <Sparkles size={11} />
@@ -172,8 +178,8 @@ export const PreGenStepBrief: React.FC<PreGenStepBriefProps> = ({
             <label className="code-archdoc-field-label" htmlFor="pregen-brief-goal">
               核心目标 / 要解决的问题（必填，10 ~ 2000 字）
             </label>
-            <span className={trimmedLen < 10 ? 'text-warning' : 'text-muted'}>
-              {trimmedLen} / 2000
+            <span className={trimmedLen < 10 ? 'code-archdoc-char-hint--warn' : 'text-muted'}>
+              {trimmedLen < 10 ? `还差 ${10 - trimmedLen} 字` : `${trimmedLen} / 2000`}
             </span>
           </div>
           <textarea
@@ -188,53 +194,72 @@ export const PreGenStepBrief: React.FC<PreGenStepBriefProps> = ({
           />
         </div>
 
-        <div className="code-archdoc-brief-grid-2">
-          <div className="code-archdoc-brief-field">
-            <label className="code-archdoc-field-label" htmlFor="pregen-brief-constraints">
-              已知约束（选填，最多 1000 字）
-            </label>
-            <textarea
-              id="pregen-brief-constraints"
-              className="code-archdoc-textarea"
-              rows={2}
-              maxLength={1000}
-              disabled={disabled}
-              placeholder="例如：急停广播延迟 <= 2ms，保持现有单轴接口二进制兼容"
-              value={constraints}
-              onChange={(e) => onChangeConstraints(e.target.value)}
-            />
-          </div>
-          <div className="code-archdoc-brief-field">
-            <label className="code-archdoc-field-label" htmlFor="pregen-brief-nongoals">
-              明确不做 / Non-Goals（选填，最多 1000 字）
-            </label>
-            <textarea
-              id="pregen-brief-nongoals"
-              className="code-archdoc-textarea"
-              rows={2}
-              maxLength={1000}
-              disabled={disabled}
-              placeholder="例如：本期不改动底层 EtherCAT 驱动帧格式"
-              value={nonGoals}
-              onChange={(e) => onChangeNonGoals(e.target.value)}
-            />
-          </div>
-        </div>
+        <div className="code-archdoc-brief-collapse">
+          <button
+            type="button"
+            className="code-archdoc-brief-collapse-toggle"
+            aria-expanded={extrasExpanded}
+            onClick={() => setExtrasExpanded((prev) => !prev)}
+          >
+            {extrasExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            <span>补充约束、不做范围与关注路径（选填）</span>
+            {extraFilledCount > 0 && (
+              <span className="code-badge code-badge--primary">已填 {extraFilledCount} 项</span>
+            )}
+          </button>
 
-        <div className="code-archdoc-brief-field">
-          <label className="code-archdoc-field-label" htmlFor="pregen-brief-hints">
-            重点关注目录 / 文件（选填，最多 10 条，换行或逗号分隔，仅允许相对路径或受控 Glob）
-          </label>
-          <input
-            id="pregen-brief-hints"
-            type="text"
-            className="code-archdoc-input"
-            disabled={disabled}
-            placeholder="例如：motion/planner.cpp, motion/proto/*.proto"
-            value={focusHintsRaw}
-            onChange={(e) => onChangeFocusHintsRaw(e.target.value)}
-          />
-          {focusHintsError && <div className="code-archdoc-field-error">{focusHintsError}</div>}
+          {extrasExpanded && (
+            <div className="code-archdoc-brief-collapse-body">
+              <div className="code-archdoc-brief-grid-2">
+                <div className="code-archdoc-brief-field">
+                  <label className="code-archdoc-field-label" htmlFor="pregen-brief-constraints">
+                    已知约束（选填，最多 1000 字）
+                  </label>
+                  <textarea
+                    id="pregen-brief-constraints"
+                    className="code-archdoc-textarea"
+                    rows={2}
+                    maxLength={1000}
+                    disabled={disabled}
+                    placeholder="例如：急停广播延迟 <= 2ms，保持现有单轴接口二进制兼容"
+                    value={constraints}
+                    onChange={(e) => onChangeConstraints(e.target.value)}
+                  />
+                </div>
+                <div className="code-archdoc-brief-field">
+                  <label className="code-archdoc-field-label" htmlFor="pregen-brief-nongoals">
+                    明确不做 / Non-Goals（选填，最多 1000 字）
+                  </label>
+                  <textarea
+                    id="pregen-brief-nongoals"
+                    className="code-archdoc-textarea"
+                    rows={2}
+                    maxLength={1000}
+                    disabled={disabled}
+                    placeholder="例如：本期不改动底层 EtherCAT 驱动帧格式"
+                    value={nonGoals}
+                    onChange={(e) => onChangeNonGoals(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="code-archdoc-brief-field">
+                <label className="code-archdoc-field-label" htmlFor="pregen-brief-hints">
+                  重点关注目录 / 文件（选填，最多 10 条，换行或逗号分隔，仅允许相对路径或受控 Glob）
+                </label>
+                <input
+                  id="pregen-brief-hints"
+                  type="text"
+                  className="code-input code-archdoc-input-full"
+                  disabled={disabled}
+                  placeholder="例如：motion/planner.cpp, motion/proto/*.proto"
+                  value={focusHintsRaw}
+                  onChange={(e) => onChangeFocusHintsRaw(e.target.value)}
+                />
+                {focusHintsError && <div className="code-archdoc-field-error">{focusHintsError}</div>}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

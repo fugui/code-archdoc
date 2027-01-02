@@ -15,8 +15,12 @@ import {
   validateFocusHintsClient,
 } from './pregenUtils.ts';
 import {
+  buildDocTypeCategoryTabs,
+  DOC_TYPE_ALL_CATEGORY,
   DOC_TYPE_CATEGORY_PRESETS,
   filterBaselineDocTypes,
+  filterDocTypesForPicker,
+  resolveBaselineDocTypeSlugs,
   summarizeScopeDocs,
 } from './docTypeUtils.ts';
 
@@ -302,5 +306,80 @@ describe('ADR-16 前置交互对齐向导纯函数 (pregenUtils)', () => {
     assert.equal(items[1].file_path, 'include/order/already_landed.h');
     assert.equal(items[1].status, 'promoted');
     assert.equal(items[1].promoted_level, 'text_match');
+  });
+
+  it('文档类型选择器纯函数：18 种多分类 Tab 构建、分类+关键字联合过滤与基线 slug 解析', () => {
+    const categories = [
+      '架构设计',
+      '架构设计',
+      '架构设计',
+      '架构设计',
+      '方案设计',
+      '方案设计',
+      '方案设计',
+      '研发指南',
+      '研发指南',
+      '研发指南',
+      '运维交付',
+      '运维交付',
+      '运维交付',
+      'AI 上下文',
+      'AI 上下文',
+      '质量与安全',
+      '质量与安全',
+      '',
+    ];
+    const items = categories.map((category, idx) => ({
+      slug: idx === 4 ? 'feature-design' : `doc-type-${idx + 1}`,
+      display_name: idx === 4 ? '新特性与变更设计' : `文档模板 ${idx + 1}`,
+      short_name: idx === 4 ? '特性设计' : `模板${idx + 1}`,
+      category,
+      description: idx === 11 ? '覆盖容器部署与灰度发布手册' : `说明文本 ${idx + 1}`,
+      exclude_from_baseline_coverage: idx >= 4 && idx <= 6,
+    }));
+
+    assert.equal(items.length, 18);
+
+    const tabs = buildDocTypeCategoryTabs(items);
+    assert.deepEqual(
+      tabs.map((t) => [t.key, t.label, t.count]),
+      [
+        [DOC_TYPE_ALL_CATEGORY, '全部', 18],
+        ['架构设计', '架构设计', 4],
+        ['方案设计', '方案设计', 3],
+        ['研发指南', '研发指南', 3],
+        ['运维交付', '运维交付', 3],
+        ['AI 上下文', 'AI 上下文', 2],
+        ['质量与安全', '质量与安全', 2],
+        ['其他文档', '其他文档', 1],
+      ],
+    );
+
+    // 仅按分类过滤
+    assert.equal(filterDocTypesForPicker(items, { category: '运维交付' }).length, 3);
+    assert.equal(filterDocTypesForPicker(items, { category: DOC_TYPE_ALL_CATEGORY }).length, 18);
+
+    // 按关键字匹配简称、slug、描述与分类名
+    assert.deepEqual(
+      filterDocTypesForPicker(items, { query: '特性设计' }).map((d) => d.slug),
+      ['feature-design'],
+    );
+    assert.deepEqual(
+      filterDocTypesForPicker(items, { query: 'FEATURE-DESIGN' }).map((d) => d.slug),
+      ['feature-design'],
+    );
+    assert.deepEqual(
+      filterDocTypesForPicker(items, { category: '运维交付', query: '灰度发布' }).map((d) => d.slug),
+      ['doc-type-12'],
+    );
+    assert.equal(filterDocTypesForPicker(items, { category: '架构设计', query: '灰度发布' }).length, 0);
+
+    // 基线 slug 排除专项模板，全为专项时回退全部
+    const baselineSlugs = resolveBaselineDocTypeSlugs(items);
+    assert.equal(baselineSlugs.length, 15);
+    assert.equal(baselineSlugs.includes('feature-design'), false);
+
+    const allExcluded = items.slice(4, 7);
+    assert.equal(resolveBaselineDocTypeSlugs(allExcluded).length, 3);
   });
 });

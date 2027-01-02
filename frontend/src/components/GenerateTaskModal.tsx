@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowLeft,
+  Check,
   ChevronDown,
   ChevronRight,
   Cpu,
@@ -16,11 +17,11 @@ import {
 import { Modal, StatusTag, useConfirm, useToast, type StatusType } from '@code/common';
 import RefDocFrozenSummary from './coverage/RefDocFrozenSummary';
 import RefDocSelectionTree from './coverage/RefDocSelectionTree';
+import DocTypePicker from './pregen/DocTypePicker';
 import ModeSwitchCards from './pregen/ModeSwitchCards';
 import PreGenStepBlueprint from './pregen/PreGenStepBlueprint';
 import PreGenStepBrief from './pregen/PreGenStepBrief';
 import PreGenStepQA from './pregen/PreGenStepQA';
-import { getOpenCodeModels } from '../api/opencode';
 import {
   cancelPreGenSession,
   confirmPreGenSession,
@@ -49,7 +50,6 @@ import type {
   GenTaskDetailVO,
   IntentKind,
   InteractionMode,
-  OpenCodeModelCatalogVO,
   PreGenAnswer,
   PreGenSessionVO,
   PreGenToolTraceItem,
@@ -359,10 +359,6 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
   const [checkedRefDocIds, setCheckedRefDocIds] = useState<Set<number>>(new Set());
   const [refDocsRollup, setRefDocsRollup] = useState<boolean>(false);
 
-  // OpenCode 实时模型目录与当次可选覆盖
-  const [modelCatalog, setModelCatalog] = useState<OpenCodeModelCatalogVO | null>(null);
-  const [selectedModel, setSelectedModel] = useState<string>('');
-
   // ADR-16 Wave 1 & Wave 2：顶层双模式切换、三步引导共创向导、草稿恢复与快捷轨写作说明
   const [interactionMode, setInteractionMode] = useState<InteractionMode>('direct');
   const [briefExpanded, setBriefExpanded] = useState<boolean>(false);
@@ -464,7 +460,6 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
     }
 
     setTaskDetail(null);
-    setSelectedModel('');
     setBriefExpanded(false);
     setBriefGoal('');
     setBriefConstraints('');
@@ -551,13 +546,6 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
     }
     let active = true;
     setLoadingRefDocs(true);
-    void getOpenCodeModels()
-      .then((catalog) => {
-        if (active) setModelCatalog(catalog);
-      })
-      .catch(() => {
-        if (active) setModelCatalog(null);
-      });
     void getEffectiveRefDocs({
       arch_element_id: scopeArchElementId,
       repo_id: scopeRepoId,
@@ -727,7 +715,6 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
     setSelectedSlugs([sess.doc_type_slug]);
     setMode(sess.mode);
     setIntentKind(sess.intent_kind);
-    setSelectedModel(sess.model_override || '');
     setBriefGoal(sess.user_brief?.goal || '');
     setBriefConstraints(sess.user_brief?.constraints || '');
     setBriefNonGoals(sess.user_brief?.non_goals || '');
@@ -828,7 +815,6 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
           arch_element_id: scope.archElementId,
           mode,
           intent_kind: intentKind,
-          model: selectedModel || undefined,
           exclude_ref_doc_ids: excludeRefDocIds,
           user_brief: briefPayload,
         });
@@ -847,7 +833,6 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
           user_brief: briefPayload,
           intent_kind: intentKind,
           mode,
-          model: selectedModel || undefined,
           exclude_ref_doc_ids: excludeRefDocIds,
           prior_answers: priorAnswers,
           follow_up_hint: isFollowUp ? preGenFollowUpHint.trim() || undefined : undefined,
@@ -937,7 +922,6 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
       const res = await confirmPreGenSession(preGenSession.id, {
         frozen_blueprint: preGenBlueprint,
         mode,
-        model: selectedModel || undefined,
       });
       setPreGenSession(res.session);
       setActiveDraftSession(null);
@@ -981,7 +965,6 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
         ref_name: activeBranch,
         doc_types: [guidedDocTypeSlug],
         mode,
-        model: selectedModel || undefined,
         arch_element_id: scope.archElementId,
         exclude_ref_doc_ids: excludeRefDocIds.length > 0 ? excludeRefDocIds : undefined,
         user_brief: userBriefPayload,
@@ -1039,7 +1022,6 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
           include_repo_scope: includeRepoScope,
           doc_types: selectedSlugs,
           mode,
-          model: selectedModel || undefined,
           exclude_ref_doc_ids: excludeRefDocIds.length > 0 ? excludeRefDocIds : undefined,
           user_brief: userBriefPayload,
         });
@@ -1055,7 +1037,6 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
           ref_name: activeBranch,
           doc_types: selectedSlugs,
           mode,
-          model: selectedModel || undefined,
           arch_element_id: scope.archElementId,
           exclude_ref_doc_ids: excludeRefDocIds.length > 0 ? excludeRefDocIds : undefined,
           user_brief: userBriefPayload,
@@ -1229,11 +1210,6 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
               ? '批量生成多模块 + 整仓分层文档'
               : '代码文档生成与设计起草'
       }
-      subtitle={
-        scope
-          ? `${scope.repoName}${scope.subdirectory ? ` / ${scope.subdirectory}` : ' (整仓)'} · 分支 ${activeBranch}`
-          : undefined
-      }
       width={isGuidedConfig ? 'xl' : 'lg'}
       destroyOnClose
       footer={
@@ -1249,6 +1225,21 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
               <span>{canceling ? '取消中...' : '取消任务'}</span>
             </button>
           )}
+
+          {isGuidedConfig && preGenStep === 1 && scope?.canWrite && (() => {
+            const goalLen = briefGoal.trim().length;
+            let hintText = '';
+            if (!guidedDocTypeSlug) {
+              hintText = '请先选择 1 种目标文档类型';
+            } else if (goalLen < 10) {
+              hintText = `填写至少 10 字核心目标即可开始预分析（当前 ${goalLen}/10）`;
+            } else if (focusHintsError) {
+              hintText = focusHintsError;
+            }
+            return hintText ? (
+              <span className="code-archdoc-footer-hint">{hintText}</span>
+            ) : null;
+          })()}
 
           <div className="code-archdoc-modal-footer-right">
             {splitTasks.length > 1 && drilldownTaskId !== null && (
@@ -1328,6 +1319,13 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
                     briefGoal.trim().length < 10 ||
                     Boolean(focusHintsError) ||
                     !scope?.canWrite
+                  }
+                  title={
+                    !guidedDocTypeSlug
+                      ? '请先选择 1 种目标文档类型'
+                      : briefGoal.trim().length < 10
+                        ? `请填写至少 10 字核心目标（当前 ${briefGoal.trim().length}/10）`
+                        : focusHintsError || undefined
                   }
                   onClick={() => void handleStartPreGenAnalyze(false)}
                 >
@@ -1503,30 +1501,54 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
               <div className="code-archdoc-pregen-wizard">
                 <div className="code-archdoc-pregen-stepper" aria-label="引导共创三步进度">
                   {[
-                    { num: 1 as const, label: '1. 明确范围与想法' },
-                    { num: 2 as const, label: '2. 预分析与澄清问答' },
-                    { num: 3 as const, label: '3. 确认蓝图并生成' },
-                  ].map((st) => (
-                    <div
-                      key={st.num}
-                      className={`code-archdoc-pregen-stepper-item ${
-                        preGenStep === st.num
-                          ? 'code-archdoc-pregen-stepper-item--active'
-                          : preGenStep > st.num
-                            ? 'code-archdoc-pregen-stepper-item--done'
-                            : ''
-                      }`}
-                    >
-                      <span className="code-archdoc-pregen-stepper-dot">{st.num}</span>
-                      <span>{st.label}</span>
-                    </div>
-                  ))}
+                    { num: 1 as const, label: '明确范围与想法' },
+                    { num: 2 as const, label: '预分析与澄清问答' },
+                    { num: 3 as const, label: '确认蓝图并生成' },
+                  ].map((st, idx) => {
+                    const isDone = preGenStep > st.num;
+                    const isActive = preGenStep === st.num;
+                    const canJumpBack = isDone && !preGenStreaming && !submitting && !preGenConfirming;
+                    return (
+                      <React.Fragment key={st.num}>
+                        {idx > 0 && (
+                          <span
+                            className={`code-archdoc-pregen-stepper-connector ${
+                              preGenStep > idx ? 'code-archdoc-pregen-stepper-connector--done' : ''
+                            }`}
+                            aria-hidden="true"
+                          />
+                        )}
+                        <button
+                          type="button"
+                          disabled={!canJumpBack}
+                          aria-current={isActive ? 'step' : undefined}
+                          onClick={() => {
+                            if (canJumpBack) {
+                              setPreGenStep(st.num);
+                            }
+                          }}
+                          className={`code-archdoc-pregen-stepper-item ${
+                            isActive
+                              ? 'code-archdoc-pregen-stepper-item--active'
+                              : isDone
+                                ? 'code-archdoc-pregen-stepper-item--done'
+                                : ''
+                          } ${canJumpBack ? 'code-archdoc-pregen-stepper-item--clickable' : ''}`}
+                        >
+                          <span className="code-archdoc-pregen-stepper-dot">
+                            {isDone ? <Check size={12} strokeWidth={2.6} /> : st.num}
+                          </span>
+                          <span className="code-archdoc-pregen-stepper-label">{st.label}</span>
+                        </button>
+                      </React.Fragment>
+                    );
+                  })}
                 </div>
 
                 {preGenStep === 1 && (
                   <>
                     <div className="code-archdoc-task-mode-row">
-                      <span className="text-secondary">生成策略：</span>
+                      <span className="code-archdoc-task-mode-label">生成策略</span>
                       <label className="code-archdoc-radio-label">
                         <input
                           type="radio"
@@ -1547,30 +1569,6 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
                       </label>
                     </div>
 
-                    <div className="code-archdoc-task-mode-row">
-                      <span className="text-secondary">生成模型：</span>
-                      <select
-                        className="code-archdoc-select"
-                        aria-label="选择引导共创与生成模型"
-                        value={selectedModel}
-                        onChange={(e) => setSelectedModel(e.target.value)}
-                      >
-                        <option value="">
-                          跟随默认模型
-                          {modelCatalog?.effective_default
-                            ? `（${modelCatalog.effective_default}）`
-                            : ''}
-                        </option>
-                        {(modelCatalog?.models ?? []).map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.id}
-                            {m.name && m.name !== m.model_id ? ` — ${m.name}` : ''}
-                            {m.is_default ? '（系统默认）' : ''}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
                     <RefDocSelectionTree
                       docs={effectiveRefDocs}
                       checkedIds={checkedRefDocIds}
@@ -1582,6 +1580,9 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
                     <PreGenStepBrief
                       activeDocTypes={activeDocTypes}
                       selectedSlug={guidedDocTypeSlug}
+                      defaultDocTypeCollapsed={Boolean(
+                        initialDocTypeSlugs && initialDocTypeSlugs.length === 1,
+                      )}
                       onSelectSlug={(slug) => {
                         setSelectedSlugs([slug]);
                         const dt = activeDocTypes.find((d) => d.slug === slug);
@@ -1867,15 +1868,8 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
               </div>
             )}
 
-            <div className="code-archdoc-engine-panel">
-              <div className="code-archdoc-engine-hint">
-                <Cpu size={14} className="code-archdoc-inline-icon" />{' '}
-                统一由常驻 OpenCode 只读引擎探索源码并逐槽位生成，零业务 Token/文件配额限制（默认 2 小时总时长硬上限与无进展看门狗），全程保留 Verifier 四重门禁与锁定章节保护。
-              </div>
-            </div>
-
             <div className="code-archdoc-task-mode-row">
-              <span className="text-secondary">生成策略：</span>
+              <span className="code-archdoc-task-mode-label">生成策略</span>
               <label className="code-archdoc-radio-label">
                 <input
                   type="radio"
@@ -1892,32 +1886,8 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
                   checked={mode === 'regenerate'}
                   onChange={() => setMode('regenerate')}
                 />
-                <span>重新生成（基于最新提交全量刷新非锁槽位）</span>
+                <span>重新生成（刷新全部非锁槽位）</span>
               </label>
-            </div>
-
-            <div className="code-archdoc-task-mode-row">
-              <span className="text-secondary">生成模型：</span>
-              <select
-                className="code-archdoc-select"
-                aria-label="选择本次生成模型"
-                value={selectedModel}
-                onChange={(e) => setSelectedModel(e.target.value)}
-              >
-                <option value="">
-                  跟随默认模型
-                  {modelCatalog?.effective_default
-                    ? `（${modelCatalog.effective_default}）`
-                    : ''}
-                </option>
-                {(modelCatalog?.models ?? []).map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.id}
-                    {m.name && m.name !== m.model_id ? ` — ${m.name}` : ''}
-                    {m.is_default ? '（系统默认）' : ''}
-                  </option>
-                ))}
-              </select>
             </div>
 
             <RefDocSelectionTree
@@ -1926,6 +1896,29 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
               loading={loadingRefDocs}
               isWholeRepoRollup={refDocsRollup}
               onChangeCheckedIds={setCheckedRefDocIds}
+            />
+
+            <DocTypePicker
+              docTypes={activeDocTypes}
+              mode="multiple"
+              selectedSlugs={selectedSlugs}
+              onToggleMultiple={toggleSlug}
+              onChangeMultiple={(nextSlugs) => {
+                setSelectedSlugs(nextSlugs);
+                if (!batchMode) {
+                  if (nextSlugs.length === 1) {
+                    const dt = activeDocTypes.find((d) => d.slug === nextSlugs[0]);
+                    setIntentKind(
+                      dt?.default_intent_kind === 'feature_design'
+                        ? 'feature_design'
+                        : 'reverse_focus',
+                    );
+                  } else if (nextSlugs.length > 1) {
+                    setIntentKind('reverse_focus');
+                  }
+                }
+              }}
+              disabled={submitting}
             />
 
             <div className="code-archdoc-brief-collapse">
@@ -1991,48 +1984,9 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
               )}
             </div>
 
-            <div className="code-archdoc-doctype-grid">
-              {activeDocTypes.map((dt) => {
-                const checked = selectedSlugs.includes(dt.slug);
-                return (
-                  <label
-                    key={dt.slug}
-                    className={`code-archdoc-doctype-option ${checked ? 'code-archdoc-doctype-option--checked' : ''}`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => toggleSlug(dt.slug)}
-                    />
-                    <div className="code-archdoc-doctype-option-main">
-                      <span className="code-archdoc-doctype-option-title">{dt.display_name}</span>
-                      <span className="code-archdoc-doctype-option-desc">{dt.description}</span>
-                      <div className="code-archdoc-doctype-option-meta">
-                        {dt.category && (
-                          <span className="code-badge code-badge--purple">{dt.category}</span>
-                        )}
-                        {dt.exclude_from_baseline_coverage && (
-                          <span
-                            className="code-badge code-badge--warning"
-                            title="专项设计类模板，不计入基线文档覆盖率分母，默认推荐引导共创"
-                          >
-                            专项方案
-                          </span>
-                        )}
-                        <span className="code-badge code-badge--muted">{dt.slug}</span>
-                        <span
-                          className={`code-badge ${
-                            dt.preferred_model ? 'code-badge--primary' : 'code-badge--muted'
-                          }`}
-                        >
-                          {dt.preferred_model || '默认模型'}
-                        </span>
-                        <span className="code-badge code-badge--muted">{dt.slot_count} 个槽位</span>
-                      </div>
-                    </div>
-                  </label>
-                );
-              })}
+            <div className="code-archdoc-engine-hint-inline">
+              <Cpu size={13} className="code-archdoc-inline-icon" />
+              <span>基于只读源码探索逐章生成，自动校验代码证据并保护人工锁定章节。</span>
             </div>
               </>
             )}
@@ -2395,7 +2349,7 @@ export const GenerateTaskModal: React.FC<GenerateTaskModalProps> = ({
                     {failedSlots.map((s) => s.slot_id).join('、')}
                   </div>
                   <div>
-                    其余已完成章节已落盘保留。请查看下方具体失败原因与建议，可点击对应行的「重试槽位」、切换模型后「重新生成」，或直接「进入工作台审校」手工补充。
+                    其余已完成章节已落盘保留。请查看下方具体失败原因与建议，可点击对应行的「重试槽位」、点击「重新生成」，或直接「进入工作台审校」手工补充。
                   </div>
                 </div>
               </div>
